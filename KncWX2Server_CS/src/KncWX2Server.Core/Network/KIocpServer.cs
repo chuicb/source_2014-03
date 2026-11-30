@@ -27,9 +27,10 @@ public sealed class KIocpServer : IAsyncDisposable
             _cts = new CancellationTokenSource();
             _listener = new TcpListener(IPAddress.Any, port);
             _listener.Start();
+            Port = (ushort)((IPEndPoint)_listener.LocalEndpoint).Port;
             IsListening = true;
 
-            KLog.Cout($"TCP listener started on 0.0.0.0:{port}");
+            KLog.Cout($"TCP listener started on 0.0.0.0:{Port}");
 
             _acceptTask = Task.Run(async () =>
             {

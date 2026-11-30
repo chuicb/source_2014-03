@@ -39,8 +39,10 @@ public abstract class KActor : KPerformer
 
     public void ReserveDestroy()
     {
-        IsDestroyed = true;
+        // Closing invokes the disconnect handler synchronously. Do not mark the
+        // actor destroyed first: derived OnDestroy methods must release state.
         Session.ReserveDestroy();
+        if (!IsDestroyed) OnDestroy();
     }
 
     public bool SendPacket(EventId eventId, Serialization.IKSerializable packet)

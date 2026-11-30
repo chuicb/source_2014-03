@@ -1568,12 +1568,12 @@ public sealed class KGameServer : KBaseServer
         try { _tickTask?.Wait(1500); } catch { }
         try { ScriptRefreshManager.StopAsync().GetAwaiter().GetResult(); } catch { }
 
-        _byAccountUid.Clear();
-        _byUnitUid.Clear();
         TrServer.DisposeAsync().AsTask().GetAwaiter().GetResult();
         UdpEcho.DisposeAsync().AsTask().GetAwaiter().GetResult();
         UdpRelay.DisposeAsync().AsTask().GetAwaiter().GetResult();
         base.ShutDown();
+        _byAccountUid.Clear();
+        _byUnitUid.Clear();
         ServerReady = false;
     }
 }

@@ -86,6 +86,7 @@ public sealed class KActorManager
         foreach (var kv in _actors)
         {
             kv.Value.ReserveDestroy();
+            _actors.TryRemove(kv.Key, out _);
         }
     }
 }

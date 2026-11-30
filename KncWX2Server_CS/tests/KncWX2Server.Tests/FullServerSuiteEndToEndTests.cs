@@ -20,6 +20,28 @@ public sealed class FullServerSuiteEndToEndTests : IDisposable
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"knc_suite_{Guid.NewGuid():N}.db");
 
     [Fact]
+    public async Task GameServer_StopClosesClientsAndCanStartAgain()
+    {
+        var router = new InProcessRouter();
+        using var game = new KGameServer(RegionCode.TW, _dbPath, router);
+        Assert.True(game.Start(overridePort: 0, overrideTrPort: 0, overrideUdpEchoPort: 0, overrideUdpRelayPort: 0));
+        ushort tcpPort = game.ListenPort;
+        ushort trPort = game.TrPort;
+        ushort echoPort = game.UdpEchoPort;
+        ushort relayPort = game.UdpRelayPort;
+        Assert.NotEqual((ushort)0, tcpPort);
+        using var client = new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback, tcpPort);
+        await HandshakeAsync(client.GetStream(), new KSADatabase(), RegionProfile.Taiwan);
+        Assert.NotEmpty(game.SimLayer.ActorManager.GetSnapshot());
+        await Task.Run(game.ShutDown).WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Empty(game.SimLayer.ActorManager.GetSnapshot());
+        Assert.False(game.IsRunning);
+        Assert.True(game.Start(overridePort: tcpPort, overrideTrPort: trPort, overrideUdpEchoPort: echoPort, overrideUdpRelayPort: relayPort));
+        await Task.Run(game.ShutDown).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
     public async Task FullSuite_LoginGameUnitFieldRoomShopMailGuildQuestMatchmaking_Succeeds()
     {
         var router = new InProcessRouter();

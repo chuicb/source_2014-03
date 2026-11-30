@@ -54,7 +54,6 @@ public sealed class KScriptRefreshManager : IDisposable
     {
         if (_cts == null) return;
         _cts.Cancel();
-        _queue.Writer.TryComplete();
         if (_workerTask != null)
         {
             try { await _workerTask.ConfigureAwait(false); }
@@ -63,6 +62,7 @@ public sealed class KScriptRefreshManager : IDisposable
         _cts.Dispose();
         _cts = null;
         _workerTask = null;
+        while (_queue.Reader.TryRead(out _)) { }
     }
 
     public void EnqueueOrder(KESR_SCRIPT_REFRESH_ORDER_NOT order)

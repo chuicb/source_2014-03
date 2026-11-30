@@ -29,6 +29,10 @@ public partial class MainWindow : Window
     private readonly KGameServer _gameServer;
     private readonly ObservableCollection<string> _logs = [];
     private readonly DispatcherTimer _uiTimer;
+    private Task? _stopTask;
+    private bool _allowClose;
+    private bool _stopping;
+    private bool _shutdownFailed;
 
     public MainWindow()
     {
@@ -145,15 +149,49 @@ public partial class MainWindow : Window
         }
     }
 
-    private void StopButton_Click(object sender, RoutedEventArgs e)
+    private async void StopButton_Click(object sender, RoutedEventArgs e)
     {
-        _gameServer.ShutDown();
-        _loginServer.ShutDown();
-        _globalServer.ShutDown();
-        _centerServer.ShutDown();
-        _channelServer.ShutDown();
-        RefreshUiState();
-        RefreshMonitorGrids();
+        await StopSuiteAsync();
+    }
+
+    private Task StopSuiteAsync()
+    {
+        if (_stopTask is { IsCompleted: false }) return _stopTask;
+        _stopTask = StopSuiteCoreAsync();
+        return _stopTask;
+    }
+
+    private async Task StopSuiteCoreAsync()
+    {
+        _stopping = true;
+        _shutdownFailed = false;
+        StartButton.IsEnabled = false;
+        StopButton.IsEnabled = false;
+        RegionCombo.IsEnabled = false;
+        StatusText.Text = "STOPPING...";
+        try
+        {
+            await Task.Run(() =>
+            {
+                // Keep stopping the remaining services if one shutdown fails.
+                foreach (var server in new KBaseServer[] { _gameServer, _loginServer, _globalServer, _centerServer, _channelServer })
+                {
+                    try { server.ShutDown(); }
+                    catch (Exception ex)
+                    {
+                        _shutdownFailed = true;
+                        KLog.Cerr($"[{server.GetType().Name}] Shutdown failed: {ex}");
+                    }
+                }
+            });
+        }
+        finally
+        {
+            _stopping = false;
+            RegionCombo.IsEnabled = !_shutdownFailed;
+            RefreshUiState();
+            RefreshMonitorGrids();
+        }
     }
 
     private void RegionCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -255,9 +293,9 @@ public partial class MainWindow : Window
     private void RefreshUiState()
     {
         bool running = _channelServer.IsRunning;
-        StartButton.IsEnabled = !running;
-        StopButton.IsEnabled = running;
-        StatusText.Text = running ? (_channelServer.ServerReady ? "SUITE RUNNING" : "STARTING...") : "STOPPED";
+        StartButton.IsEnabled = !running && !_stopping && !_shutdownFailed;
+        StopButton.IsEnabled = running && !_stopping;
+        StatusText.Text = _stopping ? "STOPPING..." : _shutdownFailed ? "STOP FAILED" : running ? (_channelServer.ServerReady ? "SUITE RUNNING" : "STARTING...") : "STOPPED";
         StatusBadge.Background = new SolidColorBrush(running ? Color.FromRgb(39, 103, 73) : Color.FromRgb(116, 42, 42));
     }
 
@@ -293,10 +331,15 @@ public partial class MainWindow : Window
         FooterSummary.Text = $"Region: {_channelServer.Region.Code} | Group: {_channelServer.ServerGroupId} | CH:{actors.Count} GS:{_gameServer.ActiveUnitCount} Rooms:{_centerServer.RoomManager.RoomCount} UDP:{_gameServer.UdpRelay.RelayedPackets} | Tick: {_channelServer.TickCount}";
     }
 
-    private void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
+    private async void Window_Closing(object sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (_allowClose) return;
+        e.Cancel = true;
+        await StopSuiteAsync();
+        if (_allowClose) return;
         _uiTimer.Stop();
-        StopButton_Click(sender, new RoutedEventArgs());
+        _allowClose = true;
+        Close();
     }
 
     private sealed record UserRow(long Uid, string UserId, string Ip, string State);

@@ -14,6 +14,62 @@ namespace KncWX2Server.Tests;
 
 public sealed class RelayAndProtocolTests
 {
+    private sealed class NonPumpingSynchronizationContext : SynchronizationContext
+    {
+        public override void Post(SendOrPostCallback callback, object? state) { }
+    }
+
+    [Fact]
+    public async Task NetworkShutdown_DoesNotRequireCallerSynchronizationContext()
+    {
+        // A WPF dispatcher blocked in synchronous shutdown cannot process posts.
+        Task shutdown = Task.Run(() =>
+        {
+            SynchronizationContext.SetSynchronizationContext(new NonPumpingSynchronizationContext());
+            try
+            {
+                for (int i = 0; i < 5; i++)
+                {
+                    var tr = new KTRServer(RegionProfile.Taiwan);
+                    var echo = new KUdpEchoServer(new InProcessRouter());
+                    var relay = new KUdpRelayServer();
+                    tr.Start(0);
+                    echo.Start(0);
+                    relay.Start(0);
+                    tr.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    echo.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    relay.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    Assert.False(echo.IsRunning);
+                    Assert.False(relay.IsRunning);
+                }
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(null); }
+        });
+        await shutdown.WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Fact]
+    public async Task ScriptRefreshManager_CanRestartAfterStop()
+    {
+        using var manager = new KncWX2Server.Core.Scripting.KScriptRefreshManager(new InProcessRouter(), PerformerId.PI_GS_SERVER);
+        var first = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int count = 0;
+        manager.RegisterOrderHandler(123, () =>
+        {
+            if (Interlocked.Increment(ref count) == 1) first.TrySetResult(true);
+            else second.TrySetResult(true);
+        });
+        manager.Start();
+        manager.EnqueueOrder(new KESR_SCRIPT_REFRESH_ORDER_NOT { OrderType = 123 });
+        await first.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await manager.StopAsync();
+        manager.Start();
+        manager.EnqueueOrder(new KESR_SCRIPT_REFRESH_ORDER_NOT { OrderType = 123 });
+        await second.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await manager.StopAsync();
+    }
+
     [Fact]
     public async Task UdpRelayServer_ConnectSetUidListAndTransparentXptRelay_ForwardsPayload()
     {

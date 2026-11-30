@@ -347,7 +347,7 @@ public sealed class KTRServer : IAsyncDisposable
         _users.Clear();
         if (_acceptTask != null)
         {
-            try { await _acceptTask; } catch { }
+            try { await _acceptTask.ConfigureAwait(false); } catch { }
         }
         _cts?.Dispose();
         _cts = null;

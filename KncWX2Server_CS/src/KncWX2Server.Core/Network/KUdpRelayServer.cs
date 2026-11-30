@@ -300,7 +300,7 @@ public sealed class KUdpRelayServer : IAsyncDisposable
         _udp = null;
         if (_recvTask != null)
         {
-            try { await _recvTask; } catch { /* ignore */ }
+            try { await _recvTask.ConfigureAwait(false); } catch { /* ignore */ }
         }
         _cts?.Dispose();
         _cts = null;
