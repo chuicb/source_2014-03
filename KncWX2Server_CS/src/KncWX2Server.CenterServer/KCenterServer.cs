@@ -131,6 +131,7 @@ public sealed class KCenterServer : KBaseServer
         Region = RegionProfile.FromCode(initialRegion);
         _simLayer.NationFlag = Region.DefaultNationFlag;
         _netLayer = new KCnNetLayer(this);
+        RoomManager.Region = Region;
         RoomManager.GameSysValTable = GameSysValTable;
         RoomManager.DefenceDungeonManagerTemplate = DefenceDungeonManager;
         ScriptRefreshManager = new KScriptRefreshManager(Router, PerformerId.PI_CN_SERVER, Uid);
@@ -141,6 +142,7 @@ public sealed class KCenterServer : KBaseServer
     {
         if (IsRunning) return true;
         ServerGroupId = serverGroupId;
+        RoomManager.ServerGroupId = serverGroupId;
         Uid = KncUid.MakeUid(Region, serverGroupId, 300);
         Name = "KCenterServer";
         RoomManager.DefaultUdpRelayPort = Region.DefaultUdpRelayPort;
@@ -176,6 +178,7 @@ public sealed class KCenterServer : KBaseServer
     {
         Region = RegionProfile.FromCode(region);
         _simLayer.NationFlag = Region.DefaultNationFlag;
+        RoomManager.Region = Region;
         RoomManager.DefaultUdpRelayPort = Region.DefaultUdpRelayPort;
     }
 
@@ -652,7 +655,7 @@ public sealed class KCenterServer : KBaseServer
                 {
                     hall.JoinHall(new KRoomSlotInfo
                     {
-                        SlotState = 2,
+                        SlotState = 3,
                         RoomUserInfo = new KRoomUserInfo { UnitUid = req.UnitUid, NickName = req.NickName },
                     });
                 }
@@ -2491,7 +2494,7 @@ public sealed class KCenterServer : KBaseServer
             {
                 var room = RoomManager.ResolveRoom(ev.DestPerformer.Uids.FirstOrDefault(), ev.FirstSenderUid);
                 if (room != null)
-                    KLog.Clog($"[{Name}] {ev.EventId}: room={room.Info.RoomUid}, members={room.Slots.Count(s => s.SlotState == 2)}");
+                    KLog.Clog($"[{Name}] {ev.EventId}: room={room.Info.RoomUid}, members={room.Slots.Count(s => s.SlotState == 3)}");
                 break;
             }
 

@@ -495,7 +495,7 @@ public static class KResultProcess
 
             result.HaveExpInDungeon[s.UnitUid] = isWin || s.KillNpcNum > 0;
             result.SuitableLevelInfo[s.UnitUid] = true;
-            var slot = room.SnapshotSlots().FirstOrDefault(sl => sl.SlotState == 2 && sl.RoomUserInfo.UnitUid == s.UnitUid);
+            var slot = room.SnapshotSlots().FirstOrDefault(sl => sl.SlotState == 3 && sl.RoomUserInfo.UnitUid == s.UnitUid);
             if (slot != null && slot.RoomUserInfo.OngoingQuest.Count > 0)
                 result.OngoingQuest[s.UnitUid] = new Dictionary<int, KSubQuestInfo>(slot.RoomUserInfo.OngoingQuest);
 

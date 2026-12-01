@@ -1332,6 +1332,7 @@ public sealed class KGSUser : KActor
             {
                 if (ActiveUnit == null || CurrentRoomUid <= 0) break;
                 var req = ev.GetPayload<KEGS_STATE_CHANGE_GAME_START_REQ>(Region);
+                KLog.Cout($"[RoomStart] request unit={ActiveUnit.UnitUid} room={CurrentRoomUid} dungeon={req.DungeonId} world={req.WorldId}");
                 var room = _server.Center.RoomManager.GetRoom(CurrentRoomUid);
                 if (room == null)
                 {
@@ -8392,7 +8393,7 @@ public sealed class KGSUser : KActor
                 var room = CurrentRoomUid > 0 ? _server.Center.RoomManager.GetRoom(CurrentRoomUid) : null;
                 if (room != null && room.Info.RoomState == (sbyte)RoomState.S_PLAY)
                 {
-                    var hostSlot = room.SnapshotSlots().FirstOrDefault(s => s.SlotState == 2 && s.IsHost);
+                    var hostSlot = room.SnapshotSlots().FirstOrDefault(s => s.SlotState == 3 && s.IsHost);
                     if (hostSlot != null)
                     {
                         _server.SendToUnit(hostSlot.RoomUserInfo.UnitUid, EventId.EGS_BATTLE_FIELD_NPC_DAMAGED_MAP_REQ,
@@ -8997,6 +8998,7 @@ public sealed class KGSUser : KActor
             {
                 if (ActiveUnit == null || (Fsm.StateId != KGSFSM.S_SERVER_SELECT && Fsm.StateId != KGSFSM.S_FIELD_MAP)) break;
                 var req = ev.GetPayload<KEGS_CREATE_TUTORIAL_ROOM_REQ>(Region);
+                KLog.Cout($"[TutorialRoom] request unit={ActiveUnit.UnitUid} dungeon={req.RoomInfo.DungeonId} type={req.RoomInfo.RoomType} state={Fsm.StateId}");
                 if (IsGuestUser && ActiveUnit.Level > 19)
                 {
                     SendPacket(EventId.EGS_CREATE_TUTORIAL_ROOM_ACK, new KEGS_CREATE_TUTORIAL_ROOM_ACK { Ok = NetError.ERR_GUEST_USER_02 });
@@ -9021,6 +9023,7 @@ public sealed class KGSUser : KActor
                 var room = _server.Center.RoomManager.CreateRoom(req.RoomInfo, BuildRoomUserInfo(), asObserver: false);
                 CurrentRoomUid = room.Info.RoomUid;
                 Fsm.TryStateTransition(KGSFSM.I_TO_ROOM, out _);
+                KLog.Cout($"[TutorialRoom] created room={CurrentRoomUid} roomState={room.Info.RoomState} hostSlotState={room.SnapshotSlots().FirstOrDefault()?.SlotState} relay={room.Info.UdpRelayIp}:{room.Info.UdpRelayPort}");
                 SendPacket(EventId.EGS_CREATE_TUTORIAL_ROOM_ACK, new KEGS_CREATE_TUTORIAL_ROOM_ACK
                 {
                     Ok = NetError.NET_OK,

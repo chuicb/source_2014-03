@@ -7,14 +7,15 @@ namespace KncWX2Server.CenterServer;
 
 public enum RoomState : sbyte
 {
-    S_INIT = 0,
-    S_WAIT = 1,
-    S_LOADING = 2,
-    S_PLAY = 3,
-    S_RESULT = 4,
-    S_CLOSE = 5,
-    S_WAIT_FOR_DEFENCE = 6,
-    S_RETURN_TO_FIELD = 7,
+    S_INIT = 1,
+    S_CLOSE = 2,
+    S_WAIT = 3,
+    S_TIME_COUNT = 4,
+    S_LOADING = 5,
+    S_PLAY = 6,
+    S_RESULT = 7,
+    S_RETURN_TO_FIELD = 8,
+    S_WAIT_FOR_DEFENCE = 9,
 }
 
 public sealed class KCnRoom
@@ -155,7 +156,7 @@ public sealed class KCnRoom
     {
         lock (_lock)
         {
-            if (!Info.Public && Info.Password != password && Slots.Any(s => s.SlotState == 2))
+            if (!Info.Public && Info.Password != password && Slots.Any(s => s.SlotState == 3))
                 return (NetError.ERR_ROOM_04, null);
 
             if (asObserver)
@@ -163,7 +164,7 @@ public sealed class KCnRoom
                 var obs = new KRoomSlotInfo
                 {
                     Index = (sbyte)ObserverSlots.Count,
-                    SlotState = 2,
+                    SlotState = 3,
                     IsHost = false,
                     RoomUserInfo = user,
                 };
@@ -175,12 +176,12 @@ public sealed class KCnRoom
             var empty = Slots.FirstOrDefault(s => s.SlotState == 1);
             if (empty == null) return (NetError.ERR_ROOM_03, null);
 
-            bool hasHost = Slots.Any(s => s.SlotState == 2 && s.IsHost);
-            empty.SlotState = 2; // SS_JOIN
+            bool hasHost = Slots.Any(s => s.SlotState == 3 && s.IsHost);
+            empty.SlotState = 3; // SS_WAIT
             empty.IsHost = !hasHost;
             empty.IsReady = empty.IsHost;
             empty.RoomUserInfo = user;
-            Info.JoinSlot = (sbyte)Slots.Count(s => s.SlotState == 2);
+            Info.JoinSlot = (sbyte)Slots.Count(s => s.SlotState == 3);
             LoadingProgress[user.UnitUid] = 0;
             _combatStats[user.UnitUid] = new SlotCombatStats
             {
@@ -210,7 +211,7 @@ public sealed class KCnRoom
                 return (true, Info.JoinSlot == 0 && ObserverSlots.Count == 0, 0);
             }
 
-            var slot = Slots.FirstOrDefault(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid);
+            var slot = Slots.FirstOrDefault(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid);
             if (slot == null) return (false, false, 0);
 
             bool wasHost = slot.IsHost;
@@ -222,7 +223,7 @@ public sealed class KCnRoom
             _combatStats.Remove(unitUid);
             BadAttitudeManager.RemoveUnit(unitUid, out _);
 
-            Info.JoinSlot = (sbyte)Slots.Count(s => s.SlotState == 2);
+            Info.JoinSlot = (sbyte)Slots.Count(s => s.SlotState == 3);
             if (Info.JoinSlot == 0)
             {
                 Info.RoomState = (sbyte)RoomState.S_CLOSE;
@@ -232,7 +233,7 @@ public sealed class KCnRoom
             long newHostUid = 0;
             if (wasHost)
             {
-                var next = Slots.FirstOrDefault(s => s.SlotState == 2);
+                var next = Slots.FirstOrDefault(s => s.SlotState == 3);
                 if (next != null)
                 {
                     next.IsHost = true;
@@ -248,7 +249,7 @@ public sealed class KCnRoom
     {
         lock (_lock)
         {
-            var slot = Slots.FirstOrDefault(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid);
+            var slot = Slots.FirstOrDefault(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid);
             if (slot == null) return false;
             slot.IsReady = slot.IsHost || ready;
             return true;
@@ -259,7 +260,7 @@ public sealed class KCnRoom
     {
         lock (_lock)
         {
-            var slot = Slots.FirstOrDefault(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid);
+            var slot = Slots.FirstOrDefault(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid);
             if (slot == null) return (false, -1);
             slot.TeamNum = teamNum;
             return (true, slot.Index);
@@ -274,7 +275,7 @@ public sealed class KCnRoom
             if (worldId > 0) Info.WorldId = worldId;
             if (dungeonId > 0) Info.DungeonId = dungeonId;
             Info.RoomState = (sbyte)RoomState.S_LOADING;
-            foreach (var s in Slots.Where(x => x.SlotState == 2))
+            foreach (var s in Slots.Where(x => x.SlotState == 3))
                 LoadingProgress[s.RoomUserInfo.UnitUid] = 0;
             return true;
         }
@@ -318,7 +319,7 @@ public sealed class KCnRoom
                 BattleFieldMonsterManager.StartGame(Info.BattleFieldId, Math.Max(1, (int)Info.JoinSlot), 10, false);
                 BattleFieldGameManager.StartGame();
             }
-            BadAttitudeManager.Init(Slots.Where(s => s.SlotState == 2).Select(s => s.RoomUserInfo.UnitUid));
+            BadAttitudeManager.Init(Slots.Where(s => s.SlotState == 3).Select(s => s.RoomUserInfo.UnitUid));
         }
     }
 
@@ -343,12 +344,12 @@ public sealed class KCnRoom
     {
         lock (_lock)
         {
-            var slot = Slots.FirstOrDefault(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid);
+            var slot = Slots.FirstOrDefault(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid);
             slotIndex = slot?.Index ?? -1;
             if (slot == null) { allLoaded = false; return false; }
             if (isSecretStage) IsSecretStage = true;
             _stageLoadedUsers.Add(unitUid);
-            int active = Slots.Count(s => s.SlotState == 2);
+            int active = Slots.Count(s => s.SlotState == 3);
             allLoaded = active > 0 && _stageLoadedUsers.Count >= active;
             return true;
         }
@@ -371,7 +372,7 @@ public sealed class KCnRoom
         lock (_lock)
         {
             _subStageLoadedUsers.Add(unitUid);
-            int active = Slots.Count(s => s.SlotState == 2);
+            int active = Slots.Count(s => s.SlotState == 3);
             allLoaded = active > 0 && _subStageLoadedUsers.Count >= active;
             return true;
         }
@@ -425,7 +426,7 @@ public sealed class KCnRoom
     {
         lock (_lock)
         {
-            foreach (var s in Slots.Where(x => x.SlotState == 2))
+            foreach (var s in Slots.Where(x => x.SlotState == 3))
             {
                 if (_combatStats.TryGetValue(s.RoomUserInfo.UnitUid, out var st))
                     st.TeamNum = s.TeamNum;
@@ -468,7 +469,7 @@ public sealed class KCnRoom
             MonsterManager.EndGame();
             DungeonMonsterManager.EndGame();
             PvpMonsterManager.EndGame();
-            foreach (var s in Slots.Where(x => x.SlotState == 2))
+            foreach (var s in Slots.Where(x => x.SlotState == 3))
                 s.IsReady = s.IsHost;
         }
     }
@@ -477,7 +478,7 @@ public sealed class KCnRoom
     {
         lock (_lock)
         {
-            return Slots.Where(s => s.SlotState == 2)
+            return Slots.Where(s => s.SlotState == 3)
                 .Select(s => s.RoomUserInfo.UnitUid)
                 .Concat(ObserverSlots.Select(o => o.RoomUserInfo.UnitUid))
                 .ToList();
@@ -493,7 +494,7 @@ public sealed class KCnRoom
     public bool IsHost(long unitUid)
     {
         lock (_lock)
-            return Slots.Any(s => s.SlotState == 2 && s.IsHost && s.RoomUserInfo.UnitUid == unitUid);
+            return Slots.Any(s => s.SlotState == 3 && s.IsHost && s.RoomUserInfo.UnitUid == unitUid);
     }
 
     public bool BanUser(long requesterUnitUid, long targetUnitUid)
@@ -551,7 +552,7 @@ public sealed class KCnRoom
     {
         lock (_lock)
         {
-            var slot = Slots.FirstOrDefault(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid);
+            var slot = Slots.FirstOrDefault(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid);
             if (slot == null) return false;
             slot.IsPitIn = pitIn;
             return true;
@@ -574,7 +575,7 @@ public sealed class KCnRoom
         lock (_lock)
         {
             if (voterUnitUid == targetUnitUid) return false;
-            var target = Slots.FirstOrDefault(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == targetUnitUid);
+            var target = Slots.FirstOrDefault(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == targetUnitUid);
             if (target == null) return false;
             if (wantForceExit)
                 BadAttitudeManager.VoteForcedExit(voterUnitUid, targetUnitUid);
@@ -620,22 +621,22 @@ public sealed class KCnRoom
             sbyte tbIdx = -1;
             if (slotState == 1) // SS_EMPTY -> OpenSlot
             {
-                if (slot.SlotState != 0) return (NetError.ERR_ROOM_17, -1);
+                if (slot.SlotState != 2) return (NetError.ERR_ROOM_17, -1);
                 slot.SlotState = 1;
                 if (Info.RoomType == 0 && (Info.PvpGameType == 1 || Info.PvpGameType == 2)) // PGT_TEAM / PGT_TEAM_DEATH
                 {
                     int partnerIdx = slotIndex % 2 == 0 ? slotIndex + 1 : slotIndex - 1;
-                    if (partnerIdx >= 0 && partnerIdx < Slots.Count && Slots[partnerIdx].SlotState == 0)
+                    if (partnerIdx >= 0 && partnerIdx < Slots.Count && Slots[partnerIdx].SlotState == 2)
                     {
                         Slots[partnerIdx].SlotState = 1;
                         tbIdx = (sbyte)partnerIdx;
                     }
                 }
             }
-            else if (slotState == 0) // SS_CLOSE -> CloseSlot
+            else if (slotState == 2) // SS_CLOSE -> CloseSlot
             {
                 if (slot.SlotState != 1) return (NetError.ERR_ROOM_17, -1);
-                slot.SlotState = 0;
+                slot.SlotState = 2;
             }
             else
             {
@@ -771,7 +772,7 @@ public sealed class KCnRoom
 
             slot.IsReady = slot.IsHost;
             bool returnedToWait = false;
-            if (Slots.Count(s => s.SlotState == 2 && s.IsReady) <= 1 && Info.RoomState == (sbyte)RoomState.S_PLAY)
+            if (Slots.Count(s => s.SlotState == 3 && s.IsReady) <= 1 && Info.RoomState == (sbyte)RoomState.S_PLAY)
             {
                 Info.RoomState = (sbyte)RoomState.S_WAIT;
                 returnedToWait = true;
@@ -785,16 +786,16 @@ public sealed class KCnRoom
         lock (_lock)
         {
             if (Info.RoomState != (sbyte)RoomState.S_RESULT) return (NetError.ERR_CLIENT_STATE, false);
-            var slot = Slots.FirstOrDefault(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid);
+            var slot = Slots.FirstOrDefault(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid);
             if (slot == null) return (NetError.ERR_ROOM_17, false);
             _rematchVotes[unitUid] = acceptRematch;
-            var activeUids = Slots.Where(s => s.SlotState == 2).Select(s => s.RoomUserInfo.UnitUid).ToList();
+            var activeUids = Slots.Where(s => s.SlotState == 3).Select(s => s.RoomUserInfo.UnitUid).ToList();
             bool allAccepted = activeUids.Count > 0 && activeUids.All(u => _rematchVotes.TryGetValue(u, out bool v) && v);
             if (allAccepted)
             {
                 Info.RoomState = (sbyte)RoomState.S_WAIT;
                 _rematchVotes.Clear();
-                foreach (var s in Slots.Where(x => x.SlotState == 2)) s.IsReady = true;
+                foreach (var s in Slots.Where(x => x.SlotState == 3)) s.IsReady = true;
             }
             return (NetError.NET_OK, allAccepted);
         }
@@ -815,7 +816,7 @@ public sealed class KCnRoom
         lock (_lock)
         {
             if (Info.RoomState != (sbyte)RoomState.S_PLAY) return NetError.ERR_CLIENT_STATE;
-            if (!Slots.Any(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid)) return NetError.ERR_ROOM_17;
+            if (!Slots.Any(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid)) return NetError.ERR_ROOM_17;
             _unitRebirthPos[unitUid] = startPosIndex;
             return NetError.NET_OK;
         }
@@ -826,9 +827,9 @@ public sealed class KCnRoom
         lock (_lock)
         {
             if (Info.RoomState != (sbyte)RoomState.S_RESULT) return (NetError.ERR_CLIENT_STATE, false);
-            if (!Slots.Any(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid)) return (NetError.ERR_ROOM_01, false);
+            if (!Slots.Any(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid)) return (NetError.ERR_ROOM_01, false);
             _dungeonPlayResults[unitUid] = resultInfo;
-            var activeUids = Slots.Where(s => s.SlotState == 2).Select(s => s.RoomUserInfo.UnitUid).ToList();
+            var activeUids = Slots.Where(s => s.SlotState == 3).Select(s => s.RoomUserInfo.UnitUid).ToList();
             bool all = activeUids.Count > 0 && activeUids.All(u => _dungeonPlayResults.ContainsKey(u));
             return (NetError.NET_OK, all);
         }
@@ -839,9 +840,9 @@ public sealed class KCnRoom
         lock (_lock)
         {
             if (Info.RoomState != (sbyte)RoomState.S_RESULT) return (NetError.ERR_CLIENT_STATE, false);
-            if (!Slots.Any(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid == unitUid)) return (NetError.ERR_ROOM_17, false);
+            if (!Slots.Any(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid == unitUid)) return (NetError.ERR_ROOM_17, false);
             _resultSuccessUsers.Add(unitUid);
-            var activeUids = Slots.Where(s => s.SlotState == 2).Select(s => s.RoomUserInfo.UnitUid).ToList();
+            var activeUids = Slots.Where(s => s.SlotState == 3).Select(s => s.RoomUserInfo.UnitUid).ToList();
             bool all = activeUids.Count > 0 && activeUids.All(u => _resultSuccessUsers.Contains(u));
             if (all)
             {
@@ -914,7 +915,7 @@ public sealed class KCnRoom
                 return (false, 0, 0);
             _lastHostCheckUtc = now;
 
-            var active = Slots.Where(s => s.SlotState == 2 && s.RoomUserInfo.UnitUid > 0).ToList();
+            var active = Slots.Where(s => s.SlotState == 3 && s.RoomUserInfo.UnitUid > 0).ToList();
             if (active.Count <= 1) return (false, 0, 0);
 
             var oldHost = active.FirstOrDefault(s => s.IsHost);
@@ -963,7 +964,7 @@ public sealed class KCnRoom
         {
             if (Info.RoomState != (sbyte)RoomState.S_PLAY) return (false, false);
             _secretStageVotes[unitUid] = wantEnter;
-            var activeUids = Slots.Where(s => s.SlotState == 2).Select(s => s.RoomUserInfo.UnitUid).ToList();
+            var activeUids = Slots.Where(s => s.SlotState == 3).Select(s => s.RoomUserInfo.UnitUid).ToList();
             bool all = activeUids.Count > 0 && activeUids.All(u => _secretStageVotes.ContainsKey(u));
             bool enter = all && activeUids.All(u => _secretStageVotes[u]);
             return (all, enter);
@@ -989,7 +990,7 @@ public sealed class KCnRoom
             var warn = new List<long>();
             var exit = new List<long>();
             if (Info.RoomState != (sbyte)RoomState.S_PLAY) return (warn, exit);
-            var activeUids = Slots.Where(s => s.SlotState == 2).Select(s => s.RoomUserInfo.UnitUid).ToList();
+            var activeUids = Slots.Where(s => s.SlotState == 3).Select(s => s.RoomUserInfo.UnitUid).ToList();
             if (activeUids.Count <= 1 || !Info.StartedByAutoParty) return (warn, exit);
 
             _badAttitudeSubStageScores[(unitUid, stageId, subStageId)] = (comboScore, techScore);
@@ -1014,7 +1015,7 @@ public sealed class KCnRoom
         lock (_lock)
         {
             _defenceDungeonVotes[unitUid] = agree;
-            var activeUids = Slots.Where(s => s.SlotState == 2).Select(s => s.RoomUserInfo.UnitUid).ToList();
+            var activeUids = Slots.Where(s => s.SlotState == 3).Select(s => s.RoomUserInfo.UnitUid).ToList();
             bool all = activeUids.Count > 0 && activeUids.All(u => _defenceDungeonVotes.ContainsKey(u));
             var leaves = all ? activeUids.Where(u => !_defenceDungeonVotes[u]).ToList() : new List<long>();
             if (all) Info.RoomState = (sbyte)RoomState.S_PLAY;
@@ -1075,7 +1076,7 @@ public sealed class KCnRoom
             if (GameSysValTable == null || !GameSysValTable.SubStageNpcDieCheck)
                 return false;
 
-            int activeMembers = Slots.Count(s => s.SlotState == 2);
+            int activeMembers = Slots.Count(s => s.SlotState == 3);
             if (activeMembers != 1 || _subStageActiveNpcCount < 5)
                 return false;
 
@@ -1147,7 +1148,7 @@ public sealed class KCnRoom
         lock (_lock)
         {
             if (Info.RoomType is not (1 or 2) || Info.RoomState != 4) return false;
-            var host = Slots.FirstOrDefault(s => s.SlotState == 2 && s.IsHost);
+            var host = Slots.FirstOrDefault(s => s.SlotState == 3 && s.IsHost);
             if (host != null && host.RoomUserInfo.UnitUid != unitUid) return false;
             return true;
         }
@@ -1169,6 +1170,8 @@ public sealed class KCnRoomManager
     public IReadOnlyList<KPVPChannelInfo> PvpChannels => _pvpChannels;
     public string DefaultUdpRelayIp { get; set; } = "127.0.0.1";
     public ushort DefaultUdpRelayPort { get; set; } = 9303;
+    public RegionProfile Region { get; set; } = RegionProfile.Taiwan;
+    public int ServerGroupId { get; set; }
     public KGameSysValTable? GameSysValTable { get; set; }
     public KDefenceDungeonManager? DefenceDungeonManagerTemplate { get; set; }
 
@@ -1202,7 +1205,8 @@ public sealed class KCnRoomManager
 
     public KCnRoom CreateRoom(KRoomInfo template)
     {
-        long ruid = Interlocked.Increment(ref _nextRoomUid);
+        long ruid = KncUid.MakeUid(Region, ServerGroupId, Interlocked.Increment(ref _nextRoomUid));
+        KncUid.SetReservedID(ref ruid, template.RoomType, Region);
         uint rlid = (uint)Interlocked.Increment(ref _nextRoomListId);
         var room = new KCnRoom(ruid, rlid, template, DefaultUdpRelayIp, DefaultUdpRelayPort)
         {
@@ -1216,7 +1220,8 @@ public sealed class KCnRoomManager
 
     public KCnRoom CreateRoom(KRoomInfo template, KRoomUserInfo hostUser, bool asObserver = false)
     {
-        long ruid = Interlocked.Increment(ref _nextRoomUid);
+        long ruid = KncUid.MakeUid(Region, ServerGroupId, Interlocked.Increment(ref _nextRoomUid));
+        KncUid.SetReservedID(ref ruid, template.RoomType, Region);
         uint rlid = (uint)Interlocked.Increment(ref _nextRoomListId);
         var room = new KCnRoom(ruid, rlid, template, DefaultUdpRelayIp, DefaultUdpRelayPort)
         {

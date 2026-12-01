@@ -31,6 +31,38 @@ public sealed class Phase21FullPacketAndFieldParityTests : IDisposable
         }
     }
 
+    [Fact]
+    public void TutorialRoom_UsesCppWaitingSlotAndRoomState()
+    {
+        // CXSLRoom and RoomFSMState_def.h: WAIT=3; CLOSE=2.
+        var manager = new KCnRoomManager { Region = RegionProfile.Taiwan };
+        var room = manager.CreateRoom(new KRoomInfo
+        {
+            RoomType = 1, DungeonId = 39600, MaxSlot = 2, Public = false, Password = "x"
+        }, new KRoomUserInfo { OwnerUserUid = 123, UnitUid = 456 });
+        Assert.Equal(1, KncUid.ExtractReservedID(room.Info.RoomUid, RegionProfile.Taiwan));
+        Assert.Equal(3, room.Info.RoomState);
+        var host = room.SnapshotSlots()[0];
+        Assert.Equal(3, host.SlotState);
+        Assert.True(host.IsHost);
+        Assert.Equal(123, host.RoomUserInfo.OwnerUserUid);
+        Assert.Equal(456, host.RoomUserInfo.UnitUid);
+        Assert.Equal(1, room.Info.JoinSlot);
+        Assert.Equal(NetError.NET_OK, room.ChangeSlotOpen(456, 1, 2).ok);
+        Assert.Equal(2, room.SnapshotSlots()[1].SlotState);
+        Assert.Equal(NetError.NET_OK, room.ChangeSlotOpen(456, 1, 1).ok);
+        var buffer = new KSerBuffer();
+        var serializer = new KSerializer(RegionProfile.Taiwan);
+        serializer.BeginWriting(buffer);
+        Assert.True(host.Put(serializer, RegionProfile.Taiwan));
+        serializer.EndWriting();
+        // Slot index, state and host byte on the wire.
+        Assert.Equal(new byte[] { 0, 3, 1 }, buffer.ToArray()[..3]);
+        Assert.True(room.StartLoading(0, 39600));
+        Assert.Equal(5, room.Info.RoomState);
+        Assert.Contains(456L, room.GetMemberUnitUids());
+    }
+
     private static T RoundTrip<T>(T value, RegionProfile region) where T : IKSerializable, new()
     {
         var buf = new KSerBuffer();
