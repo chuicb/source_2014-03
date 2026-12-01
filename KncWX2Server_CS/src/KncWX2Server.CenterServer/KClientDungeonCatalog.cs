@@ -14,6 +14,7 @@ public sealed class KClientDungeonCatalog
     private Dictionary<int, Entry> _entries = new();
     public IReadOnlyDictionary<int, Entry> Entries => _entries;
     public IReadOnlyList<string> MissingFiles { get; private set; } = Array.Empty<string>();
+    public IReadOnlyList<string> ArchivedOnlyFiles { get; private set; } = Array.Empty<string>();
 
     public static string? FindClientScriptRoot()
     {
@@ -71,14 +72,26 @@ public sealed class KClientDungeonCatalog
             return false;
         }
 
-        var available = Directory.EnumerateFiles(dungeonDir).Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var missing = entries.Values.Select(e => e.DataFileName).Distinct(StringComparer.OrdinalIgnoreCase)
-            .Where(name => !available.Contains(name)).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
+        // KAutoPath recursively searches the configured ClientScript tree, including
+        // Not_Use. Report archive-only files separately rather than assuming they
+        // are missing or silently declaring them production-ready.
+        var files = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
+            .GroupBy(path => Path.GetFileName(path), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+        var names = entries.Values.Select(e => e.DataFileName).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var missing = names.Where(name => !files.ContainsKey(name)).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
+        var archived = names.Where(name => files.TryGetValue(name, out var paths) && paths.All(path =>
+            Path.GetRelativePath(root, path).Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                .Any(part => part.Equals("Not_Use", StringComparison.OrdinalIgnoreCase))))
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToArray();
         _entries = entries;
         MissingFiles = missing;
-        KLog.Cout($"[ClientDungeonCatalog] Loaded {entries.Count} metadata entries from {dataPath}; {missing.Length} referenced files missing. Stage/NPC parsing is not implemented.");
+        ArchivedOnlyFiles = archived;
+        KLog.Cout($"[ClientDungeonCatalog] Loaded {entries.Count} metadata entries from {dataPath}; {missing.Length} referenced files missing, {archived.Length} only in Not_Use. Stage/NPC parsing is not implemented.");
         foreach (string name in missing)
             KLog.Cwarn($"[ClientDungeonCatalog] Missing dungeon file: {name}");
+        foreach (string name in archived)
+            KLog.Cwarn($"[ClientDungeonCatalog] Dungeon file only under Not_Use: {name}");
         return true;
     }
 }
