@@ -56,3 +56,16 @@ The Game/Center/Global counts report successful script execution, not complete
 feature compatibility or a guarantee that every table was applied. Resource
 loaders use explicit file lists and bindings, not every file in the directory.
 Some results are implemented in C# rather than evaluated from Lua functions.
+
+Lua execution is not the same as full compatibility. `[Lua compatibility]`
+warns when a missing proxy method is ignored or an unknown enum is assigned a
+synthetic ID. The script may still report successful execution; its associated
+feature can remain broken. Warnings are deduplicated per script and method or
+symbol. These fallbacks are not authoritative game data.
+
+The C++ center also loads client-derived data including `Enum.lua`,
+`DungeonEnum.lua`, `DungeonData.lua`, the per-dungeon files named by it,
+`NPCTemplet.lua`, `NPCStat.lua`, and `Item.lua`. These files are not included in
+this repository, and the C# center does not yet implement their full parsing or
+runtime integration. Merely placing them in `ServerResource` does not activate
+them. Version-matched TW files are needed to validate and implement that path.

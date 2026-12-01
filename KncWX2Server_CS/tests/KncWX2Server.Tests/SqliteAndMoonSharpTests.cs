@@ -11,6 +11,15 @@ public sealed class SqliteAndMoonSharpTests : IDisposable
     private readonly string _dbPath = Path.Combine(Path.GetTempPath(), $"knc_test_{Guid.NewGuid():N}.db");
 
     [Fact]
+    public void MoonSharp_ReportsIgnoredMethodsAndSyntheticEnumsOncePerScript()
+    {
+        var lua = new KncWX2Server.Core.Scripting.KScriptManager();
+        lua.CreateLuaProxy("TestProxy", _ => { });
+        Assert.True(lua.DoString("TestProxy:Missing(); TestProxy:Missing(); local a = DUNGEON_ID.UnknownTestDungeon; local b = DUNGEON_ID.UnknownTestDungeon"));
+        Assert.Equal(2, lua.CompatibilityWarningCount);
+    }
+
+    [Fact]
     public void SqliteDatabase_InitializesSeedsAndVerifiesAccounts()
     {
         var db = new SqliteDatabaseManager(_dbPath);

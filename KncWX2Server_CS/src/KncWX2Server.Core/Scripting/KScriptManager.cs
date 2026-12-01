@@ -14,6 +14,16 @@ public sealed class KScriptManager
 {
     public Script Lua { get; }
     private readonly ConcurrentDictionary<string, int> _dynamicIdCache = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _compatibilityWarnings = new(StringComparer.Ordinal);
+    private string? _currentScript;
+    public int CompatibilityWarningCount => _compatibilityWarnings.Count;
+
+    private void WarnCompatibility(string key, string detail)
+    {
+        string location = _currentScript ?? "inline or deferred Lua";
+        if (_compatibilityWarnings.TryAdd(location + "|" + key, 0))
+            KLog.Cwarn($"[Lua compatibility] {location}: {detail}");
+    }
 
     public KScriptManager()
     {
@@ -687,6 +697,7 @@ public sealed class KScriptManager
             {
                 string key = args.Count > 1 && args[1].Type == DataType.String ? args[1].String : string.Empty;
                 if (string.IsNullOrEmpty(key)) return DynValue.NewNumber(0);
+                WarnCompatibility($"enum:{fallbackNamespace}:{key}", $"unknown enum {fallbackNamespace}.{key}; a synthetic ID is being used and may not match the client");
                 int id = _dynamicIdCache.GetOrAdd($"{fallbackNamespace}:{key}", static k =>
                 {
                     unchecked
@@ -713,14 +724,15 @@ public sealed class KScriptManager
         var tbl = new Table(Lua);
         registerMethods(tbl);
 
-        var noop = DynValue.NewCallback((_, _) => DynValue.Nil);
         var meta = new Table(Lua);
         meta["__index"] = DynValue.NewCallback((_, args) =>
         {
             string key = args.Count > 1 && args[1].Type == DataType.String ? args[1].String : string.Empty;
-            if (!string.IsNullOrEmpty(key))
-                tbl[key] = noop;
-            return noop;
+            return DynValue.NewCallback((_, _) =>
+            {
+                WarnCompatibility($"method:{globalName}:{key}", $"unimplemented Lua method {globalName}.{key} was ignored");
+                return DynValue.Nil;
+            });
         });
         tbl.MetaTable = meta;
         Lua.Globals[globalName] = tbl;
@@ -815,6 +827,8 @@ public sealed class KScriptManager
             return false;
         }
 
+        string? previousScript = _currentScript;
+        _currentScript = Path.GetFullPath(filePath);
         try
         {
             string code = File.ReadAllText(filePath);
@@ -832,6 +846,10 @@ public sealed class KScriptManager
         {
             KLog.Cerr($"MoonSharp syntax error in {filePath}: {ex.DecoratedMessage}");
             return false;
+        }
+        finally
+        {
+            _currentScript = previousScript;
         }
     }
 
