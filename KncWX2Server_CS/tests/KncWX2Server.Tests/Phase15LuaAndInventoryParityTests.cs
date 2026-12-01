@@ -31,6 +31,21 @@ public sealed class Phase15LuaAndInventoryParityTests : IDisposable
     }
 
     [Fact]
+    public void ClientDungeonCatalog_LoadsActualTwTutorialMetadata()
+    {
+        string? root = KClientDungeonCatalog.FindClientScriptRoot();
+        Assert.NotNull(root);
+        var catalog = new KClientDungeonCatalog();
+        Assert.True(catalog.Load(root!));
+        Assert.True(catalog.Entries.TryGetValue(39600, out var tutorial));
+        Assert.Equal("Dungeon_Battle_Field_Tutorial_Elsword.lua", tutorial!.DataFileName);
+        Assert.Equal(1, tutorial.RequiredSpirit);
+        Assert.DoesNotContain(tutorial.DataFileName, catalog.MissingFiles, StringComparer.OrdinalIgnoreCase);
+        Assert.False(catalog.Load(Path.Combine(root!, "not-a-client-script-root")));
+        Assert.True(catalog.Entries.ContainsKey(39600)); // failed reload must not destroy current metadata
+    }
+
+    [Fact]
     public void ResourceResolver_PrefersRegionThenCommon()
     {
         string dir = Path.Combine(Path.GetTempPath(), $"knc_resolve_{Guid.NewGuid():N}");

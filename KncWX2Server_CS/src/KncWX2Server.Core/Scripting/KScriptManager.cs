@@ -781,19 +781,23 @@ public sealed class KScriptManager
         string cwd = Directory.GetCurrentDirectory();
         for (string? dir = cwd; dir != null; dir = Directory.GetParent(dir)?.FullName)
         {
-            string candidate = Path.Combine(dir, "KncWX2Server", "ServerResource");
-            if (Directory.Exists(candidate)) { roots.Add(candidate); break; }
             string direct = Path.Combine(dir, "ServerResource");
             if (Directory.Exists(direct)) { roots.Add(direct); break; }
+            string managed = Path.Combine(dir, "KncWX2Server_CS", "ServerResource");
+            if (Directory.Exists(managed)) { roots.Add(managed); break; }
+            string candidate = Path.Combine(dir, "KncWX2Server", "ServerResource");
+            if (Directory.Exists(candidate)) { roots.Add(candidate); break; }
         }
 
         string appBase = AppContext.BaseDirectory;
         for (string? dir = appBase; dir != null; dir = Directory.GetParent(dir)?.FullName)
         {
-            string candidate = Path.Combine(dir, "KncWX2Server", "ServerResource");
-            if (Directory.Exists(candidate)) { roots.Add(candidate); break; }
             string direct = Path.Combine(dir, "ServerResource");
             if (Directory.Exists(direct)) { roots.Add(direct); break; }
+            string managed = Path.Combine(dir, "KncWX2Server_CS", "ServerResource");
+            if (Directory.Exists(managed)) { roots.Add(managed); break; }
+            string candidate = Path.Combine(dir, "KncWX2Server", "ServerResource");
+            if (Directory.Exists(candidate)) { roots.Add(candidate); break; }
         }
 
         foreach (string root in roots.Distinct(StringComparer.OrdinalIgnoreCase))

@@ -47,6 +47,7 @@ public sealed class KCenterServer : KBaseServer
     public KDungeonSecurityManager DungeonSecurityManager { get; } = new();
     public KDungeonEventManager DungeonEventManager { get; } = new();
     public KDungeonSubStageManager DungeonSubStageManager { get; } = new();
+    public KClientDungeonCatalog ClientDungeonCatalog { get; } = new();
     public KBadAttitudeTable BadAttitudeTable { get; } = new();
     public KDefenceDungeonManager DefenceDungeonManager { get; } = new();
     private readonly ConcurrentDictionary<long, KRoomUserInfo> _pvpLobbyUsers = new();
@@ -184,6 +185,9 @@ public sealed class KCenterServer : KBaseServer
 
     public int LoadServerResources(string? resourceBaseDir = null, bool includeHeavyDropTables = false)
     {
+        string? clientRoot = resourceBaseDir == null ? KClientDungeonCatalog.FindClientScriptRoot() : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(resourceBaseDir))!, "ClientScript");
+        if (clientRoot != null && Directory.Exists(clientRoot)) ClientDungeonCatalog.Load(clientRoot);
+        else KLog.Cwarn("[ClientDungeonCatalog] ClientScript directory not found; dungeon metadata was not loaded.");
         var script = new KScriptManager();
         GameSysValTable.BindToLua(script, "GameSysVal");
         DropTable.BindToLua(script, "DropTable");

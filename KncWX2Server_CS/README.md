@@ -65,7 +65,10 @@ symbol. These fallbacks are not authoritative game data.
 
 The C++ center also loads client-derived data including `Enum.lua`,
 `DungeonEnum.lua`, `DungeonData.lua`, the per-dungeon files named by it,
-`NPCTemplet.lua`, `NPCStat.lua`, and `Item.lua`. These files are not included in
-this repository, and the C# center does not yet implement their full parsing or
-runtime integration. Merely placing them in `ServerResource` does not activate
-them. Version-matched TW files are needed to validate and implement that path.
+`NPCTemplet.lua`, `NPCStat.lua`, and `Item.lua`. With the supplied `ClientScript`
+folder, the C# center loads `Major/Enum.lua` and the metadata catalogue from
+`Dungeon/DungeonData.lua`, and warns about missing referenced dungeon files.
+This catalogue is diagnostic metadata only: stage graphs, NPC templates, item
+logic and client Lua functions are not yet integrated. The supplied client tree
+has no `DungeonEnum.lua`; version compatibility is not yet verified. Do not
+interpret the metadata count as proof that dungeons are playable.
