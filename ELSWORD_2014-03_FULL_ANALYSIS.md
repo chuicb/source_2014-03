@@ -1074,6 +1074,14 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 
 **Phase 5 偏離記錄**（詳見 `rewrite/PORTING.md` Phase 5 章）：無真實 Center/Global 程序（轉發程序內）、ROOM_LIST 僅列活著的 RT_PVP 房（原始 RLT_* 靜態列表未抽取）、隊伍地牢最低等級檢查略過（887 已記錄未使用）、PCC_PLAY 跳過勝殺/時間驗證、物品交換僅解析不搬倉（ED 結算為測試範圍）。
 
+### 已完成：Client 重寫評估（2026-12-11，路線圖第 5 項收尾）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| 路線評估 | ✅ | 三案比較：A2 引擎客戶端（Unity/Unreal/Godot 本環境皆無）／方案 B 移植原 X2Lib+KTDXLIB（284 檔 93.3 萬行 + d3d9/HShield/Win32，無 Wine、apt 網路受限 → 環境內不可行）／C++ SDL2（協定層可複用但沙箱無顯示器無法預覽，退化為 bot）→ **使用者拍板：Web 客戶端（TypeScript + Canvas/three.js）**，為本環境唯一可即時預覽的「可玩」路線 |
+| `rewrite/CLIENT_PLAN.md` | ✅ | C1–C5 階段計劃：C1 協定核心+黃金向量+ws 橋接+瀏覽器外殼 → C2 進村鏈 → C3 地牢一局遊 → C4 隊伍/交易/PvP → C5 KOM 真素材接入；A1（原 x2.exe 對拍）保持為線路真值基準、與 Client 重寫正交 |
+| 協定移植規格 | ✅ | 從已驗證的 `rewrite/codec` 逐項讀出並寫入 CLIENT_PLAN.md §3：幀（u16 LE 長度前綴）、序列化（大端、wstring=UTF-16LE 位元組長）、KSerBuffer（`[u32BE len][flag][raw]`，壓縮 raw 帶 `u32 LE originSize` 前綴、zlib level 1）、SecureBuffer（**LE 表頭** `[spi u16][seq u32][iv8][DES-CBC][HMAC-MD5 截 10]`、RFC2406 padding、notRWM seq > last）、SPI0 預設金鑰 EUC-KR 精確位元組（auth `c0d3bdc3b7ceb8b8` / crypto `c7d8c4bfb5e9c0fd`）、握手（SPI0 加密 → 用戶端本地隨機 SPI 重插入）、KEvent 版面 |
+
 
 
 ### 下一步（方案 A1 路線圖）
@@ -1082,6 +1090,7 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 2. **Phase 2 ✅（2026-12-11）**：認證鏈完成——`EGS_VERIFY_ACCOUNT_REQ/ACK` TWHK 線路 + SQLite 帳庫（`P_MUser_SEL_Auth` 語意）+ FSM/重複登入/注入防護，18/18 子測試 PASS；**偏離記錄**：獨立伺服器首登自動建帳（原 TWHK 由 Nexon 帳號方供應）、GS↔LoginServer 內部 hop 改為程序內呼叫（僅客戶端線路需相容）；待補：ChannelServer 頻道列表
 3. **Phase 3 ✅（2026-12-11）**：進村鏈完成——`STATE_CHANGE_SERVER_SELECT → CURRENT_TIME → SELECT_SERVER_SET → MY_UNIT → CREATE/SELECT_UNIT(NOT_1..5) → STATE_CHANGE_FIELD → FIELD_LOADING_COMPLETE → S_FIELD_MAP` + UDP PORT_CHECK 回音；39/39 子測試 PASS；**偏離記錄**：狀態閘/暱稱位元/地圖檢查/程序內 join/空物品負載（見 `rewrite/PORTING.md`）；待補：頻道列表 FIELD_MAP 變體、場上同步、以原 x2.exe 實測對拍
 4. **Phase 4 ✅（2026-12-11）**：地牢一局遊完成——Room FSM（WAIT/LOAD/PLAY/RESULT）+ 進度表路由（30040 sub0→sub1→stage1→CT_GAME）+ 佔位傷害結算（`PLAY_INFO_NOT` 收下不計）+ SQLite schema 第一批（`accounts/units/dungeon_clear`，`dbo.GDungeonClear` 欄位原樣，END_GAME 寫入）；87/87 子測試 PASS；**偏離記錄**：空 NPC 清單/零值結算/未達流程必答包未實作（見 `rewrite/PORTING.md`）；待補：GDungeonCode 對應、原 x2.exe 對拍
-5. **Phase 5 ✅（2026-12-11）**：Center/Global 程序內化完成——隊伍（邀請/加入/離開/房主/準備/地牢選擇/OPINION/GAME_START 接 P4 鏈）+ 個人交易（ED 結算含 sqlite 驗證）+ PvP 大廳（房間列表/開房/頻道/邀請）；47/47 子測試 PASS（全套 134–136、0 FAIL）；**偏離記錄**：無真實 Center/Global、RT_PVP 房列表外缺席、最低等級檢查略過（見 `rewrite/PORTING.md`）；**併發修正**：SendEvent 鎖、per-fd 重組器、Room wire 狀態同步、交易 pending 接收方檢查；下一步：**評估啟動 Client 重寫**
+5. **Phase 5 ✅（2026-12-11）**：Center/Global 程序內化完成——隊伍（邀請/加入/離開/房主/準備/地牢選擇/OPINION/GAME_START 接 P4 鏈）+ 個人交易（ED 結算含 sqlite 驗證）+ PvP 大廳（房間列表/開房/頻道/邀請）；47/47 子測試 PASS（全套 134–136、0 FAIL）；**偏離記錄**：無真實 Center/Global、RT_PVP 房列表外缺席、最低等級檢查略過（見 `rewrite/PORTING.md`）；**併發修正**：SendEvent 鎖、per-fd 重組器、Room wire 狀態同步、交易 pending 接收方檢查
+6. **Client 重寫 ✅評估（2026-12-11）**：三案評估後使用者拍板 **Web 客戶端（TS + Canvas/three.js）**——本環境唯一可預覽的可玩路線；計劃見 `rewrite/CLIENT_PLAN.md`（C1 協定核心+黃金向量+ws 橋接 → C2 進村 → C3 地牢 → C4 隊伍/交易/PvP → C5 KOM 真素材）；A1 原 x2.exe 對拍保持為線路真值基準
 
 *報告完成日期：2026-12-11。所有統計值可由本 repo 重跑腳本復現；驗證 #1–#15 的原始操作記錄見對話歷史。*
