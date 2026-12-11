@@ -77,3 +77,28 @@ build/refvec: refvec/refvec.cpp $(CODEC_OBJS) $(CRYPTOPP_LIB)
 
 clean:
 	rm -rf build
+
+# ------------------------------------------------------------------ Phase 1
+SERVER_SRCS := server/main.cpp server/session.cpp server/event.cpp
+CLIENT_SRCS := testclient/testclient.cpp server/event.cpp
+PHASE_DEPS  := $(CODEC_OBJS) $(CRYPTOPP_LIB)
+INC_SERVER  := $(INC) -Iserver
+
+build/server/%.o: server/%.cpp
+	@mkdir -p build/server
+	$(CXX) $(CXXFLAGS) $(INC_SERVER) -c $< -o $@
+
+build/testclient/%.o: testclient/%.cpp
+	@mkdir -p build/testclient
+	$(CXX) $(CXXFLAGS) $(INC_SERVER) -c $< -o $@
+
+build/rewrite_server: $(patsubst %.cpp,build/server/%.o,$(notdir $(SERVER_SRCS))) $(PHASE_DEPS)
+	$(CXX) $(CXXFLAGS) -o $@ $(patsubst %.cpp,build/server/%.o,$(notdir $(SERVER_SRCS))) $(PHASE_DEPS) -pthread
+
+CLIENT_OBJS := build/testclient/testclient.o build/server/event.o
+build/rewrite_testclient: $(CLIENT_OBJS) $(PHASE_DEPS)
+	$(CXX) $(CXXFLAGS) -o $@ $(CLIENT_OBJS) $(PHASE_DEPS) -pthread
+
+server: build/rewrite_server
+testclient: build/rewrite_testclient
+.PHONY: server testclient

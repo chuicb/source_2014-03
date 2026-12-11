@@ -40,3 +40,47 @@ Ported copies live in `codec/Serializer/` and `codec/KncSecurity/`.
 make            # builds libcryptopp.a (original sources in-place), codec, refvec
 ./build/refvec  # stdout = golden vectors; stderr = STEP trace
 ```
+
+## Phase 1 — server/testclient (2026-12-11)
+
+New targets: `make server testclient` → `build/rewrite_server`, `build/rewrite_testclient`.
+
+### Event-ID extraction (`tools/gen_event_ids.py` → `server/event_ids.h`)
+
+The `EventID_*.h` files are macro lists expanded inside `enum {…}` wrappers in
+`Event.h` (`#define _ENUM(id) id,`). Traps that silently corrupt the IDs:
+
+- **Commented-out `_ENUM` lines** (`//#ifdef … / //#_ENUM(…)`) must be stripped —
+  the compiler ignores them; a naive regex counts them and shifts every later ID.
+- **Spaced invocation** `_ENUM ( NAME )` (XTRAP entries in `OnlyGlobal/EventID_Client_Global.h`).
+- **Substring false-positive**: filtering `#define _ENUM` lines by the substring
+  `define` also kills `E_LOCAL_LOG_…_UNDEFINED_…`.
+- Each file ends with its END sentinel as a real `_ENUM` entry, then a
+  `#ifdef __NEVER_DEFINED_MACRO__ }` block — the `};`/`#undef` are **never
+  expanded**; `Event.h` closes each enum itself. The global `OnlyGlobal/*_global.h`
+  include sits inside the parent enum (lowercase `global.h` on disk = `*_Global.h`).
+
+**Ground-truth verification**: compiling the original headers through `g++ -E` and
+a value-dump TU (exact `Event.h` layout) yields **0 value diffs** vs
+`event_ids.h` (3386 enumerators). Key IDs: `E_HEART_BEAT=0`,
+`E_ACCEPT_CONNECTION_NOT=1`, `E_SYSTEM_EVENT_ID_END=20`,
+`EGS_CONNECT_REQ=26`, `EGS_CONNECT_ACK=27`, `EGS_VERIFY_ACCOUNT_REQ=30`,
+`EGS_VERIFY_ACCOUNT_ACK=31`, `EGS_STATE_CHANGE_FIELD_REQ=561`,
+`EGS_CLIENT_EVENT_ID_END=1324`, `EVENT_EVENTID_SENTINEL=3385`.
+
+### ODR rule
+
+`SERIALIZE_DEFINE_PUT/GET` **define** symbols — they must live in exactly one
+`.cpp` per program (original: `CommonPacket.cpp`/`Event.cpp`). Struct headers may
+only carry `SERIALIZE_DEFINE_TAG` (declarations). Our `server/event.cpp` follows
+this; a header-only definition breaks the multi-TU link.
+
+### Integration test (both green)
+
+1. `build/rewrite_server --port 9410 --version 20140313 --udp-port 9411 --channel 3`
+2. `build/rewrite_testclient` → handshake (SPI + SA), client `Insert` regenerates
+   its SPI (keys shared — mirrors `X2ServerProtocol/Socket/Session.cpp:523`), server
+   decrypts by session SPI (embedded SPI ignored, as `Session.cpp:347` does),
+   `E_HEART_BEAT`, `EGS_CONNECT_REQ` → `EGS_CONNECT_ACK {0, 9411, 3}` — **PASS**.
+3. Wrong version → `EGS_CONNECT_ACK.iOK = 3` (`ERR_CONNECT_00`) + server logs
+   mismatch — **PASS** (client exits non-zero).

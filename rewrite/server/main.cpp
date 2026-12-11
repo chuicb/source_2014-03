@@ -1,0 +1,103 @@
+// Phase-1 GameServer-lite listener.
+// Accepts TCP, performs the E_ACCEPT_CONNECTION_NOT handshake, answers
+// E_HEART_BEAT and EGS_CONNECT_REQ (version check) exactly like
+// KncWX2Server GameServer does for a fresh connection.
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "KncSecurity/KncSecurity.h"
+#include "session.h"
+
+static void Usage( const char* argv0 )
+{
+    fprintf( stderr,
+        "usage: %s [--port N] [--version STR] [--udp-port N] [--channel N]\n"
+        "  --port        listen port            (default 9410, Game01-like)\n"
+        "  --version     MainVersion string      (must match client Config lua)\n"
+        "  --udp-port    EGS_CONNECT_ACK.m_UDPPort (default 0)\n"
+        "  --channel     EGS_CONNECT_ACK.m_iChannelID (default 1)\n",
+        argv0 );
+}
+
+int main( int argc, char** argv )
+{
+    int port = 9410;
+    int udpPort = 0;
+    int channel = 1;
+    std::string version = "20140313";
+
+    for( int i = 1; i < argc; ++i )
+    {
+        auto arg = [&]( const char* s ) { return strcmp( argv[i], s ) == 0; };
+        if( arg( "--port" ) && i + 1 < argc )        port = atoi( argv[++i] );
+        else if( arg( "--version" ) && i + 1 < argc ) version = argv[++i];
+        else if( arg( "--udp-port" ) && i + 1 < argc ) udpPort = atoi( argv[++i] );
+        else if( arg( "--channel" ) && i + 1 < argc )  channel = atoi( argv[++i] );
+        else { Usage( argv[0] ); return 2; }
+    }
+
+    // convert version to wide (UTF-8 -> wchar, BMP only — version is ASCII)
+    std::wstring wversion( version.begin(), version.end() );
+
+    ::signal( SIGPIPE, SIG_IGN );
+    KncSecurity::InitSecurity();
+
+    int lfd = ::socket( AF_INET, SOCK_STREAM, 0 );
+    if( lfd < 0 ) { perror( "socket" ); return 1; }
+    int one = 1;
+    ::setsockopt( lfd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof( one ) );
+
+    sockaddr_in addr;
+    memset( &addr, 0, sizeof( addr ) );
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl( INADDR_ANY );
+    addr.sin_port = htons( (uint16_t)port );
+    if( ::bind( lfd, (sockaddr*)&addr, sizeof( addr ) ) < 0 )
+    { perror( "bind" ); return 1; }
+    if( ::listen( lfd, 16 ) < 0 ) { perror( "listen" ); return 1; }
+
+    fprintf( stderr, "gs-lite listening on 0.0.0.0:%d version='%s' udpPort=%d channel=%d\n",
+             port, version.c_str(), udpPort, channel );
+
+    std::vector<std::thread> threads;
+    for( ;; )
+    {
+        sockaddr_in cli;
+        socklen_t cl = sizeof( cli );
+        int cfd = ::accept( lfd, (sockaddr*)&cli, &cl );
+        if( cfd < 0 )
+        {
+            if( errno == EINTR ) continue;
+            perror( "accept" );
+            break;
+        }
+        ::setsockopt( cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof( one ) );
+        char ip[32];
+        ::inet_ntop( AF_INET, &cli.sin_addr, ip, sizeof( ip ) );
+        fprintf( stderr, "accepted %s:%d\n", ip, ntohs( cli.sin_port ) );
+
+        threads.emplace_back( [cfd, wversion, udpPort, channel]() {
+            Session s( cfd );
+            s.SetMainVersion( wversion );
+            s.SetUDPPort( udpPort );
+            s.SetChannelID( channel );
+            if( !s.OnAcceptConnection() ) { s.Close(); return; }
+            s.Run();
+        } );
+    }
+
+    for( auto& t : threads ) if( t.joinable() ) t.join();
+    KncSecurity::ReleaseSecurity();
+    return 0;
+}
