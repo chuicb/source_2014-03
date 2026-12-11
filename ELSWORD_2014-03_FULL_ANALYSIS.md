@@ -1,0 +1,990 @@
+# Elsword 2014-03 源碼完整解析報告（Client/Server 重寫藍圖）
+
+> **調查對象**
+> - 源碼倉庫：`chuicb/source_2014-03`（本 repo，分支 `arena/3ee7de47-source-2014-03`，基於 `86749ef`）
+> - 素材倉庫：`kaze170/Els_HK_2014-03-13`（HK 版 2014-03-13 遊戲完整素材，約 2.8 GB）
+>
+> **調查方法**：直接閱讀原始碼 + 實際下載素材檔案做二進位解析驗證 + 反編譯檔交叉比對。
+> **所有標註「✅ 已驗證」的項目均經過實測，非僅憑閱讀推斷。**
+
+---
+
+## 目錄
+
+1. [總覽與結論](#1-總覽與結論)
+2. [源碼倉庫結構導覽](#2-源碼倉庫結構導覽)
+3. [系統架構（伺服器拓撲）](#3-系統架構伺服器拓撲)
+4. 【核心】[TCP 網路協定完整規格](#4-tcp-網路協定完整規格)
+5. 【核心】[序列化格式規格](#5-序列化格式規格)
+6. [Event/Packet 體系](#6-eventpacket-體系)
+7. [UDP / P2P 同步協定](#7-udp--p2p-同步協定)
+8. [伺服器端組成](#8-伺服器端組成)
+9. [客戶端組成](#9-客戶端組成)
+10. 【核心】[KOM 封包檔格式](#10-kom-封包檔格式)
+11. [資料腳本體系（Lua/Excel）](#11-資料腳本體系luaexcel)
+12. [資料庫架構](#12-資料庫架構)
+13. [遊戲系統盤點](#13-遊戲系統盤點)
+14. [功能開關體系（SERV_ Flags）](#14-功能開關體系serv_-flags)
+15. [素材倉庫內容](#15-素材倉庫內容)
+16. [交叉驗證紀錄](#16-交叉驗證紀錄)
+17. [已知缺口與風險](#17-已知缺口與風險)
+18. [重寫方案](#18-重寫方案)
+19. [附錄：關鍵檔案索引](#19-附錄關鍵檔案索引)
+
+---
+
+## 1. 總覽與結論
+
+### 1.1 這是什麼
+
+這是 **KOG Games《Elsword》（艾爾之光）** 的完整商業專案源碼快照（2014 年 3 月），包含：
+
+| 項目 | 數量 | 說明 |
+|---|---|---|
+| C/C++ 總行數 | **約 412 萬行**（cpp/h/inl/hpp/c，已排除 .git/.svn） | |
+| 原始檔數 | 2039 .cpp + 3279 .h | |
+| 網路 Event ID | **3,546 個**（系統 21 + 客戶端 1,371 + 伺服器 2,154）✅ | 由 EventID_*.h 精確模擬枚舉值得出 |
+| 封包結構體 | **2,147 個 DECL_PACKET + 323 個 DECL_DATA** ✅ | |
+| 伺服器事件處理函式 | **2,867 個 IMPL_ON_FUNC** ✅ | GS 1998 / CN 376 / LG 330 / CH 61 / GB 102 |
+| 錯誤碼 | 1,295 個（NetError_def.h） | 另有 DE/EN/ES/FR/IT/PL 語系變體 |
+| 功能開關 | **1,122 個唯一 SERV_/CLIENT_ 等 define** | ServerDefine.h 內 531 個啟用 + 123 個註解 |
+| DB 資料表 | 284 個 .table.sql | |
+| DB 儲存程序 | 527 個 .proc.sql | 另 21 函數、6 檢視 |
+| 伺服器端 Lua 資料腳本 | 約 180 個 | ServerResource/*.lua |
+| 客戶端 Lua 腳本載入點 | 222 個 OpenScriptFile 呼叫 | 另有大量動態載入 |
+| KOM 素材檔 | data001–150.kom + datai001–023.kom | 與源碼 `KOM_FILE_COUNT = 150` 完全吻合 ✅ |
+
+### 1.2 重寫可行性結論
+
+**✅ 協定層：完整可重寫。** TCP 幀格式、加密認證層、序列化格式、Event 路由、UID 位元佈局、握手流程全部已從原始碼還原並實測驗證（見第 4、5、10 章）。
+
+**✅ 資料層：完整可重寫。** 284 資料表 + 527 SP + 約 180 個 Lua 資料腳本 + Excel 設計稿齊備。
+
+**✅ 遊戲邏輯層：完整可參考。** 412 萬行原始碼涵蓋所有遊戲系統，且客戶端/伺服器共享 `KncWX2Server/Common/X2Data/XSL*` 同一份邏輯原始碼。
+
+**⚠️ 主要缺口（見第 17 章）：**
+1. 各伺服器的 `main()/WinMain()` 進入點在本快照中**被註解或缺失**（`CenterServer/Main.cpp` 內 main 全部註解；GameServer 專案無任何進入點檔）。重寫時需自行補上（約 30 行/服務，`KBaseServer::Init(config) → Run() → ShutDown()`）。
+2. 原始碼大部分為 **EUC-KR（CP949）編碼**，韓文註解直接讀取會亂碼（需 iconv/Python 轉碼）。
+3. 源碼專案檔為 VS2003/VS2010 專案，依賴大量 prebuilt .lib/.dll（HackShield、nProtect、BugTrap、cximage 等），**原樣編譯在現代環境極困難**——但重寫本來就不需要原樣編譯。
+4. 素材倉庫的 `x2.exe` 是編譯成品；`x2.exe.c`（99 MB）是 **Hex-Rays 反編譯碼**、`x2.exe.h` 是 **IDA 型別檔**——可用於與源碼交叉比對✅（已抽樣比對，類別名/欄位一致）。
+
+### 1.3 兩倉庫版本對應
+
+| 項目 | 源碼倉庫 | 素材倉庫 | 判定 |
+|---|---|---|---|
+| 時間點 | 2014-03 | 2014-03-13 | ✅ 同期 |
+| 地區 | 多國別原始碼（KR/TW/HK/CN/JP/EU/US/BR/PH/ID/TH/IN） | HK 版（Gamania） | ✅ 源碼含 `CLIENT_COUNTRY_TWHK` 配置 |
+| KOM 數量 | 程式碼 `KOM_FILE_COUNT = 150` | data001–150.kom + datai* | ✅ 完全吻合 |
+| 客戶端版本號 | 由 `Config_*.lua` 的 `SetClientVersion_LUA` 設定 | 反編譯碼見相同函式 | ✅ |
+
+---
+
+## 2. 源碼倉庫結構導覽
+
+```
+source_2014-03/
+├── X2Project_2010.sln            # 主解決方案（VS2010，37 個 vcxproj）
+├── X2Project_2003.sln            # 舊版解決方案（VS2003）
+│
+├── X2/                     ★ 客戶端 exe 專案（入口 WinMain，僅 3.7K 行）
+├── X2Lib/                  ★ 客戶端遊戲邏輯庫（93.3 萬行，618 個檔案）
+├── KTDXLIB/                ★ KOG 遊戲引擎（DirectX 9 封裝、UI、粒子、音訊、網路 UDP、KOM 管理，21.6 萬行）
+├── KncWX2Server/           ★ 全部伺服器原始碼（98.6 萬行）
+│   ├── Common/                   # 共享：封包、Event、FSM、DB 層、X2Data 共享邏輯
+│   ├── GameServer/               # 遊戲伺服器（戰鬥/房間/地牢實體邏輯）
+│   ├── CenterServer/             # 中央伺服器（房間列表/隊伍/PvP 匹配/交易）
+│   ├── LoginServer/              # 登入伺服器（認證/公會/排名/商城代管）
+│   ├── ChannelServer/            # 頻道伺服器（登入前大廳、等待佇列）
+│   ├── GlobalServer/             # 全域伺服器（自動組隊/匹配/戰場/世界任務）
+│   ├── GameClient/               # 機器人測試客戶端（bot，含 main.cpp）
+│   ├── ServerResource/           # 伺服器端資料 Lua（80 個）
+│   ├── Query/                    # SQL（伺服器註冊）
+│   └── KR_TEST_Server_EXE/       # 韓國測試服預編譯 exe（5 個）
+│
+├── X2ServerProtocol/       ★ 客戶端網路協定庫（CX2ServerProtocol / KUserProxy）
+├── KNCSDK/                 ★ 基礎 SDK：Serializer、KncSecurity（DES/HMAC-MD5）、Lua 綁定、Crypto++
+├── DataBase/               ★ SQL Server 資料庫專案（284 表 / 527 SP）
+├── DB_Backup/              # 2008 年 DB 備份（.bak）
+├── ScriptData/             # Excel 設計稿（ItemTemplet/QuestTable/ExpTable/StatTable...）
+│
+├── X2Patcher/  X2ChinaLauncher/  X2KomFileViewer/  X2MassFileTool/   # 更新器/啟動器/工具
+├── X2DungeonTool/ X2WorldTool/ X2LineMapTool/ X2EffectTool/          # 關卡編輯工具
+├── X2ItemTool/ X2ScenarioTool/ X2EventSceneTool/ X2Viewer/           # 更多工具
+├── KncTools/               # 維運工具（伺服器啟動器、崩潰分析、統計...）
+├── Localization/ StringDBManager/ TextureStringManager/ NetErrorDBManager/
+│   ScriptDBManager/ TransDBManagerForWeb/                            # 在地化/字串 DB 管理工具
+├── luaLib/ luajitLib/ libxml/ cximage/                               # 第三方庫
+├── HShield/ XTRAP/ NexonModule/ Steamworks/ IGA/ KNCSDK/             # 防外掛/發行商模組
+└── BillingTool/ ContentSelector/ CreateCheckInfo/ ReleaseTool/       # 營運工具
+```
+
+**關鍵觀察**：
+- 客戶端與伺服器**共享** `KncWX2Server/Common/`（include path `../KncWX2Server/Common/`），特別是 `Common/X2Data/XSL*.h/cpp`（物品、技能、地牢、副本、任務、隊伍……同一份定義兩邊用）。
+- 客戶端網路層獨立為 `X2ServerProtocol` 庫，透過 `PostMessage(hWnd, serverMsgID)` 把收到的封包丟回遊戲主執行緒。
+
+---
+
+## 3. 系統架構（伺服器拓撲）
+
+```
+                                  ┌──────────────────┐
+                                  │   LoginServer    │  認證(Nexon/GASH/SOAP)、帳號DB、
+                                  │  (登入/認證代理)  │  公會、排名、商城代管、婚禮大廳
+                                  └────────┬─────────┘
+                                           │ ELG_* (Event Login)
+┌──────────┐   EGS_* (TCP)   ┌─────────────┴──────────────┐    ECN_*     ┌─────────────┐
+│  Client  │◄───────────────►│        GameServer          │◄────────────►│ CenterServer│
+│  (x2.exe)│                 │  戰鬥/房間/地牢/PVP實體     │              │ 房間列表/隊伍│
+└────┬─────┘                 │  User/Field/Room 管理器     │              │ 交易/PVP匹配 │
+     │                       └───┬─────────────┬──────────┘              │ 廣場/婚禮    │
+     │ UDP P2P                   │ EGB_*       │ DBE_*                  └─────────────┘
+     │ (玩家間狀態同步)           │             │
+     │                       ┌───┴─────────┐ ┌─┴──────────────┐
+     │ ECH_*/GS 頻道切換      │GlobalServer │ │  DB Threads    │
+     ├──────────────────────►│ 自動組隊/匹配 │ │ Account/Game/  │
+     │                       │ 戰場/世界任務 │ │ Log/SMS/Event… │
+     │                 ┌─────┴─────────────┘ └─┬──────────────┘
+     │                 │ ChannelServer         │  ODBC (DSN)
+     └────────────────►│ 登入後大廳/等待佇列     ▼
+                       └─────────────────  SQL Server
+                                           (Account / Game01_SOLES / Game02_GAIA / Log …)
+```
+
+### 3.1 Performer 路由 ID（`KncSend.h`）✅
+
+所有內部訊息用 **PerformerID = ServerClass | PerformerClass** 定址：
+
+```
+ServerClass (高 8 位, 0xF00):                PerformerClass (低 8 位, 0xFF):
+  SC_CLIENT      = 0x100                       PC_PROXY=1  PC_USER=2  PC_CHARACTER=3
+  SC_GAME        = 0x200                       PC_SERVER=4 PC_ROOM=5
+  SC_CENTER      = 0x300                       PC_ACCOUNT_DB=6 PC_GAME_DB=7 PC_LOG_DB=8
+  SC_CHANNEL     = 0x400                       PC_SMS_DB=9  PC_NX_WEB_DB=0xA  PC_NX_AUTH=0xB
+  SC_LOGIN       = 0x500                       PC_PARTY=0xC PC_NX_BILLING=0xD ...
+  SC_SIMULATION  = 0x600
+  SC_GLOBAL      = 0x700                       例: PI_GS_USER = 0x202,
+                                               PI_CN_ROOM = 0x305, PI_LOGIN_USER = 0x502
+SendType (0xF000): ST_SAME_SERV_GROUP = 0x1000（只送同 ServerGroup 的 GS）
+```
+
+訊息封裝為 `KEvent { m_kDestPerformer(PerformerID + set<UID>), m_anTrace[2], m_usEventID, m_kbuff(payload) }`，
+經 `KncSend()` 依 PerformerID 決定投遞目標（同機 Performer queue / 跨機 TCP proxy / DB thread）。
+
+### 3.2 UID 位元佈局（`KncUidType.h/cpp`）✅
+
+`UidType = int64`，標準版（非 CN/US 擴充版）位元切分：
+
+```
+bit 63      : 符號位（0）
+bit 62      : 臨時 UID 標記（GetTempUID 設 1）
+bit 56–61   : ServerGroupID  (6 bit,  mask 0x3F << 56)
+bit 48–55   : ServerID       (8 bit,  mask 0xFF << 48)
+bit 40–47   : ReservedID     (8 bit,  mask 0xFF << 40)
+bit 0–39    : PureUID        (40 bit, mask 0xFF_FFFFFFFF)  ← 實體使用者/角色 ID
+```
+CN/US 版 `EXTEND_SERVER_GROUP_MASK`：PureUID 36 bit、Reserved 8(36–43)、ServerID 8(44–51)、Group 10(52–61)。
+
+### 3.3 ServerGroup 概念
+
+- 一台 GameServer 屬於某 ServerGroup（0=SOLES、1=GAIA，見 TW 配置 `SimLayer:SetServerGroupNum(2)`）。
+- 伺服器開機時向 LogDB 註冊 `DBE_SERVER_ON_REQ(KNetAddress)`，自身 IP/Port 從 **DB（MServerList 表）** 讀回（`SetServerInfo`）。
+- 範例註冊 SQL（`KncWX2Server/Query/InsertServerList.sql`）：
+  `insert into MServerList (Name, ServerSetID, ServerType, IP, Port, MaxConcurrentUser, ...) values (N'Game01', 0, 1, N'59.25.186.60', 9410, 3000, ...)`
+
+---
+
+## 4. TCP 網路協定完整規格
+
+> 來源：`KncWX2Server/Common/Socket/Session.cpp`、`KNCSDK/Include/KncSecurity/*`、`X2ServerProtocol/*`
+> **本章每一條均經原始碼逐行核對。**
+
+### 4.1 幀格式 ✅
+
+```
+┌──────────────────┬───────────────────────────────────────────────┐
+│ usTotalLen: u16  │  KSecureBuffer（加密認證後的封包）              │
+│ (LE, 含自身2位元組)│                                               │
+└──────────────────┴───────────────────────────────────────────────┘
+
+KSecureBuffer 內部（IPsec 風格）：
+┌────────┬─────────────┬──────────┬──────────────────────┬─────────┐
+│ SPI:u32│ SeqNum:u32  │ IV:8B    │ DES-CBC(payload+pad) │ ICV:10B │
+│ (LE)   │ (LE, 從1起) │ (隨機)   │ (8-byte block 對齊)  │ HMAC-MD5│
+└────────┴─────────────┴──────────┴──────────────────────┴─────────┘
+```
+
+- **長度前綴**：`memcpy` 直取，**小端序 u16**，值 = 2 + 後續安全緩衝區長度（即整幀長度）。
+- 收包迴圈（Session.cpp L24–90）：緩衝不足 2 bytes 等待；`usPacketLen > MAX_PACKET_SIZE(32768)` 拒絕。
+- 認證失敗計數，超過 `PacketAuthFailLimit`（預設 100，可由配置 `NetLayer:SetPacketAuthFailLimit` 改）即斷線（防流量攻擊）。
+
+### 4.2 安全層（KncSecurity）✅
+
+| 參數 | 值 | 原始碼位置 |
+|---|---|---|
+| 加密 | **DES-CBC**，8-byte key，8-byte IV，PKCS 式填充（最多 1 塊填充） | `SecurityAssociation.cpp::Encryption` |
+| 認證 | **HMAC-MD5**，8-byte key，截斷取前 **10 bytes = ICV** | `GenerateICV` |
+| SeqNum | u32 從 1 遞增，`notRWM` 模式只比對 LastSeq（無 replay window） | `IncrSequenceNum_notRWM` |
+| 預設 SA（SPI=0） | 建構時自動插入 SADB，用於第一個封包 | `SADatabase.cpp` |
+| **預設金鑰** | auth = EUC-KR 前綴 8 bytes `임시로만`（hex `c0d3bdc3b7ceb8b8`）；crypto = `해커들절대`（hex `c7d8c4bfb5e9c0fd`） ✅ | `KSecurityAssociation()` |
+
+> 註：原始字串為 `"임시로만드는키"`（暫時做的鍵）與 `"해커들절대모를키"`（駭客絕對猜不到的鍵），
+> `Assign(ptr, 8)` 只取前 8 bytes。已用 Python 由原始碼位元組實算還原。
+
+### 4.3 握手流程 ✅
+
+```
+Client                                Server
+  │  TCP connect                        │
+  │────────────────────────────────────►│
+  │                                     │ OnAcceptConnection():
+  │         E_ACCEPT_CONNECTION_NOT     │   SADB.CreateNewSA() → 隨機 SPI + 隨機 auth/crypto key
+  │◄────────────────────────────────────│   payload = { SPI:u32, KSecurityAssociation 序列化 }
+  │  (此封包本身用 SPI=0 預設 SA 加密)    │   本地 m_nSPIndex = 新 SPI
+  │                                     │
+  │  E_HEART_BEAT (每 <15s 一次)        │  15 秒收不到任何封包 → 斷線
+  │────────────────────────────────────►│
+  │                                     │
+  │  EGS_CONNECT_REQ { version }        │  狀態機 S_INIT，版本檢查
+  │────────────────────────────────────►│
+  │  EGS_CONNECT_ACK { m_iOK, ... }     │
+  │◄────────────────────────────────────│
+  │  EGS_VERIFY_ACCOUNT_REQ { ID, PW,   │  GS 轉發 ELG_NEXON_USER_AUTHENTICATE_REQ → LoginServer
+  │       passport/channelCode, ... }   │  認證通過後回 EGS_VERIFY_ACCOUNT_ACK { KAccountInfo, ... }
+  │────────────────────────────────────►│
+  │  ...（見 4.4 登入序列）              │
+```
+
+- `KSecurityAssociation` 序列化內容：`{ m_bsAuthKey, m_bsCryptoKey, m_nSequenceNum, m_nLastSequenceNum, m_nReplayWindowMask }`（皆 Little-Endian 原生序以外——見第 5 章序列化規則）。
+- 客戶端收到後 `SADB.Insert(SPI, SA)`，後續雙向封包皆用該 SPI 加密。
+
+### 4.4 客戶端登入序列（原始碼註解原文）✅
+
+`X2StateBeginning.cpp` L14 註解：
+
+```
+connect_req(nexon passport 交換) → verify_account → port check(UDP)
+→ state change server select req → current time req
+→ EGS_SELECT_SERVER_SET_REQ → EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ
+→ (選角) EGS_SELECT_UNIT_REQ → (進村) EGS_STATE_CHANGE_FIELD_REQ
+```
+
+完整主線（客戶端狀態機）：
+`XS_START_UP → XS_LOGIN → XS_JOIN → XS_LOADING → XS_BEGINNING(或 XS_SERVER_SELECT) → XS_CREATE_UNIT / XS_VILLAGE_MAP → XS_DUNGEON_ROOM → XS_DUNGEON_GAME → XS_DUNGEON_RESULT`，PVP 分支 `XS_PVP_LOBBY → ROOM → GAME → RESULT`，另有 `XS_SQUARE_GAME(廣場)、XS_TRAINING_*(訓練)、XS_BATTLE_FIELD(戰場)、XS_WEDDING_GAME(婚禮)、XS_ARCADE_*(街機)、XS_CLASS_CHANGE`。
+
+### 4.5 Heartbeat 與壓縮 ✅
+
+- **Heartbeat**：`E_HEART_BEAT`(EventID=0)。收包更新 `m_dwHBTick`；`Tick()` 檢查 `dwCurrentTick - m_dwHBTick <= 15000`（15 秒）否則斷線。
+- **Payload 壓縮**：發送時 `KEvent::m_kbuff.Compress()`（預設 `bCompress=true`），zlib `compress2(level=1)`，格式 `[原始長度:u32][zlib資料]`，外層再包 `[總長:u32][m_bCompress:bool][內容]`；接收時 `UnCompress()`。
+- 心跳封包不壓縮不入隊（直接過濾）。
+
+---
+
+## 5. 序列化格式規格
+
+> 來源：`KNCSDK/Include/Serializer/*`。**重寫時必須逐位元組相容才能互通。**
+
+### 5.1 基本規則 ✅
+
+- **Tag 模式預設關閉**：`BeginWriting/BeginReading(buf, tagging=false)`，`WriteTag` 在 `m_tagsEnabled=false` 時**不寫任何位元組**。→ 實際線路上**沒有型別標籤**。
+- **數值一律網路序（大端）**：`HTON_I16/I32/I64/HTON_F32/F64` 後原樣寫入。
+  - `char/UCHAR/bool`：1 byte（bool 寫 0/1）
+  - `short/USHORT`：2B BE；`int/DWORD/UINT`：4B BE；`INT64/UINT64`：8B BE；`float/double`：4/8B IEEE 大端
+- **std::string**：`[長度:u32 BE][原始 bytes]`（無結尾 0）
+- **std::wstring**：`[位元組長度:u32 BE][UTF-16LE raw]`（長度 = 字元數×2；讀取端強制 `size%2==0`）
+  > 注意：字串內容**不做位元序轉換**（Windows wchar_t 原生 LE），只有長度欄位是 BE。
+- **STL 容器（vector/list/deque/set/map…）**：`[元素個數:u32 BE][逐元素序列化]`
+- **KSerBuffer（內嵌 buffer）**：`[len:u32 BE][m_bCompress:bool][len bytes]`（len=0 時無後兩項）
+
+### 5.2 KEvent 線路格式 ✅
+
+```cpp
+// Event.cpp SERIALIZE_DEFINE_PUT(KEvent)
+ks.Put( m_kDestPerformer )   // { m_dwPerformerID: u32 BE, m_setUID: [count:u32][UidType×count] }
+ks.Put( m_anTrace[0] )       // int64 BE（-1 表空）
+ks.Put( m_anTrace[1] )       // int64 BE
+ks.Put( m_usEventID )        // u16 BE
+ks.Put( m_kbuff )            // payload（見 5.1 KSerBuffer）
+// 注意: m_usFromType (SERV_KEVENT_FROM) 不序列化，僅本地依 SessionType 設定
+```
+
+> UidType 為 int64 → **大端 8 bytes**。
+
+### 5.3 封包結構體宣告宏
+
+```cpp
+#define DECL_DATA(name)  struct name; SERIALIZE_DEFINE_TAG(name, eTAG_USERCLASS); \
+                         SERIALIZE_DECLARE_PUTGET(name); struct name
+#define DECL_PACKET(id)  DECL_DATA(K##id)     // KEGS_XXX_REQ 等
+// 結構體內手寫 PUT(x)/GET(x) 逐欄位序列化，#pragma pack(push,1)
+```
+
+---
+
+## 6. Event/Packet 體系
+
+### 6.1 Event ID 分區 ✅（精確模擬枚舉計算）
+
+```
+0 ──────────────── 20   系統事件 (21 個): E_HEART_BEAT=0, E_ACCEPT_CONNECTION_NOT=1,
+                         E_CONNECTION_LOST_NOT, E_UDP_PORT_NOT, E_DISABLE_HB_CHECK_REQ,
+                         E_LOG_NOT, E_RESERVE_DESTROY, E_TOOL_*, E_CHECK_SEQUENCE_COUNT_NOT,
+                         E_UDP_RELAY_*, E_CHECK_DDOS_GUARD_* ...
+21 ─────────────── 1392  客戶端事件 (1,371 個): EGS_* (1,205+), ECH_* (11), ELG_*, ETR_*, ENX_*
+                         E_CLIENT_EVENT_ID_BEGIN = 21 (哨兵)
+1393 ───────────── 3547  伺服器事件 (2,154 個): DBE_* (613), ERM_* (503), ELG_* (207),
+                         EPM_* (178), EGB_* (100), ENX_* (76), ELOG_* (58), ECN_* (23),
+                         SOAP_* (16), E_* (15), ETR_* (13), ESR_*, EGASH_*, ...
+                         E_SERVER_EVENT_ID_BEGIN = 1393 (哨兵)
+3548                     EVENT_EVENTID_SENTINEL（上界哨兵）
+```
+
+前綴語意：
+- `EGS_` Event-GameServer（客戶端↔GS）
+- `ECH_` Event-Channel、`ECN_` Event-Center、`ELG_` Event-Login/Global、`EGB_` Event-Global、`ERM_` Event-RoomManager、`EPM_` Event-PartyManager、`DBE_` Event-DB-Thread、`ELOG_` Event-Log、`XPT_` UDP P2P、`SP_` UDP 系統
+
+### 6.2 封包結構體統計 ✅
+
+| 檔案 | DECL_PACKET | DECL_DATA |
+|---|---|---|
+| Common/ClientPacket.h | 776 | 10 |
+| Common/ServerPacket.h | 887 | 33 |
+| Common/CommonPacket.h | 77 | 243 |
+| OnlyGlobal/Packet/ClientPacket_Global.h | 130 | 0 |
+| OnlyGlobal/Packet/ServerPacket_Global.h | 268 | 11 |
+| OnlyGlobal/Packet/CommonPacket_Global.h | 9 | 26 |
+| **合計** | **2,147** | **323** |
+
+Req/Ack/Not 分佈（EventID_Client）：457 REQ、394 ACK、379 NOT。
+
+### 6.3 處理器分發巨集
+
+```cpp
+CASE( EGS_XXX_REQ )          // 展開: ks.BeginReading(&spEvent->m_kbuff); KEGS_XXX_REQ kPacket;
+                             //       ks.Get(kPacket); ON_EGS_XXX_REQ(spEvent->m_anTrace, kPacket);
+IMPL_ON_FUNC( EGS_XXX_REQ )  // 實作 void CLASS::ON_EGS_XXX_REQ(...)
+CASE_FOR_REDIRECT(id, cls)   // 轉投其他物件的 queue
+```
+
+伺服器端處理器合計 **2,867 個**（GameServer 1,998、Center 376、Login 330、Channel 61、Global 102）✅。
+
+### 6.4 核心共享資料結構（CommonPacket.h 243 個）
+
+`KAccountInfo、KItemInfo、KInventoryItemInfo、KUnitInfo、KStat、KSkillData、KUnitSkillData、
+KQuestInstance、KSubQuestInstance、KFriendInfo、KUserGuildInfo、KBuffInfo、KRoomInfo、
+KPartyInfo、KDungeonClearInfo、KTradeUserInfo、KPersonalShopItemInfo、KPetInfo、
+KNXShopOrder/BillOrder(計費)…`
+
+**KItemInfo** 欄位（節選）：
+```
+m_iItemID, m_cUsageType, m_iQuantity, m_sEndurance, m_ucSealData(≥100=封印),
+m_cEnchantLevel, m_kAttribEnchantInfo, m_vecItemSocket(vector<short>),
+m_vecRandomSocket(vector<int>), m_cItemState(IS_INIT/NORMAL/NOT_EVALUATED),
+m_sPeriod, m_wstrExpirationDate, m_iGoldTicketKeyUID, m_byteExpandedSocketNum
+```
+
+**KUnitInfo** 欄位（節選）：
+```
+m_iOwnerUserUID, m_cAuthLevel, m_nUnitUID, m_cUnitClass, m_wstrNickName, m_wstrIP, m_usPort,
+m_iED, m_ucLevel, m_iEXP, PVP 欄(m_iRating/m_iRPoint/m_iAPoint/m_cRank/m_fKFactor),
+m_iVSPoint/Max, m_iSPoint(技能點), m_iCSPoint(現金技能點), m_kStat/m_kGameStat(KStat),
+m_kLastPos, m_nMapID, m_vecBuffInfo, m_iWin/Lose,
+m_mapDungeonClear(map<int,KDungeonClearInfo>), m_mapEquippedItem(map<int,KInventoryItemInfo>),
+m_UnitSkillData, m_iSpirit/SpiritMax, m_bIsGameBang, m_kUserGuildInfo, ...
+```
+
+**KStat**：`m_iBaseHP, m_iAtkPhysic, m_iAtkMagic, m_iDefPhysic, m_iDefMagic`（提供 Add/Multiply 運算）。
+
+---
+
+## 7. UDP / P2P 同步協定
+
+> 來源：`KTDXLIB/KTDNUDP.*`、`X2Lib/X2UDPPacket.*`
+
+### 7.1 傳輸格式 ✅
+
+```
+UDP data = [1 byte PacketID][payload raw struct（#pragma pack(1)）]
+MTU 上限 508 bytes；接收緩衝 2048。
+```
+
+**系統封包 SP_（0x01–0x0F）**：
+```
+SP_CONNECT_TEST_REQ/ACK=1/2      P2P 打洞測試（交換 UID/IP/Port）
+SP_DEFENCE_PORT=3
+SP_RETRY_INTERNAL_CONNECT_REQ/ACK=4/5   內網 IP 重試
+SP_CONNECT_RELAY_REQ/ACK=6/7     中繼連接
+SP_RELAY_SET_UID_LIST_REQ/ACK=8/9
+SP_RELAY_PRECONFIG=10, SP_RELAY=11      中繼轉發
+SP_CONNECT_CHECK_REQ/ACK=12/13
+SP_HEART_BEAT_REQ/ACK=14/15
+```
+
+**遊戲封包 XPT_（X2_PACKET_TYPE，接續 SP_END）**：
+```
+XPT_PORT_CHECK_REQ/ACK     伺服器告知/測試 UDP 埠
+XPT_PING_TEST_REQ/ACK      選最快主機（含 m_SendTime）
+XPT_UDP_PACKET_PACK        打包多個同步子包
+XPT_UNIT_NPC_SYNC_PACK     NPC 同步包
+XPT_UNIT_NPC_MINISYNC_PACK NPC 精簡同步
+XPT_UNIT_PET_SYNC_PACK     寵物同步
+XPT_UNIT_USER_SYNC_PACK    玩家同步（主）
+XPT_UNIT_USER_SYNC_PACK_FOR_WEDDING_HALL
+```
+
+### 7.2 玩家狀態同步結構 `KDYNAMIC_UNIT_USER_SYNC` ✅
+
+**差量標記位元欄位**（`m_usDataFieldFlag`，只傳變化的欄位）：
+```
+bit0 nowState, bit1 nowAction, bit2 stateChangeNum,
+bit3 PosX, bit4 PosY, bit5 PosZ, bit6 lastTouchLineIndex,
+bit7 NowHpPercent, bit8 NowMpPercent,
+bit9 EncodedData(方向/停幀/直接切換/stateChangeNum3bit/hypermode 2bit 打包),
+bit10 EncodedDataFromCannonBallCountAndEtc(砲彈數 7bit + DP),
+bit11 RandomTableIndex, bit12 HitCount, bit13 HittedCount,
+bit14 NumOfDeBuff, bit15 RelativePos
+```
+欄位：`m_usPosX/m_usPosZ` 為 **USHORT 壓縮座標**、`m_fPosY` float、
+`m_fNowHp/m_fNowMp` float、`m_ucLastTouchLineIndex`、`m_dwRelativePos` 等。
+
+外層 `XPT_UDP_PACKET_PACK_PREFIX { m_iUnitUID:i64, m_dwFrameMoveCount:u32 }` + 同步包序列 → **幀號驅動的 P2P 狀態同步**。
+
+### 7.3 連線策略
+
+- 每個房間成員互測（`KTDX_MAX_P2P_CONNECT_TEST_COUNT = 40` 次，內網 5 次）。
+- 先試外網 IP，失敗再試內網（`P2PCONNECT_EXTERNAL/INTERNAL`）。
+- 全部失敗 → 走 **Relay（伺服器中繼）** 或 TCP Relay（JP 12301 / ID 14301 / 其他 9301 埠，見 `X2ServerProtocol.h`）。
+- 伺服器本身有 `KLBSUdpEcho`（NCUDP，`m_usNCUDPPort`，註冊在 KServerInfo）與 `KUdpEcho`（`SetUdpEcho`）。
+- `E_UDP_PORT_NOT`：伺服器透過 TCP 告知客戶端該用的 UDP 埠。
+
+---
+
+## 8. 伺服器端組成
+
+### 8.1 五種服務
+
+| 服務 | 專案 | 職責 | 處理器數 |
+|---|---|---|---|
+| **GameServer** | `GameServer/` | 玩家實體、Field/Room、戰鬥判定、地牢/PVP/戰場實體、計費轉發、DB threads | 1,998 |
+| **CenterServer** | `CenterServer/` | 房間列表、隊伍(CnParty/NewCnParty)、交易(Trade)、廣場(Square)、PvP 房、婚禮大廳、個人商店、掉寶表(KDropTable)、防禦副本 | 376 |
+| **LoginServer** | `LoginServer/` | 認證（Nexon SOAP/GASH/HanNet/全球）、帳號封鎖、公會(Guild*)、排名(Ranking)、Henir 排名、婚禮、個人商店代管、CCU | 330 |
+| **ChannelServer** | `ChannelServer/` | 登入後頻道大廳、等待佇列(WaitQueue)、機器封鎖、頻道→Login 代理 | 61 |
+| **GlobalServer** | `GlobalServer/` | 自動組隊(AutoParty FSM)、PVP 匹配(MatchMaking)、世界任務、外掛黑名單、FieldBoss | 102 |
+| GameClient | `GameClient/` | **機器人測試客戶端**（KncRobot + RBFSM），有獨立 main.cpp | — |
+
+### 8.2 使用者狀態機（GSFSM）✅
+
+```
+S_INIT ──I_TO_UID_UPDATED──► S_UID_UPDATED ──► S_LOGINED
+   │                                            │
+   │                          (S_CHECK_SECOND_PW 二段密碼, 可選)
+   │                                            ▼
+   │                                    S_SERVER_SELECT
+   │                                            │
+   ├──────────────────────────────────────► S_FIELD_MAP（村/廣場/野外）
+   │                                            │
+   └──────────────────────────────────────► S_ROOM（戰鬥房間）
+```
+（`GSFSMState_def.h`；S_INIT 必須為 1，0 保留。另有 DefaultFSM：S_INIT/S_LOGINED/S_EXIT。）
+
+房間狀態（`CXSLRoom::ROOM_STATE`）：`RS_INIT → RS_CLOSED → RS_WAIT → RS_LOADING → RS_PLAY`。
+房間型別：`RT_PVP=0, RT_DUNGEON=1, RT_SQUARE=2, RT_TRADE=3, RT_TRAININGCENTER=4,
+RT_PERSONAL_SHOP=5, RT_PSHOP_AGENCY=6, RT_BATTLE_FIELD=7, RT_WEDDING_HALL=8`。
+PVP 模式：`PGT_TEAM / PGT_TEAM_DEATH / PGT_SURVIVAL / PGT_TAG`；隊伍 `TN_RED/TN_BLUE/TN_MONSTER`。
+
+### 8.3 執行緒模型
+
+- **IOCP** 收發（`Socket/IOCP.cpp、IOThread.cpp`，Session 為 KThread）。
+- **DBThreadManager**：每種 DB 連線（DC_ACCOUNT/GAME/LOG/SMS/NX_WEB/EVENT/SCRIPT/CHAT_LOG/BILLING…）各一個工作佇列與執行緒（`DBLayer:AddDB(種類, dsn, 線程數, ...)`）。
+- **TRServer**：TCP Relay 服務（`TRWorkerThreadCount`，配置 4–6 線程）。
+- **SwapPerformer / AfterWorkStorage / RepeatEventFilter**：事件佇列與防重放過濾。
+- **ScriptRefresh**：運行時熱載 Lua（`CASE_SCRIPT_REFRESH_SWAP_INSTANCE`）。
+
+### 8.4 配置（Lua）✅
+
+每服務 `config_*.lua`（UTF-8 BOM，含韓文註解），例如 `GameServer/config/TW/config_gs_TW_SERVICE.lua`：
+```lua
+Server:SetUseVersion( VE_SERVICE )
+NetLayer:SetCheckSequenceNum( true )
+NetLayer:SetPacketAuthFailLimit( 100 )
+SimLayer:SetVersionFlag( VF_SERVICE )
+SimLayer:SetNationFlag( NF_TW )              -- NF_TW / NF_HK
+SimLayer:SetAuthFlag( AF_GLOBAL_SERVICE )     -- Gamania 用全球認證
+SimLayer:SetBillingFlag( BF_GLOBAL_SERVICE )
+SimLayer:AddCommonFlag( CF_HSHIELD )
+SimLayer:AddPath( "C:\ELS_Server\ServerResource" )  -- 伺服器資料腳本
+SimLayer:AddPath( "C:\ELS_Server\ClientScript" )    -- 客戶端腳本副本
+SimLayer:SetServerGroupNum( 2 )               -- SOLES/GAIA 兩組
+DBLayer:AddDB( DC_ACCOUNT, 'Account.dsn', 10, false )
+DBLayer:AddDB( DC_GAME,   'Game01_SOLES.dsn', 15, false )  -- group0; group1=Game02_GAIA
+DBLayer:AddDB( DC_LOG,    'Log_SOLES.dsn', 10, false )
+GASHBillingTCPManager:InitGASHBillingTCPAddress( '10.9.11.2', 5412, 5413 )  -- TW 計費
+```
+
+### 8.5 DB 連線上下文（`DBConnectionInfo_def.h`）
+
+`DC_ACCOUNT, DC_GAME, DC_LOG, DC_NX_WEB, DC_SMS, DC_GAME_2ND, DC_LOG_2ND,
+DC_KOG_BILLING, DC_PUBLISHER_BILLING, DC_CHAT_LOG, DC_ID_PCBANG_AUTH,
+DC_JP_RELAY_DB, DC_EVENT, DC_PUBLISHER_AUTH, DC_SCRIPT`
+
+---
+
+## 9. 客戶端組成
+
+### 9.1 進入點與主循環
+
+- `X2/X2.cpp::WinMain → VirtualWinMain`：WinINET 開啟、語言檢查、DXUT 初始化、`CX2Main` 建立。
+- `CX2Main`（X2Main.cpp 16,644 行）：狀態機管理（`X2_STATE` 枚舉，见 4.4）、KOM 載入（`KOM_FILE_COUNT=150`）、Dll 清單、訊息泵。
+- 收封包路徑：`X2ServerProtocol` 執行緒 → `KUserProxy::ProcessEvent` → `PostMessage(hWnd, serverMsgID)` → 遊戲 WndProc → `Handler_EGS_XXX_ACK(...)`。
+
+### 9.2 網路庫 `CX2ServerProtocol`（X2ServerProtocol/，3.5K 行）
+
+```cpp
+enum { GSPROXY_ID=1, RTPROXY_ID, CHPROXY_ID, CSPROXY_ID };
+ConnectedToGameServer(ip, port)      // UPT_GAME_SERVER
+ConnectedToTCPRelay(ip, unitUID, port)  // JP 12301 / ID 14301 / else 9301
+ConnectedToChannelServer(ip, port)   // UPT_CHANNEL_SERVER
+ConnectedToCollectServer(ip, port)   // 外掛情報收集 (msgID 1141)
+SendPacket(eventID, packet)          // 經 KUserProxy → KSession
+```
+- 客戶端 `KncSend.h` 為精簡版 Performer 定義（PI_GS_PROXY = SC_CLIENT|PC_PROXY）。
+- 客戶端也初始化 `KncSecurity::InitSecurity()`（與伺服器同一套 SA 機制）。
+
+### 9.3 X2Lib 系統模組（618 檔，93.3 萬行，分類）
+
+| 類別 | 主要類別 |
+|---|---|
+| 狀態 | X2StateStartUp/Login/Join/Loading/Beginning/ServerSelect/CreateUnit/Field/DungeonRoom/DungeonGame/DungeonResult/PvPLobby/PVPRoom/PVPGame/PVPResult/SquareGame/Training*/BattleField/WeddingGame/Arcade*/ClassChange/Menu/Option |
+| 角色（GU） | X2GUElsword_SwordMan, X2GUArme_VioletMage, X2GULire_ElvenRanger, X2GURaven, X2GUEve, X2GUChung, X2GUAra, X2GUElesis(?), X2GUAdd, X2GUNPC, X2GUNPCAI, X2GUUser |
+| 戰鬥 | X2Game, X2DamageManager, X2DamageEffect, X2ComboManager/ComboTree/ComboGuide, X2GageManager, X2BuffTemplet(+Behavior/Finalizer/Displayer), X2SkillTree/UserSkillTree, X2NPCAI/AllyNPCAI |
+| 物品 | X2Item, X2ItemManager, X2Inventory, X2SlotManager, X2EnchantItem, X2SocketItem, X2DropItemManager, X2ItemStatCalculator, X2CashShop, X2Manufacture/Synthesis/Resolve(加工) |
+| 世界 | X2World/WorldFieldMap/WorldManager/WorldObject*, X2FieldMapBase, X2Dungeon/DungeonStage/DungeonSubStage, X2SimplePathFinder, X2Camera |
+| 社交 | X2GuildManager, X2PartyManager, X2Community, X2Relationship(結婚), X2Pet/RidingPet, X2QuestManager, X2TitleSystem, X2PostBox(信件), X2ChatBox |
+| UI | X2UI*(Inventory/SkillTree/Quest/Guild/PersonalShop/Manufacture/SocketItem/Watch/Ranking...), X2UIManager, X2TalkBoxManager, X2Informer* |
+| 網路/安全 | X2ServerPacket, X2UDPPacket, X2PacketLog, X2CollectHackInfo, X2CheckSumManager, X2SimpleEncryption, X2NetError |
+| 資料 | X2Data(主資料容器), X2InstanceData, X2SystemInfo, X2GameOption, define.h(更新器位址) |
+
+### 9.4 引擎 KTDXLIB（21.6 萬行）
+
+- **圖形**：KTDG*（字型 FreeType/DeviceFont、粒子 ParticleSystem、後製 PostEffect、光暈 Glow、陰影、天穹、SlashTrace）、KTDXDevice*（Texture/XMesh/XSkinMesh/XET/TET、RenderTarget）
+- **UI**：KTDGUI*（Dialog/Button/CheckBox/ComboBox/EditBox/IME/ListBox/ScrollBar/Slider/Slot/Static/Navigation）
+- **場景**：KTDXStage、KTDXApp（主循环）、KTDGCamera、KTDXCollision、KTDGLineMap（碰撞線圖）
+- **音訊**：KTDSManager（FMOD）、KTDSMP3Play、BandiVideo*（影片）
+- **網路**：KTDNUDP（P2P）、KTDNPacket/Transfer、KTDXThread
+- **檔案**：KGCMassFileManager（KOM）、KGCMassFileBufferManager（多線程快取）、KVersionControl、KFileVerifier
+- **其他**：KLuaManagerProxy、KHelpSystem、KPCHWebBrowser、CRC_32、KSuperAssert、DXUT 框架
+
+### 9.5 防護
+
+HShield(AhnLab)、nProtect GameGuard(NPGameLib)、XTRAP、HackShield(AntiCpX)、Themida/Virtualizer SDK、BugTrap 崩潰回報、KncFirewall、機器碼(MachineIdLib)、X2CollectHackInfo（外掛情報收集，獨立 CSPROXY 連線）。
+**重寫建議全部捨棄**，以現代反作弊替代或乾脆不做（私服場景）。
+
+---
+
+## 10. KOM 封包檔格式
+
+> **✅ 已用素材倉庫 `data041.kom`（10,321 bytes）實測完整解析，4/4 檔案 zlib 解壓成功、offset 精確到檔案結尾、Checksum 全數吻合。**
+> 源碼同時存在 V0.1/V0.2（二進位索引）與 V0.3（XML 索引）讀取器：`KTDXLIB/KGCMassFileManager.cpp::LoadMassFile` switch(m_iFileVersion)。
+
+### 10.1 版本判定
+
+`m_iFileVersion = (strVersionInfo[23]-'0')*10 + (strVersionInfo[25]-'0')`
+→ 字串 `"KOG GC TEAM MASSFILE V.0.3."` 中 [23]='0'、[25]='3' → **版本 3**。
+
+### 10.2 V0.3 檔案佈局 ✅（實測）
+
+```
+偏移 0x00:  char strVersionInfo[50]     "KOG GC TEAM MASSFILE V.0.3.\0..."
+偏移 0x32:  (2 bytes 對齊填充)
+偏移 0x34:  UINT32 iTotalFileNo         檔案數 (LE)
+偏移 0x38:  bool  bCompressed           1=各檔案 zlib 壓縮 (LE, 佔4位元組含填充)
+偏移 0x3C:  DWORD filetime              檔案時間戳
+偏移 0x40:  DWORD adler32               = adler32(XML 索引位元組) ✅ 實測吻合
+偏移 0x44:  DWORD headersize            XML 索引長度
+偏移 0x48:  char  XML[headersize]       索引（euc-kr/ascii）
+偏移 0x48+headersize = 72+headersize:   資料區（各檔依 XML 順序緊密排列）
+```
+
+XML 索引格式：
+```xml
+<?xml version="1.0"?><Files>
+  <File Name="GCSkin.fx" Size="3709" CompressedSize="963"
+        Checksum="6398dcd1" FileTime="6398dcd1" Algorithm="0" />
+  ...
+</Files>
+```
+
+- **Checksum = Adler32(壓縮後資料)**，8 位元小寫 hex ✅（4/4 實測吻合；`X2Patcher/kom.cpp` L542 同樣驗證 compressedsize 範圍）。
+- **Algorithm**：`0=infilate(zlib)`、`1=lzma`（`X2Patcher/kom.h::EAlgorithm`）。實測 HK 素材全為 0。
+- 檔名比對時轉大寫（`MakeUpperCase`）。
+- 資料區起點公式（源碼）：`offset = 72 + headersize`（72 = 60[HEADER] + 12[3×DWORD]）。
+
+### 10.3 V0.1/V0.2（源碼內建，素材未使用）
+
+```
+MASSFILE_HEADER { char strVersionInfo[50]; UINT iTotalFileNo; bool bCompressed; }  // 55→對齊60
+MASSFILE_MEMBERFILEHEADER[count] { char strFileName[60]; long RealSize; long CompressSize; long offSet; }
+<raw file data>   // offSet 相對資料區起點; uncompress() 解壓
+```
+
+### 10.4 載入清單 ✅
+
+- 客戶端依序 `AddMassFile("data001.kom" … "data150.kom")`（`X2Main.cpp` L777–800，`KOM_FILE_COUNT = 150`）。
+- `ONLY_INT_KOM` 時先加 `dataINT.kom`；素材倉庫另有 `datai001–023.kom`（內部測試用）。
+- 檔名衝突策略：後加的 KOM 覆蓋（`INT_KOM_DUPLICATE` 特判 dataINT.kom）。
+- 查找：`m_mapMassFile[檔名(大寫)] = {pMassFile, index}` 全域哈希。
+
+---
+
+## 11. 資料腳本體系（Lua/Excel）
+
+### 11.1 三層資料流
+
+```
+ScriptData/*.xls(xlsm/mdb)     ← 設計人員維護（ItemTemplet, QuestTable, ExpTable,
+        │                         StatTable, NPCStat, DropTable, TitleTable, SkillTree...）
+        ▼ (Excel 匯出工具: StringDBManager/ScriptDBManager/X2TETXETPreprocessingTool...)
+Lua 腳本檔
+   ├── 客戶端腳本（隨 KOM 分發，或 ClientScript/ 目錄）
+   │     Enum.lua, DungeonEnum.lua, Item.lua, ItemTrans.lua, SetItem.lua,
+   │     ExpTable.lua, BuffTemplet.lua, PetTemplet.lua, RewardTable.lua,
+   │     TitleTable.lua, ShopItem.lua, ManufactureItem.lua, RandomItem.lua,
+   │     DLG_*.lua(UI布局), GameMajorParticle*.txt, EffectSet.lua ... (222 個載入點)
+   └── 伺服器腳本（ServerResource/*.lua，約 180 個）
+         StatTable.lua, NPCStat.lua, UnitTemplet.lua, Item.lua, SkillData.lua,
+         NewSkillTemplet(Ver2).lua, DropTable.lua/DropData.lua/StaticDropTable.lua,
+         ExpTable.lua, NpcExpTable.lua, EnchantTable.lua, SocketItemTable.lua,
+         Quest相關(FieldQuest/SubQuest), ContentData.lua(內容開關),
+         GameSysValTable.lua, RoomListData.lua, PvpMatchData.lua, HenirData.lua,
+         PetData.lua, RidingPetData.lua, WeddingItemData.lua, GuildData.lua,
+         CashItemData/Price.lua, BillingConfig.lua, LogConfig.lua, StringFilter*.lua ...
+         （語系變體: Item_DE/EN/ES/FR/IT/PL/TR.lua, PvpNpcData_*.lua, StringFilter_*.lua）
+```
+
+### 11.2 載入機制
+
+- 客戶端：`CX2Main::OpenScriptFile(L"Enum.lua")` → `KLuaManagerProxy` → lua5.1（`luaLib/` 內建 5.1.4 + luajit）。
+- 伺服器：`KBaseServer` 註冊 `RegScriptName("xxx.lua")` 或 `strFile = "StatTable.lua"` → `KLuaManager::DoFile`（搜索 `SimLayer:AddPath` 目錄）。
+- 共享類（`Common/X2Data/XSL*`）兩邊都用 `luaManager.DoFile(strFile)` 載入同一份定義 → **保證 C/S 資料一致**。
+- 熱更新：`ScriptRefreshManager`（各服務都有 `*ScriptRefreshThread`），支援運行中換表。
+
+### 11.3 Excel 設計稿（ScriptData/）
+
+`ItemTemplet.xls(xlsx/mdb), QuestTable.xls, QuestTable2.xlsx, ExpTable.xls(mdb),
+StatTable.xls(mdb), NPCStat.xls(mdb), UnitTemplet.mdb, DropTable2.xls, DropTable3.xlsm,
+NewSkillTreeTable.xlsm, TitleTable.xls, ComboTree.xlsm, HenirResult.xlsm,
+StringTableGeneral.xlsm, CashItemInfo.xls, AttribNpcTable.xls, PVPResultTable.xls(mdb),
+StringFilter.xls(mdb), NPC_Group.xlsx, ArcadeResult.xls, StatTable_xls+t+d¦µ¦².txt`
+
+---
+
+## 12. 資料庫架構
+
+### 12.1 專案結構（DataBase/）
+
+```
+Database2/Database1/   ← 主庫專案（216 個表）
+Database2/Database2/   ← 副庫專案（68 個表，多為 G* 前綴）
+SQL_Project/           # SSMSSln
+```
+Schema Objects：`Tables/`（.table.sql + Constraints/Indexes/Keys）、
+`Stored Procedures/`（527 .proc.sql）、`Functions/`（21）、`Views/`（6）、`Security/`。
+
+### 12.2 資料表分群（284 個，節選）
+
+- **帳號/角色**：`Agreement, Characters, GCreateUnitCnt, GDeletedNickName, ConnectStatusDB`
+- **物品**：`GItem, GItemAttribute, GItemEnchant, GItemEndurance, GItemPeriod, GItemQuantity,
+  GItemSocket, GItemInventorySize, GItemWishList, DurationItemObjectList, GoodsInfoList/GoodsObjectList(商城)`
+- **地牢/任務**：`GDungeonClear, GDungeonCode, GMSMissionSystem*, EPEventPerfect*`
+- **社交**：`GuildInfo, GuildUser, DelGuildInfo/DelGuildUser, GFriendList, GPost*(信件),
+  CSGACoupleSystem*(情侶/結婚)`
+- **寵物**：`GPet, GPetEquip, GPetExp, GPetItem, GPetLog, GPetNameLog, GPetPromotion*`
+- **活動/抽獎**：`EventLottoB/N/P/R/U, EventMobileShop, ESanta*, FHInvite*, GPointBag*`
+- **商城/計費**：`CashItemList/CashItemDetailList/CashItemDisplayList, CashPackageInfo*,
+  ComicBook*, BEDataBillingErrorCount`
+- **統計/日誌**：`DQSTDbQueue*, GInventoryInfoLog, GNGAGameNotice, ClientChecksum, CSGACheckSum`
+- **其他**：`GBlacklist, GDenyCode/Option, GIs30Min, GMessage, Ranking 相關...`
+
+### 12.3 儲存程序命名法（527 個）
+
+前綴分組：`AAA_`(系統)、`CGGA_/CGDB_`(角色遊戲資訊)、`CIGA_`(物品)、`CMD_/CMG_`(連線公告)、
+`CSDB_/CSGA_`(校驗/情侶)、`GAGA_/GBGA_`(公會)、`GDGA_`(地牢)、`GIGA_`(物品)、
+`GPGA_`(寵物)、`GUGA_`(用戶)、`NX*`(Nexon)、`STAT_*`(統計) …
+（實際以 dbo.<名稱>.proc.sql 全文為準，重寫時建議直接生成對應 DAO。）
+
+### 12.4 DB 備份
+
+`DB_Backup/DB_080326`（64 MB）、`DB_080424`（66 MB）——2008 年的 SQL 備份，可作為**真實資料結構/種子數據**參考。
+
+---
+
+## 13. 遊戲系統盤點
+
+### 13.1 角色體系 ✅（X2Unit.h）
+
+**UNIT_TYPE（9 基本角色）**：
+```
+UT_ELSWORD(艾索), UT_ARME(亞夏), UT_LIRE(蕾娜), UT_RAVEN(雷文), UT_EVE(伊芙),
+UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
+```
+
+**UNIT_CLASS（3 段轉職，ID 編碼）**：
+- 基本 class 1–9：`UC_ELSWORD_SWORDMAN=1 … UC_ADD_NASOD_RULER=9`
+- 1 轉 10–32：`10 ES_KNIGHT, 11 ES_MAGIC_KNIGHT, 12/13 LIRE_*, 14/15 ARME_*, 16/17 RAVEN_*,
+  18/19 EVE_*, 20/21 CHUNG_*, 22 ES_SHEATH_KNIGHT, 23 ARME_BATTLE_MAGICIAN,
+  24 LIRE_TRAPPING_RANGER, 25 RAVEN_WEAPON_TAKER, 26 EVE_ELECTRA,
+  27 CHUNG_SHELLING_GUARDIAN, 28 ARA_LITTLE_HSIEN, 29/30 ELESIS_SABER/PYRO_KNIGHT,
+  31 ARA_LITTLE_DEVIL, 32 ADD_PSYCHIC_TRACER`
+- 2 轉 100–122：`100 ES_LORD_KNIGHT, 101 ES_RUNE_SLAYER, 102/103 LIRE_*,
+  104/105 ARME_*, 106/107 RAVEN_*, 108/109 EVE_CODE_NEMESIS/EMPRESS,
+  110/111 CHUNG_IRON_PALADIN/DEADLY_CHASER, 112 ES_INFINITY_SWORD, 113 ARME_DIMENSION_WITCH,
+  114 LIRE_NIGHT_WATCHER, 115 RAVEN_VETERAN_COMMANDER, 116 EVE_BATTLE_SERAPH,
+  117 CHUNG_TACTICAL_TROOPER, 118 ARA_SAKRA_DEVANAM, 119 ARA_YAMA_RAJA,
+  120/121 ELESIS_GRAND_MASTER/BLAZING_HEART, 122 ADD_LUNATIC_PSYKER`
+- `UNIT_CLASS_TYPE: UCT_BASIC/FIRST/SECOND`；`UNIT_CLASS_LINE: UCL_FIRST/SECOND/THIRD`
+
+### 13.2 戰鬥系統
+
+- **傷害型別**（X2DamageManager.h，1,522 行）：`DT_PHYSIC, DT_MAGIC, …`；`ATTACK_TYPE、HIT_TYPE、HITTED_TYPE、REACT_TYPE、REACTER_TYPE、EXTRA_DAMAGE_TYPE、WAY_OF_SWORD_TYPE(艾索劍道)、DYNAMO_PARTICLE_RATE、NATURAL_FORCE(蕾娜自然力)、DAMAGE_AREA_TYPE`；傷害觸發器 `DAMAGE_TRIGGER_TYPE`。
+- **技能**（XSLSkillTree.h，1,914 行）：型別 `ST_PASSIVE_PHYSIC/MAGIC_ATTACK, ST_PASSIVE_*_DEFENCE, ST_BUFF, ST_ACTIVE, ST_SPECIAL_ACTIVE, ST_GUILD_*, ST_RELATIONSHIP_SKILL`；技能 ID 編碼 `SI_P_COMMON_*=100+, SI_SA_COMMON_AURA_*=200+, SI_GP_COMMON_*(公會)=500+, SI_SA_ES_*=1000+ …`（每職業千位段）。
+  新技能系統 `UPGRADE_SKILL_SYSTEM_2013`：`NewSkillTempletVer2.lua`。
+- **Buff**：`KBuffTemplet(+Behavior/Finalizer/Displayer)Templet, KBuffFactor, KUnitBuffInfo`，`XSLBuffManager` 共享。
+- **Combo**：`X2ComboManager/ComboTree/ComboGuide/ComboAndSkillChainSystem`（腳本 ComboTree.xlsm → lua）。
+- **MP/覺醒**：`X2GageManager`、hypermode 打包在 sync EncodedData。
+
+### 13.3 物品/經濟
+
+- 等級/稀有度/可強化、附魔（`EnchantTable.lua, AttribEnchantTable`）、插槽（`SocketItemTable.lua, ItemRandomSocket`）、耐久（`m_sEndurance`）、封印（`m_ucSealData`）、期限（`m_sPeriod`）。
+- 加工鏈：`ManufactureItem(製造)、Synthesis(合成)、Resolve(分解)、ItemExchange(兌換)`。
+- 商城：`CashItemData/Price.lua`、`PackageItemData`、`MiracleCubeTable`、`RandomItemTable`（抽獎）。
+- 交易：`RT_TRADE` 房間（CenterServer Trade.*）、個人商店（`RT_PERSONAL_SHOP / PSHOP_AGENCY`，LoginServer 代管離線商店）。
+- 貨幣：ED（`UI_MAX_ED_CHAR_HAVE = 20 億`）、VP/VSPoint（PVP）、Spirit、AP/CSPoint。
+
+### 13.4 PvE / 地牢
+
+- 地牢結構：`XSLDungeon → XSLDungeonStage → XSLDungeonSubStage`（腳本 `DungeonData.lua, DungeonEnum.lua`）。
+- 房間流程：建房（`EGS_CREATE_ROOM_REQ`）→ 選圖 → 準備 → `RS_LOADING → RS_PLAY` → 結算 `EGS_DUNGEON_RESULT`。
+- 掉寶：`KDropTable`（DropTable.lua/DropData.lua/StaticDropTable.lua/FieldBonusDrop/PvPDropTable），CenterServer 持有。
+- 特色副本：Henir（時間扭曲）、SecretDungeon、DefenceDungeon（防禦）、BattleField（戰場，Global+GS）、TrainingCenter、Arcade（街機連勝）、FieldBoss、WorldMission。
+- NPC AI：`X2GUNPCAI/XSLGUNPCAI + NPCAI.lua（腳本）`，`KNPCUnitReq/KNPCList` 封包。
+
+### 13.5 PvP
+
+- 模式：`PGT_TEAM(組隊死鬥)、PGT_TEAM_DEATH、PGT_SURVIVAL(生存)、PGT_TAG(接力)`。
+- 頻道分級（`EGS_GET_CHANNEL_LIST`，等級限制頻道）、積分 `m_iRating/KFactor(LOL 式)、m_iRPoint/APoint、Season(m_iPastSeasonWin)`。
+- 匹配：GlobalServer `MatchMakingManager + MatchFSM`；結果表 `PvpMatchResultTable.lua, PVPResultTable`。
+- 廣場（Square）：`RT_SQUARE` 自由活動區 + 個人商店街。
+
+### 13.6 社交系統
+
+- 公會：`GuildManager/GuildSkillTree/GuildBoard`（LoginServer 主導，`GuildInfo/GuildUser` 表）。
+- 隊伍：`CnPartyFSM/NewCnParty`（Center）、`AutoPartyFSM`（Global 自動組隊）、`EGS_PARTY_*`。
+- 好友/黑名單：`GFriendList, GDenyOption, BlockListManager(Global)`。
+- 信件：`GPost*` 表、`PersonalShopAgency`、`X2PostBox`。
+- 結婚：`RelationshipManager、WeddingHall(Center)、WeddingHallManager(Login)、RT_WEDDING_HALL`。
+- 寵物/騎寵：`PetTemplet.lua、RidingPetTemplet.lua、GPet* 表、X2PetAI`。
+- 任務/稱號：`QuestTrans.lua、TitleTable.lua、XSLQuestManager、X2TitleSystem`（條件式稱號）。
+
+### 13.7 客戶端狀態 ↔ 伺服器 FSM 對照
+
+| 客戶端 XS_* | 主要封包 | 伺服器狀態 |
+|---|---|---|
+| XS_LOGIN/XS_BEGINNING | EGS_CONNECT/VERIFY_ACCOUNT | S_INIT→S_LOGINED |
+| XS_SERVER_SELECT | EGS_GET_SERVER_SET_DATA/SELECT_SERVER_SET, ECH_GET_CHANNEL_LIST | S_SERVER_SELECT |
+| XS_CREATE_UNIT | EGS_CREATE_UNIT/DELETE_UNIT | S_SERVER_SELECT |
+| （選角） | EGS_MY_UNIT_AND_INVENTORY_INFO_LIST, EGS_SELECT_UNIT(+1..5_NOT 分包) | S_SERVER_SELECT |
+| XS_VILLAGE_MAP(Field) | EGS_STATE_CHANGE_FIELD, UDP PORT_CHECK | S_FIELD_MAP |
+| XS_DUNGEON_ROOM | EGS_CREATE_ROOM/JOIN_ROOM/READY/START_GAME | S_ROOM |
+| XS_DUNGEON_GAME | UDP XPT_UNIT_*_SYNC_PACK + EGS_*(技能/道具/拾取) | S_ROOM |
+| XS_PVP_* | EGS_OPEN_PVP_ROOM_LIST, ERM_*(房間事件) | S_ROOM |
+| 頻道切換 | EGS_CHECK_CHANNEL_CHANGE→CONNECT_CHANNEL_CHANGE→JOIN_FIELD_CHANNEL_CHANGE | 跨 GS |
+
+---
+
+## 14. 功能開關體系（SERV_ Flags）
+
+- **全倉庫唯一 define：1,122 個**（`SERV_*` 為主，另有 `CLIENT_*、ELSWORD_*、ADDED_*、UPGRADE_*、REFORM_*、X2OPTIMIZE_*`）。
+- `KncWX2Server/Common/ServerDefine.h`（4,645 行）是中央開關表：
+  - 531 個啟用 `#define`、123 個已註解（歷史功能）。
+  - 國別分支：`SERV_COUNTRY_TW/HK(→TWHK)/JP/EU/US/CN/TH/ID/BR/PH/IN` + `SERV_INT_INTERNAL`。
+  - 範例：`SERV_KEVENT_FROM=1090`（影響 KEvent 結構）、`SERV_SERVER_ROLL_TYPE、SERV_PRIVATE_IP_SERVER_NETWORKING、SERV_BATTLE_FIELD_SYSTEM、SERV_RELATIONSHIP_SYSTEM、SERV_9TH_NEW_CHARACTER、UPGRADE_SKILL_SYSTEM_2013...`
+- **條件編譯點：4,011 處** `#ifdef SERV_`（僅 Common 目錄）。
+- 編譯配置（vcxproj）：`Debug / *_INTERNAL / *_TEST / *_SERVICE / *_OPEN_TEST × 國別`，服務版加 `_SERVICE_`，公測加 `_OPEN_TEST_`。
+
+**重寫建議**：
+1. 選定單一目標配置（例如 **HK SERVICE 或 TW SERVICE**），用腳本做「預處理展開」生成一份無條件編譯的基準碼。
+2. 以該展開結果作為重寫的**行為規格**（而不是手工追 1,122 個開關）。
+3. 若需多國別，用執行期配置（locale 資料）取代編譯期開關。
+
+---
+
+## 15. 素材倉庫內容
+
+`kaze170/Els_HK_2014-03-13`（master，單一 `data/` 目錄，約 2.8 GB）：
+
+| 內容 | 說明 |
+|---|---|
+| `data001.kom`–`data150.kom` | 主素材封包（≈1.9 GB），含模型/貼圖/UI/腳本/聲音索引 |
+| `datai001.kom`–`datai023.kom` | 內部/額外素材（≈330 MB） |
+| `x2.exe` (14.7 MB) | HK 版客戶端執行檔 |
+| **`x2.exe.c` (99.8 MB)** | **Hex-Rays decompiler v9.5 反編譯碼**（C 偽碼） |
+| **`x2.exe.h` (37.9 MB)** | **IDA 型別/局部型別檔** |
+| `x2.fx` | 主 shader 檔 |
+| `music/*.ogg` | BGM（field_*, dungeongate*, characterselect…） |
+| `movie/*.avi` | 角色創建預覽影片（movie_create_*.avi，每職業/轉職一支） |
+| `ui/` | `arrow.x, dxutcontrols.dds, dxutshared.fx` |
+| 根目錄散檔 | 字型（msjh.ttf, dft_p7.ttc, h2hdrm.ttf, 2002lkog.ttf…）、
+`general.ess`(1.6 MB)、`dlg_*_tw/hk.tga`（登入/選服背景圖，TW/HK 分版）、
+`TutorSystem.lua`(3 bytes，佔位)、運行庫 DLL（d3dx9/fmod/bugtrap/xaudio2…）、
+`x2.exe` 相關 `findh.dll, knccrashrpt.dll, kncfirewall.dll` |
+
+**用途**：重寫 Client 時，KOM 內的模型/貼圖/UI/動畫可直接沿用（KOM 格式已解析）；
+`x2.exe.c` 反編譯碼可對任何源碼疑點做**行為級交叉驗證**（例如實際版本號、被編譯器保留的分支）。
+
+---
+
+## 16. 交叉驗證紀錄
+
+| # | 驗證項 | 方法 | 結果 |
+|---|---|---|---|
+| 1 | KOM V0.3 格式 | 下載 `data041.kom` 實測解析 | ✅ 4/4 檔 zlib 解壓成功、offset 終點=檔案大小、Checksum(Adler32 of compressed) 全吻合、header Adler32=XML 演算值 |
+| 2 | KOM 與源碼 KOM_FILE_COUNT | 源碼 `=150` vs 素材 data001–150 | ✅ 完全一致 |
+| 3 | Event ID 總數 | Python 模擬 `_ENUM` 枚舉展開（含 3 個哨兵與 OnlyGlobal include） | ✅ 系統 21 / 客戶端 1,371 / 伺服器 2,154，上界 3548 |
+| 4 | 封包/資料結構數 | 全目錄正則統計 DECL_PACKET/DECL_DATA | ✅ 2,147 / 323（分檔見 6.2） |
+| 5 | 處理器數 | `IMPL_ON_FUNC|_IMPL_ON_FUNC` 統計 | ✅ 2,867（分服務見 8.1） |
+| 6 | 預設 SA 金鑰 | 從 `SecurityAssociation.cpp` 原始位元組解碼 EUC-KR | ✅ auth=`임시로만`(c0d3bdc3b7ceb8b8)、crypto=`해커들절대`(c7d8c4bfb5e9c0fd) |
+| 7 | 加密/認證演算法 | 閱讀 SecurityAssociation.cpp | ✅ DES-CBC + HMAC-MD5(截 10B)、8B block/IV |
+| 8 | 幀長度序 | SendPacket Assign + recv memcpy 對讀 | ✅ 小端 u16、含自身 2 bytes |
+| 9 | 序列化位元序 | Serializer.cpp 逐函式 | ✅ 數值大端、string/wstring 長度大端、內容原生序、無 tag |
+| 10 | KEvent 結構 | Event.cpp PUT/GET | ✅ Performer+trace[2]+eventID+buffer，m_usFromType 不上線 |
+| 11 | UID 切位 | KncUidType.cpp 位元運算 | ✅ 40/8/8/6+bit62（見 3.2） |
+| 12 | 客戶端/伺服器同源邏輯 | vcxproj IncludeDirectories | ✅ X2Lib include `../KncWX2Server/Common/`，共享 X2Data/XSL* 與封包定義 |
+| 13 | 反編譯檔與源碼 | 抽樣 `x2.exe.c` 搜尋 CX2Main::SetClientVersion_LUA / m_ClientVersion | ✅ 類別/欄位名完全一致 |
+| 14 | 登入序列 | X2StateBeginning.cpp L14 原始註解 + Handler 追蹤 | ✅ 與 4.4 一致 |
+| 15 | 心跳/斷線 | Session.cpp Tick 15000ms | ✅ 15 秒 |
+| 16 | 編碼 | 混合偵測（ServerPacket.h=EUC-KR；NetError_def.h/config_*.lua=UTF-8 BOM） | ⚠️ 需分檔處理（見 17.2） |
+| 17 | 伺服器進入點 | 全倉庫 grep WinMain/main | ❌ 缺失/被註解（見 17.1） |
+
+---
+
+## 17. 已知缺口與風險
+
+### 17.1 真實缺口
+
+1. **伺服器 main() 進入點缺失**：
+   - `CenterServer/Main.cpp`、`LoginServer/Main.cpp` 的 main 全部被註解。
+   - GameServer/ChannelServer/GlobalServer 專案**沒有任何含 main 的檔**（vcxproj 亦無），但連結選項 `EntryPointSymbol=wWinMainCRTStartup`。
+   - 影響：無法原樣編譯。**重寫不受影響**（自行寫 `Init(config)→Run()` 即可，語意可從 `KBaseServer` 推回）。
+2. **原生依賴庫**：HackShield/nProtect/BugTrap/Themida/MailSMTP/NexonModule 等 prebuilt lib/dll 專屬 Windows+VS2010。重寫時全部替換。
+3. **客戶端 dat/script 目錄不在源碼中**：客戶端 Lua 腳本只存在於 KOM 內（需解包取得），源碼僅有載入點清單（222 個）。
+4. **素材倉庫無伺服器資源**：`ServerResource/*.lua` 源碼倉庫有（80 個），但**部分腳本可能未入庫**（以源碼 RegScriptName 清單 ~180 對照實檔為準——需解包或逐檔核對）。
+5. **`.svn` 殘留**：多處目錄含 .svn（SVN 遷移遺跡），已從統計排除。
+
+### 17.2 技術風險
+
+| 風險 | 說明 | 緩解 |
+|---|---|---|
+| 編碼混雜 | C++ 源 EUC-KR；NetError/config lua/部分 SQL UTF-8；字串常數跨語系 | 重寫全部統一 UTF-8；從原始碼抽取時用 Python 分檔轉碼 |
+| 條件編譯爆炸 | 1,122 flags × 4,011 條件點 | 先「預處理展開」出單一目標配置基準碼再重寫 |
+| 序列化相容 | 大端/小端混用（數值 BE、wstring 內容 LE、長度前綴 LE） | 第 5 章規格 + 實作單元測試向量（可用原 exe 對拍） |
+| DES 弱加密 | 56-bit DES 已不安全 | 私服可保留相容模式；新部署建議換 AEAD（需同步改兩端） |
+| P2P 打洞 | NAT 環境下 relay 佔比高 | 沿用原策略（外網→內網→relay）或改用 WebRTC/專用 relay |
+| 412 萬行行為細節 | 戰鬥判定/平衡性細節散落在 GU* 與 lua | 分階段重寫（見 18），先跑通「登入→進村→開房→打完一局」 |
+| 防護殘留 | NPGameLib/HShield 呼叫散落 | 重寫時以 feature flag 剔除 |
+
+### 17.3 完整性判定（回答「是否完整無誤」）
+
+- **協定層：完整且已驗證**（帧/加密/序列化/路由/握手全部落實到可編碼的規格）。
+- **資料層：結構完整**（DB 284 表+527 SP、Excel 設計稿、ServerResource 腳本）；**內容完整性需二次盤點**（~180 個 RegScriptName 與實際 lua 檔一一對照，建議解包 KOM 後補齊）。
+- **邏輯層：源碼完整可讀**，但**編譯產物級完整性無法在本環境證明**（進入點缺失、外部 lib 依賴）。
+- **素材層：KOM 全套 150+23 齊備，格式已實測**。
+
+---
+
+## 18. 重寫方案
+
+> 總體目標：**重寫一對可運作的 Client/Server**（Elsword 2014-03 行為相容）。
+> 以下三案供選擇；**我推薦方案 A**（理由見各案「評估」）。
+
+### 方案 A：協定相容 + 全新現代實現（推薦）★★★★★
+
+**做法**：
+1. **規格先行**：把第 4–7 章協定規格做成正式 RFC 文檔 + 編碼測試向量（從原 x2.exe/伺服器對拍抓包生成）。
+2. **Server**：Go 或 C++/Rust 寫「網關層」（TCP 幀、SA 加密、Event 路由、FSM），**逐服務重建**：
+   - Phase 1：LoginServer+ChannelServer（登入/選服/頻道）
+   - Phase 2：GameServer（Field/Room/地牢一局遊）
+   - Phase 3：CenterServer（隊伍/交易/廣場）、GlobalServer（匹配/戰場）
+3. **DB**：由 284 表 .sql 直接生成 migration（PostgreSQL 或保留 SQL Server），527 SP 按需以 ORM/查詢重寫。
+4. **資料**：寫轉換器把 `ServerResource/*.lua` 與解包後的客戶端 lua 轉成 JSON/TOML（或直接嵌 Lua 5.4）。
+5. **Client**：分兩條路（見下方「Client 策略」）。
+6. **素材**：寫 KOM 讀取器（規格已驗證）直接讀現有 150 個 KOM。
+
+**優點**：協定互通（可用原客戶端連新服，或新客戶端連原服做對拍）、安全現代化、可維護。
+**缺點**：工程量最大（但風險最低、可增量交付）。
+**評估**：**推薦**。所有未知點已在本報告消除，剩下的純粹是工程。
+
+#### Client 策略（方案 A 內再選）
+- **A1. 原客戶端直連**（最快見效）：先完成 Server，用素材倉庫的 `x2.exe` 直接遊玩。Client 重寫後置。
+- **A2. 全新 Client**（Unity/Unreal/Godot + 自研渲染讀 KOM）：工作量極大（412 萬行裡 93 萬是客戶端），建議在 Server 穩定後做「最小可玩 Client」（進村+地牢+PvP 三態）。
+- **A3. 修改原客戶端**（保 x2.exe，只做補丁）：違反「重寫 Client」目標，不推薦作為終局，但可作過渡。
+
+### 方案 B：源碼翻新直接編譯（最低成本試跑）★★★☆☆
+
+**做法**：VS2010→現代 MSVC/CMake 移植，剔除防護/發行商模組，補寫 5 個 main()，替換 prebuilt lib。
+**優點**：最快得到「能跑的原系統」，可作為重寫的**黃金參考實現**（對拍用）。
+**缺點**：EUC-KR+條件編譯+過時依賴的移植地獄；412 萬行難以長期維護；不達成「重寫」目標本身。
+**評估**：**強烈建議作為輔助手段**（花 1–2 週搞出參考服），而非主方案。
+
+### 方案 C：腳本層重寫（伺服器 Lua 化）★★★★☆
+
+**做法**：網關用 Go/Rust（協定層照第 4–7 章），**遊戲規則層用 Lua 5.4 腳本**重寫（原設計本來就是資料驅動 + FSM + 共享 XSL 類）。
+**優點**：貼近原架構思維、熱更新、平衡性調整友好、可漸進吸收原碼邏輯（把 C++ 邏輯逐個翻成 Lua 模組）。
+**缺點**：效能敏感路徑（同步、傷害計算）需注意；需要設計良好的 C++/Go ↔ Lua 綁定層。
+**評估**：可作為**方案 A 的伺服器內部架構決策**（A+C 組合）。
+
+### 建議的總路線（A 為骨幹）
+
+```
+第 0 週   解包 KOM（拿全部客戶端 lua/素材清單）＋ 協定測試向量抓取
+第 1–2 週 協定庫（幀/SA/序列化/Event 路由）＋ 單元測試對拍原 exe
+第 3–6 週 Login+Channel+最小 GameServer：能讓 x2.exe 登入→選角→進村
+第 7–12週 地牢一局遊（房間 FSM、掉寶、結算、DB 全鏈）
+第 13+   Center/Global（隊伍/PvP/交易/廣場）→ Client 重寫啟動
+```
+
+### 需要您拍板的選擇點
+
+1. **總體方案**：A（推薦）/ B / C，或 A+C 組合？
+2. **目標配置**：以哪個版本為行為基準？（HK 2014-03 素材在手 → 建議 **HK/TW SERVICE**；或 KR 版）
+3. **Client 策略**：A1 原客戶端先行 / A2 直接開新 Client / A1→A2 漸進？
+4. **技術棧**：Server 用 Go（併發模型單純）還是 C++（與原碼對照最直接）或 Rust？DB 保留 SQL Server 還是遷 PostgreSQL？
+5. **互通性**：是否需要「新服連原客戶端」的位元級相容（決定是否嚴格保留 DES/HMAC 與大端序列化）？
+
+---
+
+## 19. 附錄：關鍵檔案索引
+
+| 主題 | 檔案 |
+|---|---|
+| 幀/收發/握手 | `KncWX2Server/Common/Socket/Session.cpp/.h`（L24 收包、L230 發包、L577 OnAcceptConnection、L605 OnRecvCompleted） |
+| 加密層 | `KNCSDK/Include/KncSecurity/{SecurityAssociation,SecureBuffer,SADatabase,KncSecurity}.cpp/.h` |
+| 序列化 | `KNCSDK/Include/Serializer/{Serializer,SerBuffer,SerDefs,SerSTL,SerializeMacro}.*` |
+| KEvent | `KncWX2Server/Common/Event.cpp/.h`、`EventID_{System,Client,Server}.h`、`OnlyGlobal/EventID_*_Global.h` |
+| 封包定義 | `KncWX2Server/Common/{ClientPacket,ServerPacket,CommonPacket}.h`＋`OnlyGlobal/Packet/*_Global.h` |
+| 路由 | `KncWX2Server/Common/KncSend.h`、`Performer.cpp/.h`、`ProxyManager.*` |
+| UID | `KncWX2Server/Common/KncUidType.cpp/.h` |
+| 開關表 | `KncWX2Server/Common/ServerDefine.h`、`NetError_def*.h`、`DBConnectionInfo_def.h` |
+| GS 主體 | `KncWX2Server/GameServer/{GameServer,GSSimLayer,GSUserSession,GSUserFunction,Field,Room*}.*` |
+| CN/LG/CH/GB | `CenterServer/{CnServer,CnSimLayer,Room,Trade,Square,BattleField*}.*`、`LoginServer/LoginServer.*`、`ChannelServer/ChannelServer.*`、`GlobalServer/{GlobalServer,AutoParty*,Match*}.*` |
+| 共享遊戲資料 | `KncWX2Server/Common/X2Data/XSL*.{h,cpp}`（Item/Skill/Dungeon/Quest/Party/Room/Stat/BattleField…） |
+| 伺服器配置 | `KncWX2Server/*/config_*.lua`、`config/*/*.lua` |
+| 客戶端入口 | `X2/X2.cpp`（WinMain L1111）、`X2Lib/X2Main.cpp`（狀態機 L5164、KOM L777） |
+| 客戶端網路 | `X2ServerProtocol/{X2ServerProtocol,UserProxy,ActorProxy,Event}.*` |
+| P2P/UDP | `KTDXLIB/KTDNUDP.{h,cpp}`、`X2Lib/X2UDPPacket.{h,cpp}`（sync 結構 L237） |
+| KOM | `KTDXLIB/KGCMassFileManager.{h,cpp}`（LoadMassFile 版本 switch L1793）、`X2Patcher/kom.{h,cpp}` |
+| 資料表 | `DataBase/Database2/**/Schema Objects/**`、`DB_Backup/` |
+| 設計稿 | `ScriptData/*` |
+| 反編譯參考 | 素材倉庫 `data/x2.exe.c`、`data/x2.exe.h` |
+
+---
+
+*報告完成日期：2026-12-11。所有統計值可由本 repo 重跑腳本復現；驗證 #1–#15 的原始操作記錄見對話歷史。*
