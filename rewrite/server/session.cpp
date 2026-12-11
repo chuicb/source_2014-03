@@ -10,12 +10,22 @@
 #include <chrono>
 
 #include "authdb.h"
+#include "room.h"
 
 using namespace KncSecurity;
 
 std::atomic<uint64_t> Session::s_idGen{ 1 };
 std::mutex Session::s_regMutex;
 std::unordered_map<int64_t, Session*> Session::s_uidRegistry;
+std::mutex Session::s_idRegMutex;
+std::unordered_map<uint64_t, Session*> Session::s_idRegistry;
+
+Session* Session::FindById( uint64_t id )
+{
+    std::lock_guard<std::mutex> lock( s_idRegMutex );
+    auto it = s_idRegistry.find( id );
+    return it == s_idRegistry.end() ? nullptr : it->second;
+}
 
 static uint64_t NowMs()
 {
@@ -27,6 +37,10 @@ static uint64_t NowMs()
 Session::Session( int fd ) : m_fd( fd ), m_id( s_idGen++ )
 {
     m_lastRecvMs = NowMs();
+    {
+        std::lock_guard<std::mutex> lock( s_idRegMutex );
+        s_idRegistry[m_id] = this;
+    }
 }
 
 Session::~Session()
@@ -56,6 +70,23 @@ void Session::Close()
     bool expected = false;
     if( m_closed.compare_exchange_strong( expected, true ) )
     {
+        // Phase 4: leave the in-process room first (disconnect -> room slot
+        // freed; KRoomUserManager::OnSessionDestroy equivalent)
+        if( m_roomUID != 0 )
+        {
+            Room* room = RoomManager::Get().Find( m_roomUID );
+            if( room )
+            {
+                if( room->Leave( m_id ) )
+                    RoomManager::Get().Destroy( m_roomUID );
+            }
+            m_roomUID = 0;
+            m_roomSlot = -1;
+        }
+        {
+            std::lock_guard<std::mutex> lock( s_idRegMutex );
+            s_idRegistry.erase( m_id );
+        }
         // unregister from duplicate-login registry before tearing down
         if( m_loggedInUid != 0 )
         {
@@ -302,6 +333,87 @@ void Session::Dispatch( KEvent& ev )
     // fire-and-forget client pushes: accept, no reply
     case EGS_FIELD_UNIT_SYNC_DATA_NOT:       // GSUserField:691
     case EGS_UPDATE_PLAY_STATUS_NOT:         // sent on STATE_CHANGE ACK
+        break;
+
+    // ---- Phase 4: 地牢一局遊 (GSUserRoomCommon / GSUserDungeon) ----
+    case EGS_CREATE_ROOM_REQ:                // GSUserRoomCommon.cpp:51
+        HandleCreateRoom( ev );
+        break;
+    case EGS_CREATE_TUTORIAL_ROOM_REQ:       // GSUserRoomCommon.cpp:260
+        HandleCreateTutorialRoom( ev );
+        break;
+    case EGS_JOIN_ROOM_REQ:                  // GSUserRoomCommon.cpp:449
+        HandleJoinRoom( ev );
+        break;
+    case EGS_LEAVE_ROOM_REQ:                 // GSUserRoomCommon.cpp:853
+        HandleLeaveRoom( ev );
+        break;
+    case EGS_CHANGE_READY_REQ:               // ready -> start gate
+        HandleChangeReady( ev );
+        break;
+    case EGS_STATE_CHANGE_GAME_START_REQ:    // GSUserRoomCommon.cpp:1114
+        HandleGameStart( ev );
+        break;
+    case EGS_GAME_LOADING_REQ:               // GSUserRoomCommon.cpp:1259
+        HandleGameLoading( ev );
+        break;
+    case EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ: // GSUserRoomCommon.cpp:1787
+        HandleMyUserInfoToServer( ev );
+        break;
+    case EGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT: // GSUserDungeon.cpp:63
+        HandleDungeonPlayInfoNot( ev );
+        break;
+    case EGS_DUNGEON_STAGE_LOAD_REQ:         // GSUserDungeon.cpp:70
+        HandleStageLoad( ev );
+        break;
+    case EGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ: // GSUserDungeon.cpp:107
+        HandleStageLoadComplete( ev );
+        break;
+    case EGS_DUNGEON_SUB_STAGE_OPEN_REQ:     // GSUserDungeon.cpp:184
+        HandleSubStageOpen( ev );
+        break;
+    case EGS_DUNGEON_SUB_STAGE_GO_NEXT_REQ:  // GSUserDungeon.cpp:213
+        HandleSubStageGoNext( ev );
+        break;
+    case EGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_REQ: // GSUserDungeon.cpp:242
+        HandleSubStageLoadComplete( ev );
+        break;
+    case EGS_DUNGEON_SUB_STAGE_CLEAR_REQ:    // DungeonRoom.cpp:5470
+        HandleSubStageClear( ev );
+        break;
+    case EGS_DUNGEON_KILLALLNPC_CHECK_REQ:   // dungeon end (SendID)
+        HandleKillAllNpcCheck( ev );
+        break;
+    case EGS_END_GAME_REQ:                   // GSUserRoomCommon.cpp:1487
+        HandleEndGame( ev );
+        break;
+    case EGS_STATE_CHANGE_RESULT_REQ:        // GSUserRoomCommon.cpp:1566
+        HandleStateChangeResult( ev );
+        break;
+    case EGS_RESULT_SUCCESS_REQ:             // result screen done
+        HandleResultSuccess( ev );
+        break;
+    case EGS_NPC_UNIT_CREATE_REQ:            // GSUserRoomCommon.cpp:1826
+        HandleNpcUnitCreate( ev );
+        break;
+    case EGS_NPC_UNIT_DIE_REQ:               // GSUserRoomCommon.cpp:1875
+        HandleNpcUnitDie( ev );
+        break;
+    case EGS_USER_UNIT_DIE_REQ:              // GSUserRoomCommon.cpp:1675
+        HandleUserUnitDie( ev );
+        break;
+    case EGS_GET_ITEM_REQ:                   // GSUserRoomCommon.cpp:2530
+        HandleGetItem( ev );
+        break;
+    case EGS_CHANGE_DUNGEON_DIFFICULTY_REQ:  // typedef int (room UI)
+        HandleChangeDungeonDifficulty( ev );
+        break;
+
+    // in-room pushes: accept, no reply
+    case EGS_DUNGEON_SECRET_STAGE_ENTER_SELECT_NOT:
+    case EGS_UDP_CHECK_KICK_USER_NOT:
+    case EGS_BAD_ATTITUDE_USER_CHECK_INFO_NOT:
+    case EGS_DEFENCE_DUNGEON_WAVE_ID_NOT:
         break;
 
     default:
@@ -1047,6 +1159,8 @@ void Session::HandleSelectUnit( KEvent& ev )
     m_charName  = row.nick;
     m_charClass = row.unitClass;
     m_mapID     = row.mapId;
+    m_charLevel = UnitDB::CheckLevelUp( row.exp );   // Phase 4 (room slot)
+    m_charExp   = row.exp;
 
     fprintf( stderr, "[sess %llu] SELECT_UNIT ok uid=%lld nick='%ls' class=%d\n",
              (unsigned long long)m_id, (long long)row.unitUid,
@@ -1107,6 +1221,24 @@ void Session::HandleStateChangeField( KEvent& ev )
         return;
     }
 
+    // Phase 4: leaving from the room state tears the in-process room down
+    // (the original goes ERM_LEAVE_ROOM first when GS=ROOM -- the client
+    // sends LEAVE_ROOM before STATE_CHANGE_FIELD, so this is a safety net)
+    if( m_roomUID != 0 )
+    {
+        Room* room = RoomManager::Get().Find( m_roomUID );
+        if( room )
+        {
+            if( room->Leave( m_id ) )
+                RoomManager::Get().Destroy( m_roomUID );
+            fprintf( stderr, "[sess %llu] STATE_CHANGE_FIELD tore down room %llu\n",
+                     (unsigned long long)m_id,
+                     (unsigned long long)m_roomUID );
+        }
+        m_roomUID = 0;
+        m_roomSlot = -1;
+    }
+
     m_mapID = req.m_iMapID;
     KEvent out;
     out.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_FIELD_ACK, ack );
@@ -1120,8 +1252,11 @@ void Session::HandleStateChangeField( KEvent& ev )
 // for ERM_JOIN_FIELD_ACK from the field thread first -- PORTING.md).
 void Session::HandleFieldLoadingComplete( KEvent& ev )
 {
+    // GS_S_ROOM added: after LEAVE_ROOM the GS keeps S_ROOM until the
+    // client's field chain completes (HandleLeaveRoom comment; the original
+    // EGS_FIELD_LOADING_COMPLETE gate accepts S_ROOM as well).
     if( !CheckState( "FIELD_LOADING_COMPLETE",
-                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP } ) )
+                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP, GS_S_ROOM } ) )
         return;
 
     KSerializer ks;
@@ -1181,4 +1316,1123 @@ void Session::HandleDisconnectForServerSelect( KEvent& ev )
     KEvent out;
     out.SetData( PI_GS_USER, nullptr, EGS_DISCONNECT_FOR_SERVER_SELECT_ACK, ack );
     SendEvent( out );
+}
+
+// ===========================================================================
+// Phase 4 -- 地牢一局遊 handlers (GSUserRoomCommon / GSUserDungeon subset).
+// Room-side logic mirrors the CenterServer ERM_* handlers; relays are
+// in-process calls (PORTING.md Phase 4 deviations).
+// ===========================================================================
+
+// NetError_def.h verified ordinals used by the room chain
+namespace
+{
+constexpr int P4_NET_OK           = 0;
+constexpr int P4_ERR_ROOM_10      = 61;   // not everyone ready (start gate)
+constexpr int P4_ERR_ROOM_30      = 80;   // not a single-play dungeon
+constexpr int P4_ERR_ROOM_46      = 92;   // CREATE_ROOM with RT_DUNGEON
+constexpr int P4_ERR_ROOM_47      = 93;   // CREATE_ROOM unsupported type
+constexpr int P4_GS_FIELD_MAP     = 7;
+constexpr char P4_GT_DUNGEON      = 2;    // CX2Game::GT_DUNGEON
+
+// Send one packet to every session in the room (BroadCast equivalent).
+template <class T>
+static void BroadcastToRoom( Room* room, unsigned short eventID, const T& pkt )
+{
+    for( int64_t sid : room->SessionIDs() )
+    {
+        Session* peer = Session::FindById( (uint64_t)sid );
+        if( peer == nullptr )
+            continue;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, eventID, pkt );
+        peer->SendEvent( out );
+    }
+}
+}   // namespace
+
+Room* Session::GetRoom()
+{
+    if( m_roomUID == 0 )
+        return nullptr;
+    return RoomManager::Get().Find( m_roomUID );
+}
+
+bool Session::RoomGate( const char* what, int roomState )
+{
+    Room* room = GetRoom();
+    if( room == nullptr )
+    {
+        fprintf( stderr, "[sess %llu] %s: not in a room\n",
+                 (unsigned long long)m_id, what );
+        return false;
+    }
+    if( room->State() != roomState )
+    {
+        fprintf( stderr, "[sess %llu] %s: room state %d != %d\n",
+                 (unsigned long long)m_id, what, room->State(), roomState );
+        return false;
+    }
+    return true;
+}
+
+void Session::SendToRoomPeers( KEvent& ev, bool includeSelf )
+{
+    Room* room = GetRoom();
+    if( room == nullptr )
+        return;
+    for( int64_t sid : room->SessionIDs() )
+    {
+        if( !includeSelf && sid == (int64_t)m_id )
+            continue;
+        Session* peer = Session::FindById( (uint64_t)sid );
+        if( peer != nullptr )
+            peer->SendEvent( ev );
+    }
+}
+
+// GSUserRoomCommon.cpp:51 EGS_CREATE_ROOM_REQ -- the room lobby creates only
+// via CREATE_TUTORIAL_ROOM for single-play dungeons; anything else is refused
+// exactly like the original (RT_DUNGEON -> ERR_ROOM_46, other types ->
+// ERR_ROOM_47; PVP/square/trade rooms are Phase-4 out of scope).
+void Session::HandleCreateRoom( KEvent& ev )
+{
+    if( !CheckState( "CREATE_ROOM",
+                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_CREATE_ROOM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] CREATE_ROOM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    KEGS_CREATE_ROOM_ACK ack{};
+    ack.m_iOK = ( req.m_RoomInfo.m_RoomType == 1 /* RT_DUNGEON */ )
+                    ? P4_ERR_ROOM_46
+                    : P4_ERR_ROOM_47;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+    SendEvent( out );
+    fprintf( stderr, "[sess %llu] CREATE_ROOM rejected type=%d -> %d\n",
+             (unsigned long long)m_id, (int)req.m_RoomInfo.m_RoomType,
+             ack.m_iOK );
+}
+
+// GSUserRoomCommon.cpp:260 EGS_CREATE_TUTORIAL_ROOM_REQ -- the solo-run
+// entry (village dungeon UI -> X2StateField.cpp:1643).
+void Session::HandleCreateTutorialRoom( KEvent& ev )
+{
+    if( !CheckState( "CREATE_TUTORIAL_ROOM",
+                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_CREATE_TUTORIAL_ROOM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] CREATE_TUTORIAL_ROOM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    KEGS_CREATE_TUTORIAL_ROOM_ACK ack{};
+
+    // IsSinglePlayDungeon(dungeonID) gate (XSLDungeon.cpp:1164): the dungeon
+    // entry UI only offers DI_EL_FOREST_GATE_NORMAL (30040) for solo play.
+    const int dungeonID = req.m_RoomInfo.m_iDungeonID;
+    if( dungeonID != 30040 && dungeonID != 30041 && dungeonID != 30042 &&
+        ( dungeonID < 39000 || dungeonID > 39999 ) )   // DI_TUTORIAL_* range
+    {
+        ack.m_iOK = P4_ERR_ROOM_30;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_ACK, ack );
+        SendEvent( out );
+        fprintf( stderr, "[sess %llu] CREATE_TUTORIAL_ROOM dungeon=%d -> ERR_ROOM_30\n",
+                 (unsigned long long)m_id, dungeonID );
+        return;
+    }
+
+    if( m_roomUID != 0 )
+    {
+        // already in a room: refuse (original would leak a slot; we do not)
+        ack.m_iOK = P4_ERR_ROOM_46;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+
+    // KERM_OPEN_ROOM_REQ fill (DungeonRoom.cpp:3030 ERM_OPEN_ROOM_REQ):
+    // the room owns RoomUID/State, the rest comes from the client's request.
+    KRoomInfo info = req.m_RoomInfo;
+    info.m_uiRoomListID = 0;                 // GetRoomListID() (no lobby yet)
+    info.m_RoomState = (char)RS_WAIT;        // INIT->WAIT after creator enter
+    info.m_RoomName = L"solo";               // original keeps the client name
+
+    const uint64_t roomUID = RoomManager::Get().Create( info );
+    Room* room = RoomManager::Get().Find( roomUID );
+
+    KRoomUserInfo ui{};
+    ui.m_iGSUID = m_id;                      // in-process stand-in
+    ui.m_iOwnerUserUID = m_accountUid;
+    ui.m_sServerGroupID = 0;
+    ui.m_cAuthLevel = (char)m_authLevel;
+    ui.m_nUnitUID = m_charUID;
+    ui.m_cUnitClass = (char)m_charClass;
+    ui.m_wstrNickName = m_charName;
+    ui.m_wstrIP = PeerIp();
+    ui.m_usPort = 0;
+    ui.m_ucLevel = (unsigned char)m_charLevel;
+    if( m_unitDB )
+    {
+        UnitDB::StatRow st;
+        if( m_unitDB->GetUnitStat( m_charClass, m_charLevel, st ) )
+        {
+            ui.m_kGameStat.m_iBaseHP = st.hp;
+            ui.m_kGameStat.m_iAtkPhysic = st.atkP;
+            ui.m_kGameStat.m_iAtkMagic = st.atkM;
+            ui.m_kGameStat.m_iDefPhysic = st.defP;
+            ui.m_kGameStat.m_iDefMagic = st.defM;
+        }
+    }
+
+    const int slot = room->Enter( m_id, m_charUID, ui );
+    if( slot < 0 )
+    {
+        // should not happen (MaxSlot=1, fresh room)
+        RoomManager::Get().Destroy( roomUID );
+        ack.m_iOK = P4_ERR_ROOM_46;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+    room->Opened();                          // INIT -> WAIT
+
+    // ERM_OPEN_DUNGEON_ROOM_ACK -> EGS_CREATE_TUTORIAL_ROOM_ACK
+    ack.m_iOK = P4_NET_OK;
+    ack.m_RoomInfo = room->Info();
+    ack.m_vecSlot = room->SlotWireList();
+    ack.m_wstrCNIP = L"";                    // GM-only in the original
+
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_ACK, ack );
+    SendEvent( out );
+
+    m_roomUID = roomUID;
+    m_roomSlot = slot;
+    m_state = GS_S_ROOM;                     // GS I_TO_ROOM
+    fprintf( stderr, "[sess %llu] CREATE_TUTORIAL_ROOM ok room=%llu slot=%d dungeon=%d\n",
+             (unsigned long long)m_id, (unsigned long long)roomUID, slot,
+             dungeonID );
+}
+
+// GSUserRoomCommon.cpp:449 EGS_JOIN_ROOM_REQ (second client joining the
+// solo room -- kept for the multi-slot test).
+void Session::HandleJoinRoom( KEvent& ev )
+{
+    if( !CheckState( "JOIN_ROOM",
+                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_JOIN_ROOM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] JOIN_ROOM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    KEGS_JOIN_ROOM_ACK ack{};
+    Room* room = RoomManager::Get().Find( (uint64_t)req.m_iRoomUID );
+    if( room == nullptr || m_roomUID != 0 )
+    {
+        ack.m_iOK = P4_ERR_ROOM_46;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+
+    KRoomUserInfo ui{};
+    ui.m_iGSUID = m_id;
+    ui.m_iOwnerUserUID = m_accountUid;
+    ui.m_cAuthLevel = (char)m_authLevel;
+    ui.m_nUnitUID = m_charUID;
+    ui.m_cUnitClass = (char)m_charClass;
+    ui.m_wstrNickName = m_charName;
+    ui.m_wstrIP = PeerIp();
+    ui.m_ucLevel = (unsigned char)m_charLevel;
+
+    const int slot = room->Enter( m_id, m_charUID, ui );
+    if( slot < 0 )
+    {
+        ack.m_iOK = P4_ERR_ROOM_47;          // room full
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+
+    ack.m_iOK = P4_NET_OK;
+    ack.m_RoomInfo = room->Info();
+    ack.m_vecSlot = room->SlotWireList();
+    ack.m_wstrCNIP = L"";
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_ACK, ack );
+    SendEvent( out );
+
+    m_roomUID = room->UID();
+    m_roomSlot = slot;
+    m_state = GS_S_ROOM;
+
+    // ERM_JOIN_ROOM_NOT -> existing members
+    KEGS_JOIN_ROOM_NOT notPkt{};
+    for( const KRoomSlotInfo& s : room->SlotWireList() )
+        if( s.m_kRoomUserInfo.m_nUnitUID == m_charUID )
+            notPkt.m_JoinSlot = s;
+    for( int64_t sid : room->SessionIDs() )
+    {
+        if( sid == (int64_t)m_id )
+            continue;
+        Session* peer = FindById( (uint64_t)sid );
+        if( peer == nullptr )
+            continue;
+        KEvent nout;
+        nout.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_NOT, notPkt );
+        peer->SendEvent( nout );
+    }
+    fprintf( stderr, "[sess %llu] JOIN_ROOM ok room=%llu slot=%d\n",
+             (unsigned long long)m_id, (unsigned long long)m_roomUID, slot );
+}
+
+// GSUserRoomCommon.cpp:853 EGS_LEAVE_ROOM_REQ (reason 115 = player quit).
+void Session::HandleLeaveRoom( KEvent& ev )
+{
+    if( !CheckState( "LEAVE_ROOM", { GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_LEAVE_ROOM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] LEAVE_ROOM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    KEGS_LEAVE_ROOM_ACK ack{};
+    ack.m_iOK = P4_NET_OK;
+    ack.m_iReason = req.m_iReason;
+
+    if( room != nullptr )
+    {
+        const bool empty = room->Leave( m_id );
+        // ERM_LEAVE_ROOM_NOT to the peers still inside
+        if( !empty )
+        {
+            KEGS_LEAVE_ROOM_NOT notPkt{};
+            notPkt.m_cRoomState = (char)room->State();
+            notPkt.m_iUnitUID = m_charUID;
+            notPkt.m_iReason = req.m_iReason;
+            notPkt.m_vecSlot = room->SlotWireList();
+            for( int64_t sid : room->SessionIDs() )
+            {
+                Session* peer = FindById( (uint64_t)sid );
+                if( peer == nullptr )
+                    continue;
+                KEvent nout;
+                nout.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_NOT, notPkt );
+                peer->SendEvent( nout );
+            }
+        }
+        if( empty )
+            RoomManager::Get().Destroy( room->UID() );
+    }
+
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_ACK, ack );
+    SendEvent( out );
+
+    m_roomUID = 0;
+    m_roomSlot = -1;
+    // GS stays in S_ROOM until the client's STATE_CHANGE_FIELD (the original
+    // FSM keeps S_ROOM here too; FIELD gate accepts ROOM).
+    fprintf( stderr, "[sess %llu] LEAVE_ROOM reason=%d\n",
+             (unsigned long long)m_id, req.m_iReason );
+}
+
+// EGS_CHANGE_READY_REQ (118): slot ready flip + broadcast. The client has
+// no auto-ready, so the testclient sends ready=true before GAME_START.
+void Session::HandleChangeReady( KEvent& ev )
+{
+    if( !RoomGate( "CHANGE_READY", RS_WAIT ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_CHANGE_READY_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] CHANGE_READY parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    room->SetReady( m_id, req.m_bReady );
+
+    KEGS_CHANGE_READY_ACK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_READY_ACK, ack );
+    SendEvent( out );
+
+    KEGS_CHANGE_READY_NOT notPkt{};
+    notPkt.m_UnitUID = m_charUID;
+    notPkt.m_bReady = req.m_bReady;
+    BroadcastToRoom( room, EGS_CHANGE_READY_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] CHANGE_READY %d\n",
+             (unsigned long long)m_id, (int)req.m_bReady );
+}
+
+// GSUserRoomCommon.cpp:1114 ERM_GAME_START_REQ (S_WAIT + host + all ready).
+void Session::HandleGameStart( KEvent& ev )
+{
+    if( !RoomGate( "GAME_START", RS_WAIT ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_STATE_CHANGE_GAME_START_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] GAME_START parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    KEGS_STATE_CHANGE_GAME_START_ACK ack{};
+    if( !room->IsHost( m_roomSlot ) )
+    {
+        // VERIFY_HOST fails the packet (no reply in the original -- the
+        // client waits ACK; answer with the not-ready code instead so the
+        // UI can retry)
+        ack.m_iOK = P4_ERR_ROOM_10;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_GAME_START_ACK, ack );
+        SendEvent( out );
+        fprintf( stderr, "[sess %llu] GAME_START from non-host\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    if( !room->StartGame() )                // gate: all occupied ready
+    {
+        ack.m_iOK = P4_ERR_ROOM_10;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_GAME_START_ACK, ack );
+        SendEvent( out );
+        fprintf( stderr, "[sess %llu] GAME_START not ready\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_GAME_START_ACK, ack );
+    SendEvent( out );
+
+    // ERM_GAME_START_NOT (GSUserRoomCommon.cpp:1258)
+    KEGS_STATE_CHANGE_GAME_START_NOT notPkt{};
+    notPkt.m_cRoomState = (char)room->State();          // RS_LOAD
+    notPkt.m_iGameType = P4_GT_DUNGEON;
+    notPkt.m_iSpirit = 0;                               // SetSpirit(0) ok
+    notPkt.m_sWorldID = req.m_sWorldID;
+    notPkt.m_vecSlot = room->SlotWireList();
+    notPkt.m_vecInventorySlotInfo.clear();              // empty inventory (P3)
+    BroadcastToRoom( room, EGS_STATE_CHANGE_GAME_START_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] GAME_START -> LOAD world=%d\n",
+             (unsigned long long)m_id, (int)req.m_sWorldID );
+}
+
+// GSUserRoomCommon.cpp:1259 EGS_GAME_LOADING_REQ (S_LOAD/S_PLAY gate).
+void Session::HandleGameLoading( KEvent& ev )
+{
+    Room* room = GetRoom();
+    if( room == nullptr ||
+        ( room->State() != RS_LOAD && room->State() != RS_PLAY ) )
+    {
+        fprintf( stderr, "[sess %llu] GAME_LOADING: bad room state\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_GAME_LOADING_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] GAME_LOADING parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_GAME_LOADING_ACK, ack );
+    SendEvent( out );
+
+    if( room->State() == RS_PLAY )
+        return;                              // S_PLAY -> ACK only
+
+    const int r = room->SetLoadingProgress( m_roomSlot,
+                                            req.m_iLoadingProgress );
+    if( r == 0 )
+        return;
+
+    KEGS_GAME_LOADING_NOT notPkt{};
+    notPkt.m_iUnitUID = m_charUID;
+    notPkt.m_iLoadingProgress = req.m_iLoadingProgress;
+    BroadcastToRoom( room, EGS_GAME_LOADING_NOT, notPkt );
+
+    if( r == 2 )
+    {
+        // Room.cpp:613 CheckAllPlayerFinishLoading -> ALL_UNIT_OK + PLAY
+        KEGS_GAME_LOADING_ALL_UNIT_OK_NOT allOk{};
+        BroadcastToRoom( room, EGS_GAME_LOADING_ALL_UNIT_OK_NOT, allOk );
+
+        KEGS_PLAY_START_NOT playNot{};
+        playNot.m_RoomState = (char)room->State();      // RS_PLAY
+        playNot.m_vecSlot = room->SlotWireList();
+        playNot.m_iDungeonID = room->DungeonIDAndDiff();
+        BroadcastToRoom( room, EGS_PLAY_START_NOT, playNot );
+        fprintf( stderr, "[sess %llu] loading complete -> PLAY\n",
+                 (unsigned long long)m_id );
+    }
+}
+
+// GSUserRoomCommon.cpp:1787 EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ (rank data
+// push -- stored nowhere yet, ACK only).
+void Session::HandleMyUserInfoToServer( KEvent& ev )
+{
+    if( !CheckState( "MY_USER_UNIT_INFO", { GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK, ack );
+    SendEvent( out );
+}
+
+// GSUserDungeon.cpp:63 EGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT -- no reply.
+void Session::HandleDungeonPlayInfoNot( KEvent& ev )
+{
+    if( !CheckState( "DUNGEON_PLAY_INFO", { GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT req{};
+    if( ks.Get( req ) )
+        ks.EndReading();
+    else
+        ks.EndReading();
+    // placeholder: stats land in the dungeon log in the original
+}
+
+// GSUserDungeon.cpp:70 EGS_DUNGEON_STAGE_LOAD_REQ (S_PLAY) -> ACK +
+// STAGE_LOAD_NOT (NPC list: EMPTY -- the client merges its own dungeon
+// script via SetStageStaticNPC, PORTING.md deviation).
+void Session::HandleStageLoad( KEvent& ev )
+{
+    if( !RoomGate( "STAGE_LOAD", RS_PLAY ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_DUNGEON_STAGE_LOAD_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] STAGE_LOAD parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    room->SetStage( req.m_iStageID );
+    room->ResetStageLoaded();
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_STAGE_LOAD_ACK, ack );
+    SendEvent( out );
+
+    KEGS_DUNGEON_STAGE_LOAD_NOT notPkt{};
+    notPkt.m_iStageID = req.m_iStageID;
+    notPkt.m_iNumMember = room->Occupied();
+    notPkt.m_mapNPCData.clear();             // client merges local script
+    notPkt.m_mapAttribNpcInfo.clear();
+    notPkt.m_fItemDropEventProbRate = 0.f;
+    notPkt.m_bWithPlayPcBangEvent = false;
+    BroadcastToRoom( room, EGS_DUNGEON_STAGE_LOAD_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] STAGE_LOAD stage=%d\n",
+             (unsigned long long)m_id, req.m_iStageID );
+}
+
+// GSUserDungeon.cpp:107 EGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ -> ACK +
+// LOAD_COMPLETE_NOT + STAGE_START_NOT.
+void Session::HandleStageLoadComplete( KEvent& ev )
+{
+    if( !RoomGate( "STAGE_LOAD_COMPLETE", RS_PLAY ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] STAGE_LOAD_COMPLETE parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_STAGE_LOAD_COMPLETE_ACK, ack );
+    SendEvent( out );
+
+    KEGS_DUNGEON_STAGE_LOAD_COMPLETE_NOT notPkt{};
+    notPkt.m_iSlotID = m_roomSlot;
+    notPkt.m_iUnitUID = m_charUID;
+    BroadcastToRoom( room, EGS_DUNGEON_STAGE_LOAD_COMPLETE_NOT, notPkt );
+
+    KEGS_DUNGEON_STAGE_START_NOT startNot{};
+    startNot.m_iStageID = room->Stage();
+    BroadcastToRoom( room, EGS_DUNGEON_STAGE_START_NOT, startNot );
+}
+
+// GSUserDungeon.cpp:184 EGS_DUNGEON_SUB_STAGE_OPEN_REQ -> ACK + OPEN_NOT.
+void Session::HandleSubStageOpen( KEvent& ev )
+{
+    if( !RoomGate( "SUB_STAGE_OPEN", RS_PLAY ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_DUNGEON_SUB_STAGE_OPEN_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    room->SetSubStage( req.m_iSubStageID );
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_SUB_STAGE_OPEN_ACK, ack );
+    SendEvent( out );
+
+    KEGS_DUNGEON_SUB_STAGE_OPEN_NOT notPkt{};
+    notPkt.m_iSubStageID = req.m_iSubStageID;
+    BroadcastToRoom( room, EGS_DUNGEON_SUB_STAGE_OPEN_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] SUB_STAGE_OPEN sub=%d\n",
+             (unsigned long long)m_id, (int)req.m_iSubStageID );
+}
+
+// GSUserDungeon.cpp:213 EGS_DUNGEON_SUB_STAGE_GO_NEXT_REQ -> ACK +
+// GO_NEXT_ALL_NOT.
+void Session::HandleSubStageGoNext( KEvent& ev )
+{
+    if( !RoomGate( "SUB_STAGE_GO_NEXT", RS_PLAY ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_DUNGEON_SUB_STAGE_GO_NEXT_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    room->SetSubStage( req.m_iNextStageID );
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_SUB_STAGE_GO_NEXT_ACK, ack );
+    SendEvent( out );
+
+    KEGS_DUNGEON_SUB_STAGE_GO_NEXT_ALL_NOT notPkt{};
+    notPkt.m_iBeforeStageID = req.m_iBeforeStageID;
+    notPkt.m_iNextStageID = req.m_iNextStageID;
+    BroadcastToRoom( room, EGS_DUNGEON_SUB_STAGE_GO_NEXT_ALL_NOT, notPkt );
+}
+
+// GSUserDungeon.cpp:242 EGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_REQ -> ACK;
+// when everyone is loaded -> DungeonSubStageStartProcess: RESET + SUB_START_NOT.
+void Session::HandleSubStageLoadComplete( KEvent& ev )
+{
+    if( !RoomGate( "SUB_STAGE_LOAD_COMPLETE", RS_PLAY ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_ACK, ack );
+    SendEvent( out );
+
+    if( room->AllLoaded( m_roomSlot ) )
+    {
+        // DungeonRoom.cpp:2146 DungeonSubStageStartProcess
+        const char sub = (char)room->SubStage();
+        room->ResetStageLoaded();
+        KEGS_DUNGEON_SUB_STAGE_START_NOT notPkt{};
+        notPkt.m_iSubStageID = sub;
+        BroadcastToRoom( room, EGS_DUNGEON_SUB_STAGE_START_NOT, notPkt );
+        fprintf( stderr, "[sess %llu] SUB_STAGE_START sub=%d\n",
+                 (unsigned long long)m_id, (int)sub );
+    }
+}
+
+// DungeonRoom.cpp:5470 ERM_DUNGEON_SUB_STAGE_CLEAR_REQ -- progression from
+// the real dungeon script table (room.cpp Table()).
+void Session::HandleSubStageClear( KEvent& ev )
+{
+    if( !RoomGate( "SUB_STAGE_CLEAR", RS_PLAY ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_DUNGEON_SUB_STAGE_CLEAR_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    const NextStageEdge edge =
+        room->NextStage( room->Stage(), room->SubStage(),
+                         req.m_iClearConditionIndex );
+
+    KEGS_DUNGEON_SUB_STAGE_CLEAR_ACK ack{};
+    ack.m_iOK = P4_NET_OK;
+    ack.m_iClearType = edge.clearType;
+    ack.m_iStageIndex = edge.stage;
+    ack.m_iSubStageIndex = edge.sub;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_SUB_STAGE_CLEAR_ACK, ack );
+    SendEvent( out );
+    fprintf( stderr, "[sess %llu] SUB_STAGE_CLEAR stage=%d sub=%d cond=%d -> type=%d next=(%d,%d)\n",
+             (unsigned long long)m_id, room->Stage(), room->SubStage(),
+             req.m_iClearConditionIndex, edge.clearType, edge.stage,
+             edge.sub );
+}
+
+// EGS_DUNGEON_KILLALLNPC_CHECK_REQ (SendID; CT_GAME path) -- placeholder:
+// always allow the dungeon end (no server-side NPC validation yet).
+void Session::HandleKillAllNpcCheck( KEvent& ev )
+{
+    (void)ev;
+    if( !RoomGate( "KILLALLNPC_CHECK", RS_PLAY ) )
+        return;
+    KEGS_DUNGEON_KILLALLNPC_CHECK_ACK ack{};
+    ack.m_bResult = true;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_KILLALLNPC_CHECK_ACK, ack );
+    SendEvent( out );
+}
+
+// GSUserRoomCommon.cpp:1487 EGS_END_GAME_REQ (S_PLAY + host) -> ACK ->
+// EndPlay: PLAY -> RESULT + END_GAME_NOT + RESULT_DATA_NOT.
+void Session::HandleEndGame( KEvent& ev )
+{
+    if( !RoomGate( "END_GAME", RS_PLAY ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_END_GAME_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    if( !room->IsHost( m_roomSlot ) )
+    {
+        fprintf( stderr, "[sess %llu] END_GAME from non-host ignored\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_END_GAME_ACK, ack );
+    SendEvent( out );
+
+    room->EndPlay( req.m_iWinTeam );         // PLAY -> RESULT
+
+    // Phase 4 SQLite schema: persist the run (GDungeonClear row per unit).
+    // gameMode = DungeonIDAndDiff (GDungeonCode mapping is a TODO);
+    // score/rank are placeholders until the result scoring is implemented.
+    if( m_unitDB )
+    {
+        for( const KRoomSlotInfo& s : room->SlotWireList() )
+        {
+            if( s.m_kRoomUserInfo.m_nUnitUID <= 0 ) continue;
+            m_unitDB->RecordDungeonClear(
+                s.m_kRoomUserInfo.m_nUnitUID,
+                room->DungeonIDAndDiff(),
+                0 /*maxScore placeholder*/,
+                0 /*maxTotalRank placeholder: unranked*/ );
+        }
+        fprintf( stderr, "[sess %llu] dungeon_clear recorded (%d rows)\n",
+                 (unsigned long long)m_id, room->Occupied() );
+    }
+
+    // Room.cpp:683 EndPlay -> ERM_END_GAME_NOT
+    KEGS_END_GAME_NOT notPkt{};
+    notPkt.m_cRoomState = (char)room->State();
+    notPkt.m_iWinTeam = req.m_iWinTeam;
+    notPkt.m_vecSlot = room->SlotWireList();
+    BroadcastToRoom( room, EGS_END_GAME_NOT, notPkt );
+
+    // DungeonRoom.cpp:1767 END_GAME_DUNGEON_RESULT_DATA_NOT (result screen
+    // input; placeholder values, per-user scores zeroed)
+    KEGS_END_GAME_DUNGEON_RESULT_DATA_NOT dataNot{};
+    dataNot.m_nSec = 0;
+    dataNot.m_bIsWin = ( req.m_iWinTeam == TN_RED_V );
+    dataNot.m_iDungeonID = room->DungeonIDAndDiff();
+    dataNot.m_cDifficulty = room->Info().m_DifficultyLevel;
+    dataNot.m_cDungeonMode = 0;
+    for( const KRoomSlotInfo& s : room->SlotWireList() )
+    {
+        KDungeonUnitResultInfo unitInfo{};
+        unitInfo.m_UnitUID = s.m_kRoomUserInfo.m_nUnitUID;
+        dataNot.m_vecDungeonUnitInfo.push_back( unitInfo );
+        dataNot.m_mapHaveExpInDungeon[s.m_kRoomUserInfo.m_nUnitUID] = false;
+    }
+    BroadcastToRoom( room, EGS_END_GAME_DUNGEON_RESULT_DATA_NOT, dataNot );
+    fprintf( stderr, "[sess %llu] END_GAME winTeam=%d -> RESULT\n",
+             (unsigned long long)m_id, req.m_iWinTeam );
+}
+
+// Room.cpp:1713 ERM_STATE_CHANGE_RESULT_REQ (S_RESULT + host) -> ACK +
+// RESULT_NOT.
+void Session::HandleStateChangeResult( KEvent& ev )
+{
+    if( !RoomGate( "STATE_CHANGE_RESULT", RS_RESULT ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_STATE_CHANGE_RESULT_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    if( !room->IsHost( m_roomSlot ) )
+        return;
+
+    KEGS_STATE_CHANGE_RESULT_ACK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_RESULT_ACK, ack );
+    SendEvent( out );
+
+    KEGS_STATE_CHANGE_RESULT_NOT notPkt{};
+    notPkt.m_cRoomState = (char)room->State();
+    notPkt.m_vecSlot = room->SlotWireList();
+    BroadcastToRoom( room, EGS_STATE_CHANGE_RESULT_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] STATE_CHANGE_RESULT\n",
+             (unsigned long long)m_id );
+}
+
+// EGS_RESULT_SUCCESS_REQ (result screen closed) -> ACK; room back to WAIT
+// (KRoom::EndGame -> I_TO_WAIT, DungeonRoom.cpp:2898) so a run can repeat.
+void Session::HandleResultSuccess( KEvent& ev )
+{
+    if( !CheckState( "RESULT_SUCCESS", { GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_RESULT_SUCCESS_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    KEGS_RESULT_SUCCESS_ACK ack{};
+    ack.m_iOK = P4_NET_OK;
+    ack.m_iDungeonID = room ? room->DungeonIDAndDiff() : 0;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_RESULT_SUCCESS_ACK, ack );
+    SendEvent( out );
+
+    if( room != nullptr && room->State() == RS_RESULT )
+    {
+        room->EndGameToWait();               // RESULT -> WAIT (next run)
+        // slot states back to WAIT for the room UI
+        // (Room::EndGameToWait only flips the FSM; wire slots follow on the
+        //  next JOIN/START_NOT refresh -- client reloads them from ACKs)
+        fprintf( stderr, "[sess %llu] RESULT_SUCCESS -> room WAIT\n",
+                 (unsigned long long)m_id );
+    }
+}
+
+// GSUserRoomCommon.cpp:1826 EGS_NPC_UNIT_CREATE_REQ (S_PLAY/S_RESULT) ->
+// ACK (KPacketOK) + CREATE_NOT with server-assigned NPC uids.
+void Session::HandleNpcUnitCreate( KEvent& ev )
+{
+    Room* room = GetRoom();
+    if( room == nullptr ||
+        ( room->State() != RS_PLAY && room->State() != RS_RESULT ) )
+    {
+        fprintf( stderr, "[sess %llu] NPC_UNIT_CREATE: bad room state\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_NPC_UNIT_CREATE_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] NPC_UNIT_CREATE parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_CREATE_ACK, ack );
+    SendEvent( out );
+
+    KEGS_NPC_UNIT_CREATE_NOT notPkt{};
+    notPkt.m_iBattleFieldID = 0;
+    for( KNPCUnitReq& n : req.m_vecNPCUnitReq )
+    {
+        // DungeonMonsterManager::CreateMonster assigns the uid; level is
+        // left as the client requested (single-play script levels).
+        n.m_UID = room->AllocNpcUID();
+        KNPCUnitNot one{};
+        one.m_kNPCUnitReq = n;
+        notPkt.m_vecNPCUnitAck.push_back( one );
+    }
+    BroadcastToRoom( room, EGS_NPC_UNIT_CREATE_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] NPC_UNIT_CREATE count=%zu\n",
+             (unsigned long long)m_id, req.m_vecNPCUnitReq.size() );
+}
+
+// GSUserRoomCommon.cpp:1875 EGS_NPC_UNIT_DIE_REQ -> ACK + DIE_NOT (EXP list
+// empty: no server-side drop table yet).
+void Session::HandleNpcUnitDie( KEvent& ev )
+{
+    if( !CheckState( "NPC_UNIT_DIE", { GS_S_ROOM } ) )
+        return;
+    Room* room = GetRoom();
+    if( room == nullptr )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_NPC_UNIT_DIE_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    if( req.m_nDieNPCUID == -1 )
+        return;                              // original returns without reply
+
+    KEGS_NPC_UNIT_DIE_ACK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_DIE_ACK, ack );
+    SendEvent( out );
+
+    KEGS_NPC_UNIT_DIE_NOT notPkt{};
+    notPkt.m_nDieNPCUID = req.m_nDieNPCUID;
+    notPkt.m_iNPCID = 0;                     // original fills from its table
+    notPkt.m_cAttUnitType = req.m_cAttUnitType;
+    notPkt.m_uiAttUnit = req.m_uiAttUnit;
+    BroadcastToRoom( room, EGS_NPC_UNIT_DIE_NOT, notPkt );
+}
+
+// GSUserRoomCommon.cpp:1675 EGS_USER_UNIT_DIE_REQ -> ACK (rebirth timer
+// placeholder 3s) + DIE_NOT to the room.
+void Session::HandleUserUnitDie( KEvent& ev )
+{
+    if( !CheckState( "USER_UNIT_DIE", { GS_S_ROOM } ) )
+        return;
+    Room* room = GetRoom();
+    if( room == nullptr )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_USER_UNIT_DIE_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    KEGS_USER_UNIT_DIE_ACK ack{};
+    ack.m_iOK = P4_NET_OK;
+    ack.m_fReBirthTime = 3.f;                // continue-window placeholder
+    ack.m_VP = 0;
+    ack.m_EXP = 0;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_USER_UNIT_DIE_ACK, ack );
+    SendEvent( out );
+
+    KEGS_USER_UNIT_DIE_NOT notPkt{};
+    notPkt.m_KillerNPCUID = req.m_KillerNPCUID;
+    notPkt.m_KillerUserUnitUID = req.m_KillerUserUnitUID;
+    notPkt.m_MaxDamageKillerUserUnitUID = req.m_MaxDamageKillerUserUnitUID;
+    notPkt.m_KilledUserUnitUID = m_charUID;
+    BroadcastToRoom( room, EGS_USER_UNIT_DIE_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] USER_UNIT_DIE reason=%d\n",
+             (unsigned long long)m_id, (int)req.m_ucDieReason );
+}
+
+// GSUserRoomCommon.cpp:2530 EGS_GET_ITEM_REQ -> ACK only (drop/ED grant NOT
+// is a later phase; PORTING.md deviation).
+void Session::HandleGetItem( KEvent& ev )
+{
+    if( !CheckState( "GET_ITEM", { GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_GET_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_ACK, ack );
+    SendEvent( out );
+    fprintf( stderr, "[sess %llu] GET_ITEM dropUID=%d (ack only)\n",
+             (unsigned long long)m_id, req.m_iDropItemUID );
+}
+
+// EGS_CHANGE_DUNGEON_DIFFICULTY_REQ (typedef int, room UI, host only) ->
+// update the room's difficulty + NOT(int).
+void Session::HandleChangeDungeonDifficulty( KEvent& ev )
+{
+    if( !RoomGate( "CHANGE_DIFFICULTY", RS_WAIT ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    int difficulty = 0;
+    if( !ks.Get( difficulty ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    Room* room = GetRoom();
+    if( !room->IsHost( m_roomSlot ) )
+        return;
+    room->MutableInfo().m_DifficultyLevel = (char)difficulty;
+
+    KPacketOK ack{};
+    ack.m_iOK = P4_NET_OK;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_DUNGEON_DIFFICULTY_ACK, ack );
+    SendEvent( out );
+
+    // NOT carries the new difficulty (typedef int)
+    BroadcastToRoom( room, EGS_CHANGE_DUNGEON_DIFFICULTY_NOT, difficulty );
+    fprintf( stderr, "[sess %llu] CHANGE_DIFFICULTY %d\n",
+             (unsigned long long)m_id, difficulty );
 }

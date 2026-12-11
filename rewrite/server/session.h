@@ -52,6 +52,10 @@ public:
     }
     // Phase 3: unit store + local server address (SELECT_SERVER_SET ACK).
     void SetUnitDB( UnitDB* db )            { m_unitDB = db; }
+
+    // Phase 4: room broadcasts need a session-by-id lookup (in-process
+    // replacement for KSession::GetSessionByUID in ERM_* relays).
+    static Session* FindById( uint64_t id );
     void SetServerAddr( std::string ip, int tcpPort )
     {
         m_serverIP = std::move( ip );
@@ -83,6 +87,38 @@ private:
     void HandleStateChangeField( KEvent& ev );          // GSUserField.cpp:42
     void HandleFieldLoadingComplete( KEvent& ev );      // GSUserField.cpp:395
     void HandleDisconnectForServerSelect( KEvent& ev ); // GSUserSession.cpp:3510
+
+    // ---- Phase 4: 地牢一局遊 handlers (GSUserRoomCommon/GSUserDungeon
+    // equivalents; room-side logic lives in room.cpp -- PORTING.md Phase 4) ----
+    void HandleCreateRoom( KEvent& ev );               // GSUserRoomCommon.cpp:51
+    void HandleCreateTutorialRoom( KEvent& ev );       // GSUserRoomCommon.cpp:260
+    void HandleJoinRoom( KEvent& ev );                 // GSUserRoomCommon.cpp:449
+    void HandleLeaveRoom( KEvent& ev );                // GSUserRoomCommon.cpp:853
+    void HandleChangeReady( KEvent& ev );              // GSUserRoomCommon (ready)
+    void HandleGameStart( KEvent& ev );                // GSUserRoomCommon.cpp:1114
+    void HandleGameLoading( KEvent& ev );              // GSUserRoomCommon.cpp:1259
+    void HandleMyUserInfoToServer( KEvent& ev );       // GSUserRoomCommon.cpp:1787
+    void HandleDungeonPlayInfoNot( KEvent& ev );       // GSUserDungeon.cpp:63
+    void HandleStageLoad( KEvent& ev );                // GSUserDungeon.cpp:70
+    void HandleStageLoadComplete( KEvent& ev );        // GSUserDungeon.cpp:107
+    void HandleSubStageOpen( KEvent& ev );             // GSUserDungeon.cpp:184
+    void HandleSubStageGoNext( KEvent& ev );           // GSUserDungeon.cpp:213
+    void HandleSubStageLoadComplete( KEvent& ev );     // GSUserDungeon.cpp:242
+    void HandleSubStageClear( KEvent& ev );            // DungeonRoom.cpp:5470
+    void HandleKillAllNpcCheck( KEvent& ev );          // dungeon end gate
+    void HandleEndGame( KEvent& ev );                  // GSUserRoomCommon.cpp:1487
+    void HandleStateChangeResult( KEvent& ev );        // GSUserRoomCommon.cpp:1566
+    void HandleResultSuccess( KEvent& ev );            // result screen done
+    void HandleNpcUnitCreate( KEvent& ev );            // GSUserRoomCommon.cpp:1826
+    void HandleNpcUnitDie( KEvent& ev );               // GSUserRoomCommon.cpp:1875
+    void HandleUserUnitDie( KEvent& ev );              // GSUserRoomCommon.cpp:1675
+    void HandleGetItem( KEvent& ev );                  // GSUserRoomCommon.cpp:2530
+    void HandleChangeDungeonDifficulty( KEvent& ev );  // typedef-int REQ
+
+    // Room helpers: lookup + state gate + broadcast to every occupied slot.
+    class Room* GetRoom();                             // nullptr when not in one
+    bool RoomGate( const char* what, int roomState );  // room FSM gate + log
+    void SendToRoomPeers( KEvent& ev, bool includeSelf );
 
     // KUnitInfo fill: DBE_MY_UNIT enrichment loop (GSUserGameCommon.cpp:209-300)
     // and DBE_ACCOUNT_SELECT_UNIT success fill (:1055-1160).
@@ -129,8 +165,18 @@ private:
     std::string     m_serverIP;
     int             m_serverTcpPort = 0;
 
+    // Phase 4: in-process room membership (0 = not in a room)
+    uint64_t        m_roomUID = 0;
+    int             m_roomSlot = -1;
+    int             m_lastLoadingState = 0;   // room FSM echo bookkeeping
+    int             m_charLevel = 1;          // SELECT_UNIT (KRoomUserInfo)
+    int             m_charExp = 0;            // for result EXP deltas
+
     // same-server duplicate login: uid -> live session (OnNexonUserAuthenticateAck
     // double-connect check, ERR_VERIFY_00)
     static std::unordered_map<int64_t, Session*> s_uidRegistry;
     static std::mutex s_regMutex;
+    // Phase 4: session id -> live session (room broadcasts)
+    static std::unordered_map<uint64_t, Session*> s_idRegistry;
+    static std::mutex s_idRegMutex;
 };

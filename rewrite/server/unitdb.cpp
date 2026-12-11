@@ -133,7 +133,20 @@ bool UnitDB::Open( const std::string& path )
         "  last_line INTEGER NOT NULL DEFAULT 0,"
         "  last_pos  INTEGER NOT NULL DEFAULT 0"
         ");"
-        "CREATE INDEX IF NOT EXISTS idx_units_owner ON units(owner_uid);";
+        "CREATE INDEX IF NOT EXISTS idx_units_owner ON units(owner_uid);"
+        // GDungeonClear (DataBase .../dbo.GDungeonClear.table.sql):
+        // UnitUID bigint, GameMode int, MaxScore int, MaxTotalRank tinyint,
+        // RegDate smalldatetime -> SQLite types; PK on (UnitUID, GameMode)
+        // matches FK_GDungeonClear_GUnit + PK_GDungeonClear_1 usage in the
+        // gup_* dungeon SPs (one running row per unit per mode).
+        "CREATE TABLE IF NOT EXISTS dungeon_clear("
+        "  unit_uid      INTEGER NOT NULL,"
+        "  game_mode     INTEGER NOT NULL,"
+        "  max_score     INTEGER NOT NULL DEFAULT 0,"
+        "  max_total_rank INTEGER NOT NULL DEFAULT 0,"
+        "  reg_date      TEXT NOT NULL,"
+        "  PRIMARY KEY (unit_uid, game_mode)"
+        ");";
     if( !Exec( schema ) )
     {
         Close();
@@ -320,6 +333,42 @@ int UnitDB::CountUnits( int64_t owner )
 // ---------------------------------------------------------------------------
 // Stat table (TW/StatTable.lua: StatTable:SetUnitStat( class, level, {...}))
 // ---------------------------------------------------------------------------
+bool UnitDB::RecordDungeonClear( int64_t unitUid, int gameMode,
+                                 int maxScore, int maxRank )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 ) return false;
+    char sql[512];
+    // running maxima (original gup SPs keep the best score/rank)
+    snprintf( sql, sizeof( sql ),
+              "INSERT INTO dungeon_clear(unit_uid, game_mode, max_score,"
+              " max_total_rank, reg_date) VALUES(%lld, %d, %d, %d,"
+              " datetime('now'))"
+              " ON CONFLICT(unit_uid, game_mode) DO UPDATE SET"
+              " max_score = MAX(max_score, excluded.max_score),"
+              " max_total_rank = MAX(max_total_rank,"
+              " excluded.max_total_rank),"
+              " reg_date = excluded.reg_date;",
+              (long long)unitUid, gameMode, maxScore, maxRank );
+    return Exec( sql );
+}
+
+int UnitDB::CountDungeonClear( int64_t unitUid )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open ) return -1;
+    sqlite3_stmt* st = nullptr;
+    const char* q = "SELECT COUNT(*) FROM dungeon_clear WHERE unit_uid = ?";
+    if( sqlite3_prepare_v2( m_db, q, -1, &st, nullptr ) != SQLITE_OK )
+        return -1;
+    sqlite3_bind_int64( st, 1, unitUid );
+    int n = -1;
+    if( sqlite3_step( st ) == SQLITE_ROW )
+        n = sqlite3_column_int( st, 0 );
+    sqlite3_finalize( st );
+    return n;
+}
+
 bool UnitDB::LoadStatTable( const std::string& luaPath )
 {
     std::lock_guard<std::recursive_mutex> lock( m_mutex );

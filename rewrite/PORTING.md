@@ -227,3 +227,115 @@ Phases 1-2 + 21 new): state-gate negative (no reply in LOGINED), UDP XPT
 echo (9-byte ACK, id 17→18), full entry chain to `S_FIELD_MAP` including
 CREATE_UNIT (uid>0) + duplicate-nick reject(26) + all five
 `SELECT_UNIT_NOT`s + in-field `GET_MY_INVENTORY`.
+
+## Phase 4 — 地牢一局遊 (Room FSM + dungeon run) + SQLite schema
+
+Scope: a full solo dungeon run from room creation to the result screen and
+back to the room lobby, plus the first selective SQLite migration of the
+284-table SQL Server design. Sources: `GSUserRoomCommon.cpp` (room CRUD,
+ready, start, loading, die/get-item, end-game), `GSUserDungeon.cpp`
+(stage/sub-stage chain), `KncWX2Server/CenterServer/DungeonRoom.cpp`
+(progression + sub-stage start + result), `XSLDungeon{,Manager}.cpp`
+(`IsSinglePlayDungeon`, `GetNextStage`), `X2Lib/X2Room.h` (slot/team enums),
+dungeon script `Dungeon_El_Forest_Gate_Normal.lua` (progression table),
+`DataBase/**/dbo.GDungeonClear.table.sql`.
+
+### Implemented chain (testclient `[P4]` proves every step)
+
+```
+… village (P3 preamble) …
+→ CREATE_TUTORIAL_ROOM {dungeon=30040}      [gate SERVER_SELECT|FIELD_MAP;
+     IsSinglePlayDungeon → else ERR_ROOM_30=80]  room INIT→WAIT, slot 0
+→ MY_USER_UNIT_INFO_TO_SERVER (rank push, struct payload)
+→ CHANGE_DIFFICULTY (typedef int, WAIT + host)   → ACK + NOT(int)
+→ CHANGE_READY {true}                        [gate WAIT] → ACK + NOT
+→ STATE_CHANGE_GAME_START {world=63}         [gate WAIT + host + all ready;
+     else ERR_ROOM_10=61] → ACK + NOT{LOAD, GT_DUNGEON=2, slots}
+→ GAME_LOADING {100}                         [gate LOAD|PLAY] → ACK +
+     LOADING_NOT + ALL_UNIT_OK_NOT + PLAY_START_NOT{dungeon=30040} (LOAD→PLAY)
+→ NPC_CREATE → ACK + NOT (server assigns uids via AllocNpcUID)
+→ NPC_DIE / USER_DIE / GET_ITEM              [MUST-reply; uid==-1 drops]
+→ STAGE_LOAD {stage} → ACK + STAGE_LOAD_NOT (NPC maps EMPTY, see dev. 3)
+→ STAGE_LOAD_COMPLETE → ACK + LOAD_COMPLETE_NOT + STAGE_START_NOT
+→ SUB_STAGE_OPEN {sub} → ACK + OPEN_NOT      [room sub-index updated]
+→ SUB_STAGE_LOAD_COMPLETE → ACK; all loaded → SUB_START_NOT (DungeonRoom:2146)
+→ SUB_STAGE_CLEAR {cond} → ACK{clearType, stage, sub}   [progression table]
+     (repeat per table edge: sub0→sub1→stage1→CT_GAME)
+→ KILLALLNPC_CHECK → ACK{bResult=true}       [CT_GAME path]
+→ END_GAME {winTeam} [gate PLAY + host] → ACK + END_GAME_NOT{RESULT} +
+     END_GAME_DUNGEON_RESULT_DATA_NOT{dungeon, 1 unit}  [PLAY→RESULT;
+     also INSERTs dungeon_clear per unit — SQLite schema, see below]
+→ STATE_CHANGE_RESULT → ACK + RESULT_NOT{state=RESULT}
+→ RESULT_SUCCESS → ACK [RESULT→WAIT, room reusable]
+→ LEAVE_ROOM → ACK (+NOT to peers)           [host leave → room destroyed]
+→ STATE_CHANGE_FIELD + FIELD_LOADING_COMPLETE → back to field (state gate
+     accepts S_ROOM here — deviation 7) → CREATE again proves reuse
+```
+
+Room FSM (`server/room.h/.cpp`): `RS_INIT/WAIT/TIME_COUNT/LOAD/PLAY/RESULT`
+(`RoomFSM_def.h`), slot states `SS_EMPTY..SS_PLAY` (`X2Room.h:105`), team
+`TN_NONE/RED/BLUE/MONSTER`. Progression table hard-coded from
+`Dungeon_El_Forest_Gate_Normal.declua` for 30040/30041/30042:
+`S0SUB0 --KILL_ALL--> {CT_SUB,0,1}; S0SUB1 --KILL--> {CT_STAGE,1,0};
+S1SUB0 --KILL--> {CT_GAME,0,0}`; lookup falls back to cond=0 then CT_GAME
+(`GetNextStage` failure semantics; ERR_ROOM_51=1325 never sent).
+
+Session-side registry: `Session::FindById` (uid→session map, registered in
+the ctor, erased in `Close()`) replaces `KSession::GetSessionByUID` for
+in-process room broadcasts; `Close()` also leaves/destroys the room
+(`KRoomUserManager::OnSessionDestroy` equivalent).
+
+### SQLite schema (Phase 4 "擇要 migration")
+
+`rewrite/sql/schema.sql` is the canonical idempotent DDL (server executes
+the same statements at boot). Migrated so far, each traced to the original:
+
+| SQLite | Original | Notes |
+|---|---|---|
+| `accounts` | (Nexon login side) | P_MUser_SEL_Auth semantics |
+| `units` | `dbo.Characters` / `dbo.GUnit` | KUnitInfo column subset |
+| `dungeon_clear` | `dbo.GDungeonClear` | columns verbatim (UnitUID, GameMode, MaxScore, MaxTotalRank, RegDate); PK (unit_uid, game_mode); written at END_GAME with running-max UPSERT |
+
+Remaining 281 tables are out of Phase-4 scope (items/quests/guild/pets/
+ranking …) — migrate per phase as their handlers land.
+
+### Deviations
+
+1. **Stage-load NPC lists are empty** — `STAGE_LOAD_NOT.m_mapNPCData` /
+   `m_mapAttribNpcInfo` cleared: the original fills them from server-side
+   dungeon scripts, which do not exist in this repo (client merges its own
+   script via `SetStageStaticNPC`). Client-side rendering is unaffected.
+2. **No server-side damage/EXP scoring** — placeholder: `END_GAME` result
+   data has zeroed `KDungeonUnitResultInfo`, `mapHaveExp=false`, EXP/ED not
+   granted (rides on `PLAY_INFO_NOT`, accepted and ignored; stats land in
+   the dungeon log in the original). dungeon_clear score/rank stored as 0.
+3. **`game_mode` in dungeon_clear stores `DungeonIDAndDiff()`** — mapping
+   to `dbo.GDungeonCode` codes is TODO (no Code list extracted yet).
+4. **KILLALLNPC is a tautology** (`bResult=true`) — no server-side NPC
+   validation; `NPC_CREATE` uids are allocated but never simulated.
+5. **CREATE_TUTORIAL accepts only IsSinglePlayDungeon ids** (30040/30041/
+   30042 + 39000-39999 tutorial range); party dungeons (CREATE_ROOM) exist
+   in `wire4.h` but the multi-slot JOIN path is only smoke-tested.
+6. **RESULT_SUCCESS does not rewrite wire slot states** — matches
+   `Room.cpp:683 EndPlay` (slots stay `SS_PLAY` on the wire until the next
+   JOIN/START refresh), but the room UI may show stale states until then.
+7. **`FIELD_LOADING_COMPLETE` gate accepts `S_ROOM`** — after LEAVE_ROOM
+   the GS keeps `S_ROOM` (original also transitions only via the field
+   chain); without this the post-leave field re-entry deadlocks.
+8. **Intrude/secret/defence/resurrect/continuation packets are accepted
+   silently** (SECRET/UDP_KICK/BAD_ATTITUDE/DEFENCE_WAVE pushes) —
+   INTRUDE_START, USE_FINALITY_SKILL, STOP_DUNGEON_CONTINUE,
+   RESURRECT_TO_CONTINUE, ADMIN_NPC_CREATE are MUST-reply in the original
+   and still unimplemented (client only sends them in flows we don't reach
+   yet).
+9. **Room list / lobby absent** — `m_uiRoomListID=0`, no EGS_ROOM_LIST;
+   rooms are created directly by id (A1 single-client target).
+
+### Phase 4 test results (all green)
+
+`./build/rewrite_testclient` → 87 checks / 9 sub-tests PASS (39 from
+Phases 1-3 + 48 new): full solo run of 30040 (sub0 → sub1 → stage1 →
+CT_GAME → END → RESULT → WAIT → LEAVE → re-create), progression ACK
+values asserted per edge `(0,1) / (1,0) / CT_GAME`, MUST-reply coverage
+(MY_USER, NPC_CREATE/DIE, USER_DIE, GET_ITEM, KILLALLNPC, DIFFICULTY),
+`dungeon_clear` row verified in `elsword.db` after the run.

@@ -1,0 +1,179 @@
+// Phase 4 -- in-process Room (single dungeon run), mirroring the CenterServer
+// KRoom/KDungeonRoom + KRoomFSM subset used by the solo-run chain.  The GS
+// side (session.cpp) plays the role of GSUserRoomCommon/GSUserDungeon: every
+// EGS_* handler validates against the session FSM, mutates the Room here and
+// serializes the reply itself (the original's ERM_* relays are in-process
+// calls instead -- PORTING.md Phase 4).
+#pragma once
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "wire4.h"
+
+// KncWX2Server/Common/Room/RoomFSMState_def.h verified ordinals
+enum RoomFsmState : int
+{
+    RS_ZERO = 0,
+    RS_INIT = 1,
+    RS_CLOSE = 2,
+    RS_WAIT = 3,
+    RS_TIME_COUNT = 4,
+    RS_LOAD = 5,
+    RS_PLAY = 6,
+    RS_RESULT = 7,
+    RS_RETURN_TO_FIELD = 8,
+    RS_WAIT_FOR_DEFENCE = 9,
+};
+
+// X2Lib/X2Room.h + Common/X2Data/XSLRoom.h SLOT_STATE (SS_EMPTY = 1 ...)
+enum SlotState : int
+{
+    SS_EMPTY_V = 1,
+    SS_CLOSE_V = 2,
+    SS_WAIT_V = 3,
+    SS_LOADING_V = 4,
+    SS_PLAY_V = 5,
+};
+
+// CXSLRoom::TEAM_NUM
+enum TeamNum : int
+{
+    TN_NONE_V = -1,
+    TN_RED_V = 0,
+    TN_BLUE_V = 1,
+    TN_MONSTER_V = 2,
+};
+
+// CXSLDungeonSubStage::CLEAR_TYPE (server XSLDungeonSubStage.h:15)
+enum ClearType : int
+{
+    CT_SUB_STAGE_V = 0,
+    CT_STAGE_V = 1,
+    CT_STAGE_FORCE_V = 2,
+    CT_GAME_V = 3,
+    CT_FAILURE_V = 4,
+    CT_STAGE_SECRET_V = 5,
+};
+
+struct RoomSlot
+{
+    KRoomSlotInfo wire{};          // exact wire slot (sent to the client)
+    int64_t       sessionID = 0;   // in-process Session* id (0 = free)
+    int64_t       charUID = 0;
+    int           loadingProgress = 0;
+    bool          stageLoaded = false;   // IsAllPlayerStageLoaded tracking
+};
+
+// One progression edge from the dungeon script (Dungeon_El_Forest_Gate_Normal):
+// CLEAR_COND{i} + (stage, sub) -> NextStageData {clearType, stage, sub, rate}
+struct NextStageEdge
+{
+    int clearType;
+    int stage;
+    int sub;
+    int rate;
+};
+
+class Room
+{
+public:
+    static constexpr int kMaxSlots = 4;
+
+    Room( uint64_t uid, KRoomInfo info );
+
+    uint64_t UID() const { return m_uid; }
+    int      State() const { return m_state; }
+    const KRoomInfo& Info() const { return m_info; }
+    KRoomInfo& MutableInfo() { return m_info; }
+    int      DungeonIDAndDiff() const;   // m_iDungeonID + m_DifficultyLevel
+
+    // ---- membership -------------------------------------------------------
+    // Enter: first occupant becomes host (RoomUserManager.cpp:702).  Returns
+    // slot index or -1 when full.  `ui` is the caller-filled KRoomUserInfo.
+    int  Enter( int64_t sessionID, int64_t charUID, const KRoomUserInfo& ui );
+    // Leave: clears the slot; returns true when the room became empty.
+    bool Leave( int64_t sessionID );
+    int  SlotOf( int64_t sessionID ) const;
+    int  Occupied() const;
+    bool IsHost( int slot ) const;
+    int  HostSlot() const;
+    bool AllOccupiedReady() const;       // IsAllPlayerReady (host exempt)
+    void SetReady( int64_t sessionID, bool ready );  // ERM_CHANGE_READY slot flip
+    std::vector<KRoomSlotInfo> SlotWireList() const;
+    std::vector<int64_t> SessionIDs() const;
+
+    // ---- FSM transitions (mirror ERM_ handler effects) --------------------
+    // ERM_OPEN_DUNGEON_ROOM: INIT -> WAIT after creator enters.
+    void Opened() { m_state = RS_WAIT; }
+    // ERM_STATE_CHANGE_GAME_START (S_WAIT + host + all ready): WAIT -> LOAD.
+    // Returns false when the gate fails (caller answers ERR_ROOM_10).
+    bool StartGame();
+    // CheckAllPlayerFinishLoading (Room.cpp:613): LOAD -> PLAY.
+    // Returns true when the transition happened.
+    bool AllLoaded( int slot );          // mark slot loaded + maybe transition
+    bool IsAllStageLoaded() const;
+    void ResetStageLoaded();
+    // ERM_END_GAME (S_PLAY + host): PLAY -> RESULT (KRoom::EndPlay).
+    void EndPlay( int winTeam );
+    // KRoom::EndGame: RESULT -> WAIT (used after the result screen).
+    void EndGameToWait() { m_state = RS_WAIT; }
+
+    // ---- loading progress (GSUserRoomCommon SetLoadingProgress) -----------
+    // Returns: 0 = still loading, 1 = progress updated (NOT to broadcast),
+    //          2 = all loaded -> PLAY transition fired.
+    int  SetLoadingProgress( int slot, int progress );
+
+    // ---- dungeon run bookkeeping -----------------------------------------
+    void SetStage( int stageID )          { m_stage = stageID; m_subStage = -1; }
+    int  Stage() const                    { return m_stage; }
+    void SetSubStage( int sub )           { m_subStage = sub; }
+    int  SubStage() const                 { return m_subStage; }
+
+    // Progression lookup -- real dungeon-script data for 30040 (tools/data/
+    // Dungeon_El_Forest_Gate_Normal.declua); falls back to CT_GAME when the
+    // dungeon is unknown (mirrors GetNextStage failure -> dungeon end).
+    NextStageEdge NextStage( int stage, int sub, int cond ) const;
+
+    // NPC uid allocator (DungeonMonsterManager::CreateMonster placeholder:
+    // per-room counter starting at 1; solo run never collides with the
+    // player uid space).
+    int AllocNpcUID() { return m_nextNpcUID++; }
+
+    // Result bookkeeping: win team decided by client's END_GAME request
+    // (solo: TN_RED on clear, TN_MONSTER on wipe -- DecideWinTeam reads the
+    // end-game reason server-side; we echo the request).
+    int  WinTeam() const { return m_winTeam; }
+
+private:
+    uint64_t  m_uid;
+    KRoomInfo m_info;
+    int       m_state = RS_INIT;
+    RoomSlot  m_slots[kMaxSlots];
+    int       m_stage = 0;
+    int       m_subStage = -1;
+    int       m_nextNpcUID = 1;
+    int       m_winTeam = TN_RED_V;
+};
+
+// Process-wide room registry (replaces the CenterServer RoomManager for the
+// in-process server; single mutex, rooms are tiny).
+class RoomManager
+{
+public:
+    static RoomManager& Get();
+
+    uint64_t Create( const KRoomInfo& info );          // returns room uid
+    Room*    Find( uint64_t uid );
+    void     Destroy( uint64_t uid );
+    size_t   Count();
+
+private:
+    RoomManager() = default;
+    std::mutex                          m_mutex;
+    std::unordered_map<uint64_t, Room*> m_rooms;
+    uint64_t                            m_nextUID = 1000;
+};

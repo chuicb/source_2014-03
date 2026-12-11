@@ -25,6 +25,7 @@
 #include "frame.h"
 #include "packets.h"
 #include "wire3.h"
+#include "wire4.h"
 
 using namespace KncSecurity;
 
@@ -201,6 +202,7 @@ static bool DoVerify( int fd, SpiType spi, const std::string& id,
 // receive events until `want` arrives; validates each intermediate packet
 // parses cleanly. Returns false on timeout/error.
 static bool RecvUntil( int fd, SpiType spi, unsigned want,
+                       KEvent* outEv = nullptr,
                        std::vector<unsigned>* seen = nullptr )
 {
     for( int i = 0; i < 16; ++i )
@@ -208,7 +210,11 @@ static bool RecvUntil( int fd, SpiType spi, unsigned want,
         KEvent ev;
         if( !RecvEvent( fd, spi, ev ) ) return false;
         if( seen ) seen->push_back( ev.m_usEventID );
-        if( ev.m_usEventID == want ) return true;
+        if( ev.m_usEventID == want )
+        {
+            if( outEv ) *outEv = ev;
+            return true;
+        }
         // drain-parsing: must deserialize without error
         KSerializer ks;
         ks.BeginReading( &ev.m_kbuff );
@@ -610,7 +616,7 @@ static void Test_EntryChain_ToVillage()
         q.SetData( PI_GS_USER, nullptr, EGS_SELECT_UNIT_REQ, sreq );
         ok = SendEvent( fd, spi, q );
         std::vector<unsigned> seen;
-        ok = ok && RecvUntil( fd, spi, EGS_SELECT_UNIT_ACK, &seen );
+        ok = ok && RecvUntil( fd, spi, EGS_SELECT_UNIT_ACK, &ev, &seen );
         CHECK( ok, "SELECT_UNIT ACK after NOTs" );
         if( ok )
         {
@@ -690,6 +696,575 @@ static void Test_EntryChain_ToVillage()
     ::close( fd );
 }
 
+
+// ---------------------------------------------------------------------------
+// Phase 4: one full solo dungeon run against the in-process room FSM
+// (El Forest Gate Normal 30040: sub0 -> sub1 -> stage1 -> game end).
+static void Test_P4_DungeonRun()
+{
+    printf( "[P4] dungeon run: tutorial room -> solo clear -> back to WAIT\n" );
+    int fd = TcpConnect( g_host, g_port );
+    if( fd < 0 ) { CHECK( false, "connect" ); return; }
+    SpiType spi = 0;
+    bool ok = DoHandshake( fd, spi );
+    KEGS_CONNECT_ACK cc;
+    ok = ok && DoConnect( fd, spi, VERSION, cc ) && cc.m_iOK == 0;
+    KEGS_VERIFY_ACCOUNT_ACK vac;
+    ok = ok && DoVerify( fd, spi, "phase2user", "s3cret!", vac ) && vac.m_iOK == 0;
+    CHECK( ok, "CONNECT + VERIFY" );
+    if( !ok ) { ::close( fd ); return; }
+
+    KEvent ev;
+
+    // --- preamble: same entry chain as the P3 village test ---
+    ok = SendSimple( fd, spi, EGS_STATE_CHANGE_SERVER_SELECT_REQ );
+    ok = ok && RecvEvent( fd, spi, ev ) &&
+         ev.m_usEventID == EGS_STATE_CHANGE_SERVER_SELECT_ACK;
+    CHECK( ok, "STATE_CHANGE_SERVER_SELECT ACK" );
+
+    {
+        KEGS_SELECT_SERVER_SET_REQ sreq;
+        sreq.m_ServerSetID = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_SELECT_SERVER_SET_REQ, sreq );
+        ok = SendEvent( fd, spi, q );
+    }
+    ok = ok && RecvEvent( fd, spi, ev ) &&
+         ev.m_usEventID == EGS_SELECT_SERVER_SET_ACK;
+
+    int64_t unitUid = 0;
+    ok = SendSimple( fd, spi, EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ );
+    ok = ok && RecvEvent( fd, spi, ev ) &&
+         ev.m_usEventID == EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK;
+    if( ok )
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK ack;
+        ks.Get( ack );
+        ks.EndReading();
+        if( !ack.m_vecUnitInfo.empty() )
+            unitUid = ack.m_vecUnitInfo[0].m_nUnitUID;
+    }
+    if( unitUid == 0 )
+    {
+        KEGS_CREATE_UNIT_REQ creq;
+        creq.m_wstrNickName = L"Villager1";
+        creq.m_iClass = 2;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_UNIT_REQ, creq );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CREATE_UNIT_ACK;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_CREATE_UNIT_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            unitUid = ack.m_kUnitInfo.m_nUnitUID;
+        }
+    }
+    CHECK( unitUid > 0, "unit uid" );
+    if( unitUid == 0 ) { ::close( fd ); return; }
+
+    {
+        KEGS_SELECT_UNIT_REQ sreq;
+        sreq.m_iUnitUID = unitUid;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_SELECT_UNIT_REQ, sreq );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvUntil( fd, spi, EGS_SELECT_UNIT_ACK );
+        CHECK( ok, "SELECT_UNIT ACK" );
+    }
+
+    {
+        KEGS_STATE_CHANGE_FIELD_REQ req;
+        req.m_iMapID = 1;
+        req.m_bUseWarpItem = false;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_FIELD_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_STATE_CHANGE_FIELD_ACK;
+        CHECK( ok, "STATE_CHANGE_FIELD ACK" );
+
+        KEGS_FIELD_LOADING_COMPLETE_REQ lreq;
+        memset( &lreq, 0, sizeof( lreq ) );
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr, EGS_FIELD_LOADING_COMPLETE_REQ, lreq );
+        ok = SendEvent( fd, spi, q2 );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_FIELD_LOADING_COMPLETE_ACK;
+        CHECK( ok, "FIELD_LOADING_COMPLETE ACK" );
+    }
+
+    // --- CREATE_TUTORIAL_ROOM (30040, solo) ---
+    {
+        KEGS_CREATE_TUTORIAL_ROOM_REQ req{};
+        req.m_RoomInfo.m_iDungeonID = 30040;
+        req.m_RoomInfo.m_DifficultyLevel = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CREATE_TUTORIAL_ROOM_ACK;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_CREATE_TUTORIAL_ROOM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && ack.m_vecSlot.size() == 1 &&
+                   ack.m_RoomInfo.m_RoomUID != 0,
+                   "CREATE_TUTORIAL iOK==0, 1 slot, room uid" );
+            printf( "    (room=%lld dungeon=%d state=%d)\n",
+                    (long long)ack.m_RoomInfo.m_RoomUID,
+                    ack.m_RoomInfo.m_iDungeonID,
+                    (int)ack.m_RoomInfo.m_RoomState );
+        }
+        else CHECK( false, "CREATE_TUTORIAL ACK" );
+    }
+
+    // --- rank push (MUST-reply; carries a struct payload) ---
+    {
+        KEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK;
+        CHECK( ok, "MY_USER_UNIT_INFO ACK" );
+    }
+
+    // --- difficulty (typedef int payload, room UI, WAIT state) ---
+    {
+        int diff = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CHANGE_DUNGEON_DIFFICULTY_REQ, diff );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CHANGE_DUNGEON_DIFFICULTY_ACK;
+        CHECK( ok, "CHANGE_DIFFICULTY ACK" );
+        // followed by the broadcast NOT to the room
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CHANGE_DUNGEON_DIFFICULTY_NOT;
+        CHECK( ok, "CHANGE_DIFFICULTY NOT" );
+    }
+
+    // --- READY ---
+    {
+        KEGS_CHANGE_READY_REQ req;
+        req.m_bReady = true;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CHANGE_READY_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CHANGE_READY_ACK;
+        CHECK( ok, "CHANGE_READY ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CHANGE_READY_NOT;
+        CHECK( ok, "CHANGE_READY NOT" );
+    }
+
+    // --- GAME_START (host + ready) ---
+    {
+        KEGS_STATE_CHANGE_GAME_START_REQ req{};
+        req.m_sWorldID = 63;
+        req.m_iDungeonID = 30040;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_GAME_START_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_STATE_CHANGE_GAME_START_ACK;
+        CHECK( ok, "GAME_START ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_STATE_CHANGE_GAME_START_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_STATE_CHANGE_GAME_START_NOT notPkt;
+            ks.Get( notPkt );
+            ks.EndReading();
+            CHECK( notPkt.m_iGameType == 2 && notPkt.m_vecSlot.size() == 1,
+                   "GAME_START_NOT: GT_DUNGEON + 1 slot" );
+        }
+        else CHECK( false, "GAME_START NOT" );
+    }
+
+    // --- GAME_LOADING 100% -> ALL_UNIT_OK + PLAY_START ---
+    {
+        KEGS_GAME_LOADING_REQ req;
+        req.m_iLoadingProgress = 100;
+        req.m_iUnitLevel = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_GAME_LOADING_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_GAME_LOADING_ACK;
+        CHECK( ok, "GAME_LOADING ACK" );
+        // GAME_LOADING_NOT (150) + ALL_UNIT_OK_NOT (151) precede PLAY_START
+        ok = RecvUntil( fd, spi, EGS_PLAY_START_NOT, &ev );
+        CHECK( ok, "PLAY_START_NOT after loading" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_PLAY_START_NOT notPkt;
+            ks.Get( notPkt );
+            ks.EndReading();
+            CHECK( notPkt.m_iDungeonID == 30040, "PLAY_START dungeon=30040" );
+            printf( "    (playStart dungeon=%d state=%d slots=%zu)\n",
+                    notPkt.m_iDungeonID, (int)notPkt.m_RoomState,
+                    notPkt.m_vecSlot.size() );
+        }
+    }
+
+    // --- placeholder damage ride (PLAY_INFO_NOT, no reply) ---
+    {
+        KEGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT notPkt{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT, notPkt );
+        SendEvent( fd, spi, q );     // server must stay silent
+    }
+
+    // --- NPC create/die + user die + get item (MUST-reply coverage) ---
+    int64_t npcUid = 0;
+    {
+        KEGS_NPC_UNIT_CREATE_REQ req{};
+        KNPCUnitReq one{};
+        one.m_NPCID = 40001;
+        one.m_Level = 1;
+        one.m_bActive = true;
+        req.m_vecNPCUnitReq.push_back( one );
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_CREATE_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_NPC_UNIT_CREATE_ACK;
+        CHECK( ok, "NPC_CREATE ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_NPC_UNIT_CREATE_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_NPC_UNIT_CREATE_NOT notPkt;
+            ks.Get( notPkt );
+            ks.EndReading();
+            CHECK( notPkt.m_vecNPCUnitAck.size() == 1 &&
+                   notPkt.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID > 0,
+                   "NPC_CREATE NOT assigns uid" );
+            if( !notPkt.m_vecNPCUnitAck.empty() )
+                npcUid = notPkt.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID;
+        }
+        else CHECK( false, "NPC_CREATE NOT" );
+    }
+    {
+        KEGS_NPC_UNIT_DIE_REQ req{};
+        req.m_nDieNPCUID = (int)npcUid;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_DIE_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_NPC_UNIT_DIE_ACK;
+        CHECK( ok, "NPC_DIE ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_NPC_UNIT_DIE_NOT;
+        CHECK( ok, "NPC_DIE NOT" );
+    }
+    {
+        KEGS_USER_UNIT_DIE_REQ req{};
+        req.m_ucDieReason = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_USER_UNIT_DIE_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_USER_UNIT_DIE_ACK;
+        CHECK( ok, "USER_DIE ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_USER_UNIT_DIE_NOT;
+        CHECK( ok, "USER_DIE NOT" );
+    }
+    {
+        KEGS_GET_ITEM_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_GET_ITEM_ACK;
+        CHECK( ok, "GET_ITEM ACK" );
+    }
+
+    // --- stage 0 load ---
+    {
+        KEGS_DUNGEON_STAGE_LOAD_REQ req{};
+        req.m_iStageID = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_STAGE_LOAD_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_DUNGEON_STAGE_LOAD_ACK;
+        CHECK( ok, "STAGE_LOAD ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_DUNGEON_STAGE_LOAD_NOT;
+        CHECK( ok, "STAGE_LOAD NOT" );
+
+        KEGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ creq{};
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr,
+                    EGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ, creq );
+        ok = SendEvent( fd, spi, q2 );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_DUNGEON_STAGE_LOAD_COMPLETE_ACK;
+        CHECK( ok, "STAGE_LOAD_COMPLETE ACK" );
+        // LOAD_COMPLETE_NOT (188) then STAGE_START_NOT (189)
+        ok = RecvUntil( fd, spi, EGS_DUNGEON_STAGE_START_NOT );
+        CHECK( ok, "STAGE_START_NOT" );
+    }
+
+    // --- sub stage 0: open -> load complete -> start -> clear ---
+    auto subOpenLoadStart = [&]( char sub ) -> bool {
+        KEGS_DUNGEON_SUB_STAGE_OPEN_REQ oreq{};
+        oreq.m_iSubStageID = sub;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_SUB_STAGE_OPEN_REQ, oreq );
+        if( !SendEvent( fd, spi, q ) ) return false;
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_DUNGEON_SUB_STAGE_OPEN_ACK ) return false;
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_DUNGEON_SUB_STAGE_OPEN_NOT ) return false;
+
+        KEGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_REQ lreq{};
+        lreq.m_iSubStageID = sub;
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr,
+                    EGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_REQ, lreq );
+        if( !SendEvent( fd, spi, q2 ) ) return false;
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_ACK )
+            return false;
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_DUNGEON_SUB_STAGE_START_NOT ) return false;
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_DUNGEON_SUB_STAGE_START_NOT notPkt;
+            ks.Get( notPkt );
+            ks.EndReading();
+            if( notPkt.m_iSubStageID != sub ) return false;
+        }
+        return true;
+    };
+    auto subClear = [&]( int& clearType, int& stage, int& sub ) -> bool {
+        KEGS_DUNGEON_SUB_STAGE_CLEAR_REQ req{};
+        req.m_iClearConditionIndex = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_SUB_STAGE_CLEAR_REQ, req );
+        if( !SendEvent( fd, spi, q ) ) return false;
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_DUNGEON_SUB_STAGE_CLEAR_ACK ) return false;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_DUNGEON_SUB_STAGE_CLEAR_ACK ack;
+        ks.Get( ack );
+        ks.EndReading();
+        clearType = ack.m_iClearType;
+        stage = ack.m_iStageIndex;
+        sub = ack.m_iSubStageIndex;
+        return ack.m_iOK == 0;
+    };
+
+    int ct = -1, nx = -1, ns = -1;
+    ok = subOpenLoadStart( 0 );
+    CHECK( ok, "sub0 open/load/start" );
+    ok = subClear( ct, nx, ns );
+    CHECK( ok && ct == 0 && nx == 0 && ns == 1,
+           "sub0 clear -> CT_SUB next=(0,1)" );
+    printf( "    (clearType=%d next stage=%d sub=%d)\n", ct, nx, ns );
+
+    // --- sub stage 1 (same stage) ---
+    ok = subOpenLoadStart( 1 );
+    CHECK( ok, "sub1 open/load/start" );
+    ok = subClear( ct, nx, ns );
+    CHECK( ok && ct == 1 && nx == 1 && ns == 0,
+           "sub1 clear -> CT_STAGE next=(1,0)" );
+    printf( "    (clearType=%d next stage=%d sub=%d)\n", ct, nx, ns );
+
+    // --- stage 1 load ---
+    {
+        KEGS_DUNGEON_STAGE_LOAD_REQ req{};
+        req.m_iStageID = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_STAGE_LOAD_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_DUNGEON_STAGE_LOAD_ACK;
+        CHECK( ok, "stage1 STAGE_LOAD ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_DUNGEON_STAGE_LOAD_NOT;
+        CHECK( ok, "stage1 STAGE_LOAD NOT" );
+
+        KEGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ creq{};
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr,
+                    EGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ, creq );
+        ok = SendEvent( fd, spi, q2 );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_DUNGEON_STAGE_LOAD_COMPLETE_ACK;
+        CHECK( ok, "stage1 STAGE_LOAD_COMPLETE ACK" );
+        ok = RecvUntil( fd, spi, EGS_DUNGEON_STAGE_START_NOT );
+        CHECK( ok, "stage1 STAGE_START_NOT" );
+    }
+
+    // --- stage1 sub0 -> CT_GAME ---
+    ok = subOpenLoadStart( 0 );
+    CHECK( ok, "stage1 sub0 open/load/start" );
+    ok = subClear( ct, nx, ns );
+    CHECK( ok && ct == 3, "stage1 sub0 clear -> CT_GAME" );
+    printf( "    (clearType=%d next stage=%d sub=%d)\n", ct, nx, ns );
+
+    // --- kill-all check + end game ---
+    ok = SendSimple( fd, spi, EGS_DUNGEON_KILLALLNPC_CHECK_REQ );
+    ok = ok && RecvEvent( fd, spi, ev ) &&
+         ev.m_usEventID == EGS_DUNGEON_KILLALLNPC_CHECK_ACK;
+    if( ok )
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_DUNGEON_KILLALLNPC_CHECK_ACK ack;
+        ks.Get( ack );
+        ks.EndReading();
+        CHECK( ack.m_bResult, "KILLALLNPC bResult==true" );
+    }
+    else CHECK( false, "KILLALLNPC ACK" );
+
+    {
+        KEGS_END_GAME_REQ req{};
+        req.m_iWinTeam = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_END_GAME_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_END_GAME_ACK;
+        CHECK( ok, "END_GAME ACK" );
+        ok = RecvEvent( fd, spi, ev ) && ev.m_usEventID == EGS_END_GAME_NOT;
+        CHECK( ok, "END_GAME NOT" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_END_GAME_DUNGEON_RESULT_DATA_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_END_GAME_DUNGEON_RESULT_DATA_NOT notPkt;
+            ks.Get( notPkt );
+            ks.EndReading();
+            CHECK( notPkt.m_iDungeonID == 30040 &&
+                   notPkt.m_vecDungeonUnitInfo.size() == 1,
+                   "RESULT_DATA dungeon=30040, 1 unit" );
+        }
+        else CHECK( false, "RESULT_DATA NOT" );
+    }
+
+    // --- result state + success -> room WAIT ---
+    {
+        KEGS_STATE_CHANGE_RESULT_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_RESULT_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_STATE_CHANGE_RESULT_ACK;
+        CHECK( ok, "STATE_CHANGE_RESULT ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_STATE_CHANGE_RESULT_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_STATE_CHANGE_RESULT_NOT notPkt;
+            ks.Get( notPkt );
+            ks.EndReading();
+            CHECK( notPkt.m_cRoomState == 7, "RESULT_NOT room state=RESULT" );
+        }
+        else CHECK( false, "RESULT NOT" );
+    }
+    {
+        KEGS_RESULT_SUCCESS_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_RESULT_SUCCESS_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_RESULT_SUCCESS_ACK;
+        CHECK( ok, "RESULT_SUCCESS ACK (room back to WAIT)" );
+    }
+
+    // --- leave + re-create proves the room was destroyed ---
+    {
+        KEGS_LEAVE_ROOM_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_LEAVE_ROOM_ACK;
+        CHECK( ok, "LEAVE_ROOM ACK" );
+    }
+    // back to the field: CREATE_TUTORIAL gate is SERVER_SELECT|FIELD_MAP
+    // (the original client also returns to the lobby/field first)
+    {
+        KEGS_STATE_CHANGE_FIELD_REQ req;
+        req.m_iMapID = 1;
+        req.m_bUseWarpItem = false;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_FIELD_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_STATE_CHANGE_FIELD_ACK;
+        CHECK( ok, "post-LEAVE STATE_CHANGE_FIELD ACK" );
+
+        KEGS_FIELD_LOADING_COMPLETE_REQ lreq;
+        memset( &lreq, 0, sizeof( lreq ) );
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr,
+                    EGS_FIELD_LOADING_COMPLETE_REQ, lreq );
+        ok = SendEvent( fd, spi, q2 );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_FIELD_LOADING_COMPLETE_ACK;
+        CHECK( ok, "post-LEAVE FIELD_LOADING_COMPLETE ACK" );
+    }
+    {
+        KEGS_CREATE_TUTORIAL_ROOM_REQ req{};
+        req.m_RoomInfo.m_iDungeonID = 30040;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CREATE_TUTORIAL_ROOM_ACK;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_CREATE_TUTORIAL_ROOM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0, "re-create after run iOK==0" );
+        }
+        else CHECK( false, "re-create ACK" );
+
+        KEGS_LEAVE_ROOM_REQ lreq{};
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+        SendEvent( fd, spi, q2 );
+        RecvEvent( fd, spi, ev );
+    }
+
+    ::close( fd );
+}
+
 int main( int argc, char** argv )
 {
     const char* host = g_host;
@@ -718,10 +1293,13 @@ int main( int argc, char** argv )
     Test_StateGate_EarlySelectUnit();
     Test_EntryChain_ToVillage();
 
+    // Phase 4
+    Test_P4_DungeonRun();
+
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

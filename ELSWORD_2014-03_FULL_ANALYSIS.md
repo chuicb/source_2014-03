@@ -1050,13 +1050,26 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 | `rewrite/testclient/` Phase 3 | ✅ **39/39 PASS** | 8 組子測試（18 項 Phase1-2 + 21 項 Phase3）：狀態閘負測（LOGINED 收不到 SELECT_UNIT 回應）、UDP XPT 回音、完整進村鏈（含建角、重複暱稱 26、五個 SELECT_UNIT_NOT 全到、村內 GET_MY_INVENTORY） |
 
 **Phase 3 偏離記錄**（詳見 `rewrite/PORTING.md` Phase 3 章）：`GET_SERVER_SET_DATA` 狀態閘加入 `SERVER_SELECT`（實測客戶端行為優先）、暱稱長度以 UTF-16→位元近似（原 ACP/Big5）、地圖檢查簡化為 `mapID>0`（伺服器尚無 KOM 地圖資料）、進村 join 程序內完成（無 field 執行緒）、新角色物品/寵物/任務負載為空、`GET_CHANNEL_LIST`（FIELD_MAP 變體）未應答（結構未產生）、伺服器/頻道名硬編碼韓文、P2P IP 暫用 TCP 對端位址、`COMMUNITY_USER_LIST` 與場上其他玩家同步未實作（單工作階段伺服器）、MY_UNIT 槽位硬編碼 5。
+### 已完成：Phase 4 地牢一局遊 + SQLite schema（`rewrite/server/`，2026-12-11）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| `server/wire4.*`（78 個線路結構） | ✅ 編譯+實測 | `tools/gen_phase4.py` 產生房間/地牢線路（CREATE/JOIN/LEAVE/READY/START/LOADING、STAGE/SUB 鏈、NPC/USER die、GET_ITEM、END/RESULT、DIFFICULTY）；`KRoomInfo/KRoomSlotInfo`（`X2Room.h` 欄位）+ `KEGS_PLAY_START_NOT` 等 |
+| `server/room.*`（Room FSM） | ✅ | `RS_INIT/WAIT/LOAD/PLAY/RESULT` + 槽位 `SS_EMPTY..SS_PLAY`、房主/全準備閘、進度表（`Dungeon_El_Forest_Gate_Normal.declua` → 30040/30041/30042：sub0→sub1→stage1→CT_GAME）、cond=0 回退、`RoomManager` 程序內 uid 房間庫 |
+| `server/session.*`（24 個 Phase-4 handler） | ✅ | 建房（IsSinglePlayDungeon 閘）→ READY → GAME_START → LOADING（全員 100% → ALL_UNIT_OK+PLAY_START）→ STAGE/SUB 鏈（OPEN/LOAD_COMPLETE/GO_NEXT/CLEAR 依進度表路由）→ KILLALLNPC → END_GAME（→RESULT + 結算 NOT）→ STATE_CHANGE_RESULT → RESULT_SUCCESS（→WAIT 可重用）→ LEAVE；NPC_CREATE 分配 uid、NPC_DIE/USER_DIE/GET_ITEM 必答；`Session::FindById` 替代 `KSession::GetSessionByUID`；斷線自動退房 |
+| `sql/schema.sql` + `unitdb.dungeon_clear` | ✅ | 284 表擇要 migration 第一批：`accounts`、`units`（Characters/GUnit 子集）、`dungeon_clear`（`dbo.GDungeonClear` 欄位原樣、PK=UnitUID+GameMode、running-max UPSERT）；END_GAME 時逐角色寫入，實測 `elsword.db` 有列 |
+| `rewrite/testclient/` Phase 4 | ✅ **87/87 PASS** | 9 組子測試：完整單刷 30040（sub0→sub1→stage1→CT_GAME→END→RESULT→WAIT→LEAVE→重建房），逐步斷言進度表 ACK 值 `(0,1)/(1,0)/CT_GAME`、必答覆蓋（MY_USER/NPC_CREATE/DIE/USER_DIE/GET_ITEM/KILLALLNPC/DIFFICULTY）、跑完查 `dungeon_clear` 列 |
+
+**Phase 4 偏離記錄**（詳見 `rewrite/PORTING.md` Phase 4 章）：STAGE_LOAD 的 NPC 清單為空（伺服器無地牢腳本，客戶端自併）、傷害/EXP 結算佔位（`PLAY_INFO_NOT` 收下不計、結算零值、dungeon_clear score/rank=0）、`game_mode` 暫存 DungeonIDAndDiff（GDungeonCode 對應 TODO）、KILLALLNPC 恆真、INTRUDE/SECRET/RESURRECT 等未達流程的必答包未實作、無大廳/房間列表（A1 單人目標）。
+
+
 
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）
 2. **Phase 2 ✅（2026-12-11）**：認證鏈完成——`EGS_VERIFY_ACCOUNT_REQ/ACK` TWHK 線路 + SQLite 帳庫（`P_MUser_SEL_Auth` 語意）+ FSM/重複登入/注入防護，18/18 子測試 PASS；**偏離記錄**：獨立伺服器首登自動建帳（原 TWHK 由 Nexon 帳號方供應）、GS↔LoginServer 內部 hop 改為程序內呼叫（僅客戶端線路需相容）；待補：ChannelServer 頻道列表
 3. **Phase 3 ✅（2026-12-11）**：進村鏈完成——`STATE_CHANGE_SERVER_SELECT → CURRENT_TIME → SELECT_SERVER_SET → MY_UNIT → CREATE/SELECT_UNIT(NOT_1..5) → STATE_CHANGE_FIELD → FIELD_LOADING_COMPLETE → S_FIELD_MAP` + UDP PORT_CHECK 回音；39/39 子測試 PASS；**偏離記錄**：狀態閘/暱稱位元/地圖檢查/程序內 join/空物品負載（見 `rewrite/PORTING.md`）；待補：頻道列表 FIELD_MAP 變體、場上同步、以原 x2.exe 實測對拍
-4. **Phase 4**：地牢一局遊（Room FSM + 佔位傷害結算）+ SQLite schema
+4. **Phase 4 ✅（2026-12-11）**：地牢一局遊完成——Room FSM（WAIT/LOAD/PLAY/RESULT）+ 進度表路由（30040 sub0→sub1→stage1→CT_GAME）+ 佔位傷害結算（`PLAY_INFO_NOT` 收下不計）+ SQLite schema 第一批（`accounts/units/dungeon_clear`，`dbo.GDungeonClear` 欄位原樣，END_GAME 寫入）；87/87 子測試 PASS；**偏離記錄**：空 NPC 清單/零值結算/未達流程必答包未實作（見 `rewrite/PORTING.md`）；待補：GDungeonCode 對應、原 x2.exe 對拍
 5. **Phase 5**：Center/Global（隊伍/PvP/交易）→ 評估啟動 Client 重寫
 
 *報告完成日期：2026-12-11。所有統計值可由本 repo 重跑腳本復現；驗證 #1–#15 的原始操作記錄見對話歷史。*

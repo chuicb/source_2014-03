@@ -64,6 +64,12 @@ public:
     bool NickExists( const std::wstring& nick );
 
     // KStatTable from ServerResource/TW/StatTable.lua (SetUnitStat lines).
+    // Phase 4: dungeon clear records (GDungeonClear: UnitUID+GameMode key,
+    // MaxScore/MaxTotalRank kept as running maxima -- gup_* SP semantics).
+    bool RecordDungeonClear( int64_t unitUid, int gameMode,
+                             int maxScore, int maxRank );
+    int CountDungeonClear( int64_t unitUid );
+
     bool LoadStatTable( const std::string& luaPath );
     bool GetUnitStat( int cls, int level, StatRow& out ) const;
 
