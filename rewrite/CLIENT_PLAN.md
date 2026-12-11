@@ -93,10 +93,11 @@ from the same codec).
 | **C2 ✅ (2026-12-11)** | P3 field chain in the browser: server select → MY_UNIT/CREATE/SELECT_UNIT → STATE_CHANGE_FIELD → village (canvas scene placeholder) | ✅ `npm run e2e` green against live server: handshake→CONNECT→VERIFY→SERVER_SELECT→CURRENT_TIME→GET_SERVER_SET_DATA→SELECT_SERVER_SET→MY_UNIT→SELECT_UNIT(+5 NOTs)→STATE_CHANGE_FIELD→FIELD_LOADING_COMPLETE→GET_MY_INVENTORY (**14 PASS, 0 FAIL**, reaching `S_FIELD_MAP`); same chain green over ws (`WS_URL=ws://127.0.0.1:9413`, 14 PASS); golden suite still green; `npm run build` green; browser Run-field-entry-chain button drives the identical chain through the vite `/bridge` proxy and renders the canvas village placeholder at `S_FIELD_MAP` |
 | **C3 ✅ (2026-12-11)** | P4 dungeon run: room create/ready/start/loading/stage chain → result, canvas room + HUD | ✅ `npm run e2e` green against live server: field-entry chain (C2) **+ solo dungeon 30040 full run** — CREATE_TUTORIAL_ROOM→MY_USER_UNIT_INFO→CHANGE_DIFFICULTY→READY→GAME_START(GT_DUNGEON)→GAME_LOADING→PLAY_START→NPC_CREATE/DIE+USER_DIE+GET_ITEM→stage0{sub0→sub1}→stage1{sub0}→KILLALLNPC→END_GAME→RESULT_DATA(30040,1unit)→RESULT(state=7)→RESULT_SUCCESS→LEAVE→back-to-field→room re-create(reuse)→LEAVE: **42 PASS / 0 FAIL**, same over ws (`WS_URL`, 42 PASS); golden + `npm run build` + testclient all green; browser gains a "Solo dungeon 30040" button driving the identical chain with canvas room lobby → dungeon HUD (stage/sub + HP bar) → CLEAR! result → back to village |
 | **C4 ✅ (2026-12-11)** | P5 party/trade/PvP via web UI (two browser tabs = two sessions) | ✅ `npm run e2e:p5` green against live server with TWO sessions (webuser1+webuser2): **P5a** invite→join(2 users)→host/guest error paths(231/225)→ready/dungeon/item-type NOTs→QUICK_START→opinion poll→PARTY_GAME_START(2 slots)→handoff GAME_START→PLAY_START; **P5b** request→accept→ED offers(100/50/overflow 263)→offer×2→approve×2→COMPLETE(A=950,B=550)+sqlite rows verified; **P5c** CREATE_ROOM RT_PVP→ROOM_LIST contains it→OPEN_PVP channels(level≥3 seeded via node:sqlite)→CHANGE channel→INVITE_PVP(nick)+NOT: **34 PASS / 0 FAIL**, green on TCP and ws (dup-login race on rapid re-login handled by entry retry); golden + build + testclient green; browser gains a P5 panel — account inputs per tab, uid/nick published to localStorage for peer discovery, pending-invite Accept/Decline buttons fed by `GameClient.onUnmatched`, party quick-start/opinion/start/loading, trade ED/offer/approve with COMPLETE readout, PvP create/rooms/channels/invite |
-| **C5** | real assets: KOM → textures/`three.js` models (via existing `tools/kom.py`), lua data tables, minimal field rendering | field shows KOM-sourced art |
+| **C5 ✅ (2026-12-11)** | real assets: KOM → textures/`three.js` models (via existing `tools/kom.py`), lua data tables, minimal field rendering | ✅ field shows KOM-sourced art: `tools/extract_art.py` decodes named TGAs (type2 + type10 RLE,24/32bpp bottom-up BGR(A)) out of the2014-03 `data/*.kom` through `kom.Kom` and writes **7 PNGs** (stdlib zlib/CRC encoder, no PIL) to `client/public/art/` — Dragon_Road_Scarp ground512², Altera sun glow64², sp1a-2 stone floor256², Besma stage emblem256², HP/MP potion icons64², Elsword face128²; `src/art.ts` preloads them and `renderVillage`/`renderDungeon`/HUD draw them over the procedural fallbacks (scene repaints in place as images land); ExpTable.lua (`march_exptable.tsv` → `tools/gen_exp_table.py` → `src/data/exp_table.ts`) renders the server's real `m_iEXP` as a village EXP bar (seed parity lv3=1900); `npm run test:art` (7/7). three.js `.x`/DDS deferred — see §5. Regenerate with `python3 rewrite/tools/extract_art.py && python3 rewrite/tools/gen_exp_table.py` |
 
-Rendering stays placeholder (canvas/three.js primitives) until C5 — the
-protocol and state machine are the contract; art is data.
+Rendering is canvas2D with procedural placeholders underneath the KOM
+textures (art loads async; fallbacks stay visible if extraction was not
+run) — the protocol and state machine are the contract; art is data.
 
 ## 5. Deviations / notes
 
@@ -137,3 +138,13 @@ protocol and state machine are the contract; art is data.
   (`= UidType` emitted an undefined name); `KAccountBlockInfo` sits in the
   SIMPLE table as an external composite, so `default*()` maps it to
   `defaultAccountBlockInfo()` (in packets.ts).
+- C5 scope cut: the three.js `.x` mesh + DDS/DXT material path is deferred —
+  the done-when ("field shows KOM-sourced art") is met with real KOM
+  **textures** on the canvas2D field/HUD. Nothing blocks adding three.js
+  later: textures already load at runtime via `src/art.ts`, and DDS (S3TC)
+  decoding is a self-contained addition.
+- C5 testclient sqlite: `P5_SqlED`/`P5_SqlExec` open `elsword.db` relative
+  to the **CWD** — run `./rewrite/build/rewrite_testclient` from `rewrite/`
+  (the live DB). From the repo root it creates a stray empty `elsword.db`
+  and every sqlite check fails with `no such table: units` (observed
+  2026-12-11; stray file removed).

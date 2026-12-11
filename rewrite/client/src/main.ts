@@ -6,6 +6,8 @@ import { GameClient, LogLine } from "./proto/client.js";
 import { ID } from "./proto/ids.js";
 import { Reader, Writer } from "./proto/serializer.js";
 import { runEntryChain } from "./proto/entry.js";
+import { art, preloadArt } from "./art.js";
+import { levelForExp } from "./data/exp_table.js";
 import {
   defaultKEGS_CREATE_TUTORIAL_ROOM_REQ,
   defaultKEGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT,
@@ -95,8 +97,17 @@ interface Session {
   client: GameClient;
   nick: string;
   id: string;
+  /** unit exp/level captured at entry (C5: ExpTable.lua progress display) */
+  exp: number;
+  level: number;
 }
 let session: Session | null = null;
+// scene painter of the currently displayed view — re-invoked whenever a KOM
+// texture finishes loading so the scene upgrades from procedural fallback to
+// real art in place
+let lastRender: (() => void) | null = null;
+// C5 — start pulling the extracted KOM textures; scenes repaint as they land
+preloadArt(() => lastRender?.());
 
 // ---------------------------------------------------------------------------
 // P5 state (C4) — party / trade / pvp, driven by two tabs (two sessions)
@@ -303,7 +314,7 @@ function showCanvas(): void {
 }
 
 // village (C2): sky, hills, houses, unit marker
-function renderVillage(nick: string): void {
+function renderVillage(nick: string, exp: number, level: number): void {
   showCanvas();
   const W = canvas.width;
   const H = canvas.height;
@@ -312,10 +323,16 @@ function renderVillage(nick: string): void {
   sky.addColorStop(1, "#cdeffd");
   g.fillStyle = sky;
   g.fillRect(0, 0, W, H);
-  g.fillStyle = "#ffe680";
-  g.beginPath();
-  g.arc(W - 90, 60, 34, 0, Math.PI * 2);
-  g.fill();
+  // C5 — KOM sun glow (data002 Altera_Village_light_up) over the procedural sun
+  const glow = art("villageGlow");
+  if (glow) {
+    g.drawImage(glow, W - 90 - 56, 60 - 56, 112, 112);
+  } else {
+    g.fillStyle = "#ffe680";
+    g.beginPath();
+    g.arc(W - 90, 60, 34, 0, Math.PI * 2);
+    g.fill();
+  }
   g.fillStyle = "#8fd0a0";
   g.beginPath();
   g.moveTo(0, 220);
@@ -325,10 +342,20 @@ function renderVillage(nick: string): void {
   g.lineTo(0, H);
   g.closePath();
   g.fill();
-  g.fillStyle = "#66b06f";
-  g.fillRect(0, 250, W, H - 250);
-  g.fillStyle = "#5aa063";
-  g.fillRect(0, 300, W, H - 300);
+  // C5 — ground band: KOM Dragon_Road_Scarp rock texture (data007), tiled
+  const ground = art("villageGround");
+  if (ground) {
+    const pat = g.createPattern(ground, "repeat");
+    if (pat) {
+      g.fillStyle = pat;
+      g.fillRect(0, 250, W, H - 250);
+    }
+  } else {
+    g.fillStyle = "#66b06f";
+    g.fillRect(0, 250, W, H - 250);
+    g.fillStyle = "#5aa063";
+    g.fillRect(0, 300, W, H - 300);
+  }
   const house = (x: number, y: number, s: number, body: string) => {
     g.fillStyle = body;
     g.fillRect(x, y, 70 * s, 50 * s);
@@ -363,7 +390,27 @@ function renderVillage(nick: string): void {
   g.fillRect(8, 8, 340, 24);
   g.fillStyle = "#ffe680";
   g.textAlign = "left";
-  g.fillText("S_FIELD_MAP · village placeholder (C2)", 16, 24);
+  g.fillText("S_FIELD_MAP · village (C2 · KOM art C5)", 16, 24);
+  // C5 — KOM portrait + real ExpTable.lua progress (march_exptable.tsv)
+  const st = levelForExp(exp);
+  const face = art("unitFace");
+  let hx = 16;
+  if (face) {
+    g.drawImage(face, 16, 44, 56, 56);
+    g.strokeStyle = "#ffe680";
+    g.lineWidth = 2;
+    g.strokeRect(16, 44, 56, 56);
+    hx = 84;
+  }
+  g.font = "bold 15px ui-monospace, monospace";
+  g.fillStyle = "#fff";
+  g.textAlign = "left";
+  g.fillText(`Lv.${level}  EXP ${st.cur}/${st.next ?? "MAX"}`, hx, 62);
+  g.fillStyle = "rgba(0,0,0,0.5)";
+  g.fillRect(hx, 70, 180, 10);
+  g.fillStyle = "#ffd34d";
+  g.fillRect(hx, 70, Math.round(180 * st.progress), 10);
+  lastRender = () => renderVillage(nick, exp, level);
 }
 
 // room lobby (C3): room info + slot cards
@@ -412,6 +459,11 @@ function renderDungeon(stage: number, sub: number, nick: string): void {
   sky.addColorStop(1, "#4a6741");
   g.fillStyle = sky;
   g.fillRect(0, 0, W, H);
+  // C5 — KOM stage emblem on the back wall (data007 Besma stage banner)
+  const banner = art("stageBanner");
+  if (banner) {
+    g.drawImage(banner, W / 2 - 70, 60, 140, 140);
+  }
   // forest silhouettes
   g.fillStyle = "#22301f";
   for (let x = 20; x < W; x += 70) {
@@ -422,11 +474,20 @@ function renderDungeon(stage: number, sub: number, nick: string): void {
     g.closePath();
     g.fill();
   }
-  // ground
-  g.fillStyle = "#3e5c3a";
-  g.fillRect(0, 250, W, H - 250);
-  g.fillStyle = "#334d30";
-  g.fillRect(0, 300, W, H - 300);
+  // ground — C5: KOM stone floor (data002 sp1a-2) tiles the strip
+  const floor = art("dungeonGround");
+  if (floor) {
+    const pat = g.createPattern(floor, "repeat");
+    if (pat) {
+      g.fillStyle = pat;
+      g.fillRect(0, 250, W, H - 250);
+    }
+  } else {
+    g.fillStyle = "#3e5c3a";
+    g.fillRect(0, 250, W, H - 250);
+    g.fillStyle = "#334d30";
+    g.fillRect(0, 300, W, H - 300);
+  }
   // player
   const cx = W / 2;
   const cy = 290;
@@ -441,19 +502,32 @@ function renderDungeon(stage: number, sub: number, nick: string): void {
   g.arc(cx + 90, cy - 14, 12, 0, Math.PI * 2);
   g.fill();
   g.fillRect(cx + 80, cy - 4, 20, 16);
-  // HUD: HP bar
+  // HUD: HP bar — C5: KOM potion icons + portrait frame
   g.fillStyle = "rgba(10,20,30,0.8)";
-  g.fillRect(12, 12, 240, 54);
+  g.fillRect(12, 12, 262, 54);
+  const hpIcon = art("potionHp");
+  const mpIcon = art("potionMp");
+  if (hpIcon) g.drawImage(hpIcon, 18, 30, 18, 18);
+  if (mpIcon) g.drawImage(mpIcon, 18, 50, 18, 18);
   g.fillStyle = "#3a4657";
-  g.fillRect(20, 34, 220, 12);
+  g.fillRect(42, 34, 220, 12);
   g.fillStyle = "#6fe0a0";
-  g.fillRect(20, 34, 220, 12); // full HP placeholder
+  g.fillRect(42, 34, 220, 12); // full HP placeholder
   g.font = "12px ui-monospace, monospace";
   g.fillStyle = "#d7e0ea";
   g.textAlign = "left";
-  g.fillText(`${nick}  Lv.1`, 20, 28);
+  const face = art("unitFace");
+  let nickX = 20;
+  if (face) {
+    g.drawImage(face, 290, 12, 44, 44);
+    g.strokeStyle = "#ffe680";
+    g.lineWidth = 2;
+    g.strokeRect(290, 12, 44, 44);
+    nickX = 344;
+  }
+  g.fillText(`${nick}  Lv.${session?.level ?? 1}`, nickX, 28);
   g.fillStyle = "#ffcf6e";
-  g.fillText(`Stage ${stage} · Sub ${sub}`, 20, 60);
+  g.fillText(`Stage ${stage} · Sub ${sub}`, nickX, 48);
   // score/combo corner
   g.fillStyle = "rgba(10,20,30,0.8)";
   g.fillRect(W - 170, 12, 158, 44);
@@ -462,7 +536,8 @@ function renderDungeon(stage: number, sub: number, nick: string): void {
   g.fillStyle = "rgba(10,20,30,0.75)";
   g.fillRect(8, H - 32, 330, 24);
   g.fillStyle = "#ffe680";
-  g.fillText("dungeon HUD placeholder (C3)", 16, H - 15);
+  g.fillText("dungeon HUD (C3 · KOM art C5)", 16, H - 15);
+  lastRender = () => renderDungeon(stage, sub, nick);
 }
 
 // result screen (C3)
@@ -687,7 +762,7 @@ async function runDungeon(client: GameClient, nick: string): Promise<void> {
     writeKEGS_LEAVE_ROOM_REQ(w, defaultKEGS_LEAVE_ROOM_REQ())));
   await client.recvUntil(ID.EGS_LEAVE_ROOM_ACK);
 
-  renderVillage(nick);
+  renderVillage(nick, session?.exp ?? 0, session?.level ?? 1);
   setStatus("solo 30040 cleared ✓ (room reused, back in village)", "ok");
   append("sys", "— dungeon run green: room FSM + stage chain + result —");
 }
@@ -706,7 +781,7 @@ async function openSession(id: string): Promise<Session> {
   });
   append("sys", "— ws bridge connected —");
   const client = new GameClient({ send: (b) => ws.send(b) }, gameLog);
-  const s: Session = { ws, client, nick: "", id };
+  const s: Session = { ws, client, nick: "", id, exp: 0, level: 1 };
   ws.onmessage = (ev) => client.feed(new Uint8Array(ev.data as ArrayBuffer));
   // async NOTs (invites, party/trade broadcasts) drive the P5 UI
   client.onUnmatched((ev) => dispatchP5(s, ev));
@@ -738,6 +813,8 @@ btnRun.addEventListener("click", async () => {
       info: (line) => append("sys", line),
     });
     s.nick = entry.nick;
+    s.exp = entry.exp;
+    s.level = entry.level;
     session = s;
     // publish uid/nick for the peer tab (localStorage is shared per origin)
     try {
@@ -745,7 +822,7 @@ btnRun.addEventListener("click", async () => {
       units[id] = { uid: entry.uid.toString(), nick: entry.nick };
       localStorage.setItem("elsword.units", JSON.stringify(units));
     } catch { /* private mode — invites will ask for a manual uid */ }
-    renderVillage(s.nick);
+    renderVillage(s.nick, s.exp, s.level);
     setStatus("in field — S_FIELD_MAP ✓ (dungeon / P5 ready)", "ok");
     append("sys", "— full field-entry chain green: TS core ↔ rewrite_server —");
     btnDungeon.disabled = false;

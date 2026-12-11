@@ -33,6 +33,9 @@ export function payloadOf(build: (w: Writer) => void): { data: Uint8Array; compr
 export interface EntryResult {
   nick: string;
   uid: bigint;
+  /** unit exp/level as of entry (C5: fed to the real ExpTable.lua data) */
+  exp: number;
+  level: number;
 }
 
 export interface EntryOptions {
@@ -99,6 +102,8 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
   check("MY_UNIT list iOK==0", units.m_iOK === 0, `iOK=${units.m_iOK}`);
   let unitUid = units.m_vecUnitInfo.length > 0 ? units.m_vecUnitInfo[0].m_nUnitUID : 0n;
   let nick = units.m_vecUnitInfo.length > 0 ? units.m_vecUnitInfo[0].m_wstrNickName : "";
+  let exp = units.m_vecUnitInfo.length > 0 ? units.m_vecUnitInfo[0].m_iEXP : 0;
+  let level = units.m_vecUnitInfo.length > 0 ? units.m_vecUnitInfo[0].m_ucLevel : 1;
   info(`slot=${units.m_nUnitSlot} units=${units.m_vecUnitInfo.length} firstUid=${unitUid}`);
 
   // ---- CREATE_UNIT when empty ----
@@ -112,6 +117,8 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
       `iOK=${cAck.m_iOK} uid=${cAck.m_kUnitInfo.m_nUnitUID} nick=${cAck.m_kUnitInfo.m_wstrNickName}`);
     unitUid = cAck.m_kUnitInfo.m_nUnitUID;
     nick = cAck.m_kUnitInfo.m_wstrNickName;
+    exp = cAck.m_kUnitInfo.m_iEXP;
+    level = cAck.m_kUnitInfo.m_ucLevel;
   } else {
     info(`unit exists (${unitUid}), skipping CREATE_UNIT`);
   }
@@ -159,5 +166,5 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
   const invAck = readKEGS_GET_MY_INVENTORY_ACK(new Reader(inv.payload.data));
   check("GET_MY_INVENTORY iOK==0 in-field", invAck.m_iOK === 0, `iOK=${invAck.m_iOK}`);
 
-  return { nick, uid: unitUid };
+  return { nick, uid: unitUid, exp, level };
 }
