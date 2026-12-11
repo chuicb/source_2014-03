@@ -1039,11 +1039,23 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 | `server/session`（FSM + 驗證處理） | ✅ | `S_INIT=1`→驗證成功→`S_UID_UPDATED=3`（同 `GSFSMState_def.h`）；注入防護 `IsInvalidMarkIn` 22 字元集（`ERR_ODBC_00(175)` 不斷線）；同 UID 重複登入：舊連線踢除、新連線收 `ERR_VERIFY_00(6)` 後斷線（同 `GSUserFunction.cpp:4460`）；NetError 序數由枚舉逐一計算（1,367 碼） |
 | `rewrite/testclient/` Phase 2 | ✅ **18/18 PASS** | 6 組子測試：版本對/錯、新帳自動建立(uid>0+regDate)、錯密碼(iOK=12+斷線)、注入字元(iOK=175+保持連線)、重複登入(iOK=6+舊連線被殺) |
 
+### 已完成：Phase 3 進村鏈（`rewrite/server/`，2026-12-11）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| `server/wire3.*`（73 個線路結構） | ✅ 編譯+實測 | `tools/gen_phase3.py` 從原始 CommonPacket.h 產生 `SELECT_UNIT_NOT_1..5`、`MY_UNIT`、`CREATE/SELECT_UNIT`、`STATE_CHANGE_FIELD`、`GET_MY_INVENTORY`、頻道列表等 73 型別（旗標以 `active_flags_tw.txt` 預處理真值取代，`g++ -E` 驗證）；COPYCON_ASSIGNOP/建構函式原樣保留 |
+| `server/session.*`（14 個 Phase-3 handler） | ✅ | 進村鏈全段：`STATE_CHANGE_SERVER_SELECT`→`CURRENT_TIME`→`GET/SELECT_SERVER_SET`→`MY_UNIT`→`CREATE_UNIT`（班別1..8、暱稱2..12位元、重複26）→`SELECT_UNIT`（NOT_1..5→ACK、擁有權/`__DELETED__` 拒絕）→`STATE_CHANGE_FIELD`→`FIELD_LOADING_COMPLETE`→FSM `S_FIELD_MAP`；狀態閘逐一照原始 handler；VERIFY 成功後程序內 `UID_UPDATED→LOGINED`（模擬 ELG_REGISTER_USER_ACK） |
+| `server/unitdb.*`（SQLite 角色庫） | ✅ 編譯+實測 | units 表（owner/nick UNIQUE/class/exp/ED/勝敗/位置）；`StatTable.lua` 開機載入 4,198 筆 `SetUnitStat`；EXP 曲線為近似值（ExpTable.lua 缺失，見 Phase-1 註記） |
+| `server/udpecho.*`（UDP PORT_CHECK） | ✅ 實測 | `XPT_PORT_CHECK REQ17→ACK18` 回應線程（預設 udp/9411）：`[17][uid][internalIP][port]`→`[18][ip][port]`，欄位語意對照 `KTDNUDP.cpp:1914`+`LBSUdpEcho.cpp:241` |
+| `rewrite/testclient/` Phase 3 | ✅ **39/39 PASS** | 8 組子測試（18 項 Phase1-2 + 21 項 Phase3）：狀態閘負測（LOGINED 收不到 SELECT_UNIT 回應）、UDP XPT 回音、完整進村鏈（含建角、重複暱稱 26、五個 SELECT_UNIT_NOT 全到、村內 GET_MY_INVENTORY） |
+
+**Phase 3 偏離記錄**（詳見 `rewrite/PORTING.md` Phase 3 章）：`GET_SERVER_SET_DATA` 狀態閘加入 `SERVER_SELECT`（實測客戶端行為優先）、暱稱長度以 UTF-16→位元近似（原 ACP/Big5）、地圖檢查簡化為 `mapID>0`（伺服器尚無 KOM 地圖資料）、進村 join 程序內完成（無 field 執行緒）、新角色物品/寵物/任務負載為空、`GET_CHANNEL_LIST`（FIELD_MAP 變體）未應答（結構未產生）、伺服器/頻道名硬編碼韓文、P2P IP 暫用 TCP 對端位址、`COMMUNITY_USER_LIST` 與場上其他玩家同步未實作（單工作階段伺服器）、MY_UNIT 槽位硬編碼 5。
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）
 2. **Phase 2 ✅（2026-12-11）**：認證鏈完成——`EGS_VERIFY_ACCOUNT_REQ/ACK` TWHK 線路 + SQLite 帳庫（`P_MUser_SEL_Auth` 語意）+ FSM/重複登入/注入防護，18/18 子測試 PASS；**偏離記錄**：獨立伺服器首登自動建帳（原 TWHK 由 Nexon 帳號方供應）、GS↔LoginServer 內部 hop 改為程序內呼叫（僅客戶端線路需相容）；待補：ChannelServer 頻道列表
-3. **Phase 3**：GameServer 進村（`SELECT_UNIT` → `STATE_CHANGE_FIELD`）+ UDP PORT_CHECK
+3. **Phase 3 ✅（2026-12-11）**：進村鏈完成——`STATE_CHANGE_SERVER_SELECT → CURRENT_TIME → SELECT_SERVER_SET → MY_UNIT → CREATE/SELECT_UNIT(NOT_1..5) → STATE_CHANGE_FIELD → FIELD_LOADING_COMPLETE → S_FIELD_MAP` + UDP PORT_CHECK 回音；39/39 子測試 PASS；**偏離記錄**：狀態閘/暱稱位元/地圖檢查/程序內 join/空物品負載（見 `rewrite/PORTING.md`）；待補：頻道列表 FIELD_MAP 變體、場上同步、以原 x2.exe 實測對拍
 4. **Phase 4**：地牢一局遊（Room FSM + 佔位傷害結算）+ SQLite schema
 5. **Phase 5**：Center/Global（隊伍/PvP/交易）→ 評估啟動 Client 重寫
 

@@ -94,12 +94,49 @@ enum NetErrorPhase2 : int
     ERR_VERIFY_06_P2     = 12,   // password mismatch
     ERR_ODBC_00_P2       = 175,  // invalid mark in ID (injection guard)
     ERR_ACCOUNT_BLOCK_00_P2 = 744,  // blocked account
+
+    // Phase 3 (NetError_def.h sequential ordinals verified)
+    ERR_CONNECT_00_P3    = 3,    // version mismatch
+    ERR_CONNECT_04_P3    = 4,    // channel full
+    ERR_VERIFY_11_P3     = 15,   // blocked account (SELECT_SERVER_SET)
+    ERR_CREATE_UNIT_01_P3 = 26,  // nick exists
+    ERR_CREATE_UNIT_02_P3 = 27,  // transaction error
+    ERR_CREATE_UNIT_03_P3 = 28,  // unit template load failed (bad class)
+    ERR_CREATE_UNIT_04_P3 = 29,  // bad nick length
+    ERR_CREATE_UNIT_05_P3 = 30,  // no more units
+    ERR_CREATE_UNIT_06_P3 = 31,  // nick reserved until date
+    ERR_CREATE_UNIT_08_P3 = 33,  // forbidden nick
+    ERR_SELECT_UNIT_06_P3 = 40,  // nick must change (__DELETED__)
+    ERR_FIELD_00_P3      = 515,  // cannot enter village
+    ERR_VERIFY_21_P3     = 578,  // second-security required (unused TW)
+    ERR_SELECT_UNIT_07_P3 = 1081, // unit not owned by account
+    ERR_ACCOUNT_BLOCK_01_P3 = 1365, // login blocked (LE1)
+    ERR_RESTORE_NICK_NAME_05_P3 = 333, // invalid nick
+    ERR_RESTORE_NICK_NAME_06_P3 = 334, // bad nick length
 };
 
-// GSFSM.h states actually used in Phase 2
+// GSFSMState_def.h / GSFSMInput_def.h verified ordinals (full table)
 enum GsFsmState : int
 {
     GS_STATE_ZERO = 0,
     GS_S_INIT = 1,
+    GS_S_EXIT = 2,
     GS_S_UID_UPDATED = 3,
+    GS_S_LOGINED = 4,
+    GS_S_CHECK_SECOND_PW = 5,
+    GS_S_SERVER_SELECT = 6,
+    GS_S_FIELD_MAP = 7,
+    GS_S_ROOM = 8,
+};
+
+enum GsFsmInput : int
+{
+    GS_I_TO_INIT = 0,
+    GS_I_TO_EXIT = 1,
+    GS_I_TO_UID_UPDATED = 2,
+    GS_I_TO_LOGINED = 3,
+    GS_I_TO_SERVER_SELECT = 4,
+    GS_I_TO_CHECK_SECOND_PW = 5,
+    GS_I_TO_FIELD_MAP = 6,
+    GS_I_TO_ROOM = 7,
 };

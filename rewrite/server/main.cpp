@@ -19,6 +19,8 @@
 #include "KncSecurity/KncSecurity.h"
 #include "authdb.h"
 #include "session.h"
+#include "unitdb.h"
+#include "udpecho.h"
 
 static void Usage( const char* argv0 )
 {
@@ -41,6 +43,8 @@ int main( int argc, char** argv )
     std::string version = "20140313";
     std::string dbPath = "elsword.db";
     bool autoCreate = true;
+    std::string serverAddr = "127.0.0.1";
+    std::string statTable = "KncWX2Server/ServerResource/TW/StatTable.lua";
 
     for( int i = 1; i < argc; ++i )
     {
@@ -50,6 +54,8 @@ int main( int argc, char** argv )
         else if( arg( "--udp-port" ) && i + 1 < argc ) udpPort = atoi( argv[++i] );
         else if( arg( "--channel" ) && i + 1 < argc )  channel = atoi( argv[++i] );
         else if( arg( "--db" ) && i + 1 < argc )       dbPath = argv[++i];
+        else if( arg( "--server-addr" ) && i + 1 < argc ) serverAddr = argv[++i];
+        else if( arg( "--stat-table" ) && i + 1 < argc )  statTable = argv[++i];
         else if( arg( "--no-auto-create" ) )           autoCreate = false;
         else { Usage( argv[0] ); return 2; }
     }
@@ -68,6 +74,15 @@ int main( int argc, char** argv )
         return 1;
     }
 
+    // unit database + stat table (Phase 3)
+    UnitDB unitDB;
+    if( !unitDB.Open( dbPath ) )
+    {
+        fprintf( stderr, "failed to open unit db '%s'\n", dbPath.c_str() );
+        return 1;
+    }
+    unitDB.LoadStatTable( statTable );
+
     int lfd = ::socket( AF_INET, SOCK_STREAM, 0 );
     if( lfd < 0 ) { perror( "socket" ); return 1; }
     int one = 1;
@@ -84,6 +99,16 @@ int main( int argc, char** argv )
 
     fprintf( stderr, "gs-lite listening on 0.0.0.0:%d version='%s' udpPort=%d channel=%d\n",
              port, version.c_str(), udpPort, channel );
+    fprintf( stderr, "unit db ready, stat table='%s', server-addr=%s\n",
+             statTable.c_str(), serverAddr.c_str() );
+
+    // UDP XPT echo (Phase 3) -- replies to KXPTPortCheck on udpPort
+    UdpEcho echo;
+    if( !echo.Start( udpPort ) )
+    {
+        fprintf( stderr, "failed to start udp echo on %d\n", udpPort );
+        return 1;
+    }
 
     std::vector<std::thread> threads;
     for( ;; )
@@ -102,13 +127,15 @@ int main( int argc, char** argv )
         ::inet_ntop( AF_INET, &cli.sin_addr, ip, sizeof( ip ) );
         fprintf( stderr, "accepted %s:%d\n", ip, ntohs( cli.sin_port ) );
 
-        threads.emplace_back( [cfd, wversion, udpPort, channel,
-                               &authDB, autoCreate]() {
+        threads.emplace_back( [cfd, wversion, udpPort, channel, port,
+                               &authDB, &unitDB, autoCreate, serverAddr]() {
             Session s( cfd );
             s.SetMainVersion( wversion );
             s.SetUDPPort( udpPort );
             s.SetChannelID( channel );
             s.SetAuthDB( &authDB, autoCreate );
+            s.SetUnitDB( &unitDB );
+            s.SetServerAddr( serverAddr, port );
             if( !s.OnAcceptConnection() ) { s.Close(); return; }
             s.Run();
         } );

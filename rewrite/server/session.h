@@ -1,7 +1,9 @@
 // Per-connection session -- mirrors KncWX2Server/Common/Socket/Session.cpp
 // (OnAcceptConnection / SendPacket(KEvent) / OnRecvCompleted) plus the
-// GameServer user FSM slice used by Phases 1-2 (GSFSM.h: S_INIT=1 ->
-// S_UID_UPDATED=3 after successful VERIFY_ACCOUNT).
+// GameServer user FSM slice used by Phases 1-3 (GSFSM.h: S_INIT=1 ->
+// S_UID_UPDATED=3 after VERIFY_ACCOUNT, auto-hopped to S_LOGINED=4 because
+// the in-process server plays the LoginServer role, then the 進村 chain:
+// S_SERVER_SELECT=6 -> S_FIELD_MAP=7).
 #pragma once
 
 #include <atomic>
@@ -17,12 +19,16 @@
 #include "event.h"
 #include "frame.h"
 #include "packets.h"
+#include "wire3.h"
+#include "unitdb.h"
 
 class AuthDB;
 
 class Session
 {
 public:
+    static std::atomic<uint64_t> s_idGen;
+
     explicit Session( int fd );
     ~Session();
 
@@ -44,6 +50,13 @@ public:
         m_authDB = db;
         m_autoCreate = autoCreate;
     }
+    // Phase 3: unit store + local server address (SELECT_SERVER_SET ACK).
+    void SetUnitDB( UnitDB* db )            { m_unitDB = db; }
+    void SetServerAddr( std::string ip, int tcpPort )
+    {
+        m_serverIP = std::move( ip );
+        m_serverTcpPort = tcpPort;
+    }
 
     uint64_t Id() const { return m_id; }
     void Close();
@@ -54,6 +67,32 @@ private:
     void HandleConnectReq( KEvent& ev );
     void HandleVerifyAccountReq( KEvent& ev );
 
+    // ---- Phase 3: 進村鏈 handlers (GSUserSession/GSUserGameCommon/GSUserField
+    // equivalents; see PORTING.md Phase 3 for deviations) ----
+    void HandleStateChangeServerSelect( KEvent& ev );   // GSUserSession.cpp:2002
+    void HandleCurrentTime( KEvent& ev );               // GSUserGameCommon.cpp:6232
+    void HandleGetServerSetData( KEvent& ev );          // GSUserSession.cpp:2086
+    void HandleSelectServerSet( KEvent& ev );           // GSUserSession.cpp:2166
+    void HandleChannelList( KEvent& ev );               // GSUserSession.cpp:3464/3480
+    void HandleMyUnitList( KEvent& ev );                // GSUserGameCommon.cpp:106
+    void HandleCreateUnit( KEvent& ev );                // GSUserGameCommon.cpp:324
+    void HandleCheckNickName( KEvent& ev );             // GSUserGameCommon.cpp:10836
+    void HandleCreateTodayCount( KEvent& ev );          // GSUserGameCommon.cpp:10929
+    void HandleSelectUnit( KEvent& ev );                // GSUserGameCommon.cpp:805
+    void HandleGetMyInventory( KEvent& ev );            // GSUserGameCommon.cpp:1158
+    void HandleStateChangeField( KEvent& ev );          // GSUserField.cpp:42
+    void HandleFieldLoadingComplete( KEvent& ev );      // GSUserField.cpp:395
+    void HandleDisconnectForServerSelect( KEvent& ev ); // GSUserSession.cpp:3510
+
+    // KUnitInfo fill: DBE_MY_UNIT enrichment loop (GSUserGameCommon.cpp:209-300)
+    // and DBE_ACCOUNT_SELECT_UNIT success fill (:1055-1160).
+    KUnitInfo BuildUnitInfo( const UnitDB::UnitRow& row );
+    // SendSelectUnitACK (GSUserFunction.cpp:17970) -- NOT_1..5 + ACK order.
+    void SendSelectUnitNotifies( const KUnitInfo& info, int iOK );
+
+    // VERIFY_STATE-style guard: log + drop when the FSM state is wrong.
+    bool CheckState( const char* what, std::initializer_list<int> states );
+
     // KODBC::IsInvalidMarkIn port (Odbc.cpp:1132 g_szInvalidMark)
     static bool IsInvalidMarkIn( const std::wstring& str );
 
@@ -63,23 +102,35 @@ private:
     uint64_t        m_id;
     SpiType m_nSPIndex = 0;   // session SPI (0 until handshake)
     frame::Reassembler m_reasm;
-    std::wstring    m_mainVersion;
+    std::wstring m_mainVersion;
     int             m_udpPort   = 0;
     int             m_channelID = 0;
     int             m_authFailCnt = 0;
     uint64_t        m_lastRecvMs = 0;
     std::atomic<bool> m_closed{ false };
 
-    // GS user FSM (Phase 2)
+    // GS user FSM (Phase 2/3)
     int             m_state = GS_S_INIT;
     AuthDB*         m_authDB = nullptr;
     bool            m_autoCreate = true;
     int64_t         m_loggedInUid = 0;   // registered in dup-login registry
 
+    // Phase 3 session identity (filled by VERIFY success)
+    int64_t         m_accountUid = 0;
+    int             m_authLevel = 0;
+    std::wstring    m_accountName;
+
+    // Phase 3 selected unit (SELECT_UNIT -> STATE_CHANGE_FIELD)
+    int64_t         m_charUID = 0;
+    std::wstring    m_charName;
+    int             m_charClass = 0;
+    int             m_mapID = 0;
+    UnitDB*         m_unitDB = nullptr;
+    std::string     m_serverIP;
+    int             m_serverTcpPort = 0;
+
     // same-server duplicate login: uid -> live session (OnNexonUserAuthenticateAck
     // double-connect check, ERR_VERIFY_00)
-    static std::mutex              s_regMutex;
     static std::unordered_map<int64_t, Session*> s_uidRegistry;
-
-    static std::atomic<uint64_t> s_idGen;
+    static std::mutex s_regMutex;
 };

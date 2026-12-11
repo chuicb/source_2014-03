@@ -143,3 +143,87 @@ New sources: `server/packets.*` (TWHK wire structs), `server/authdb.*`
 version ok(0)/reject(3); verify auto-create(uid>0, regDate set, iOK=0);
 wrong password(iOK=12 + server disconnect); injection(iOK=175 + connection
 stays); duplicate login(new iOK=6 + old session killed by server).
+
+---
+
+## Phase 3 — 進村鏈 (GameServer village-entry chain)
+
+Scope: everything between `VERIFY` success and standing in the village, plus
+the UDP port-check echo. Sources: `X2Lib/X2StateServerSelect.cpp`,
+`X2StateFieldLoading.cpp`, `X2StateVillage.cpp` (client FSM), server handlers
+in `GSUserSession.cpp` / `GSUserGameCommon.cpp` / `GSUserField.cpp` /
+`GSUserFunction.cpp`, `LBSUdpEcho.cpp:241`, `KTDNUDP.cpp:1914`.
+
+### Implemented chain (testclient `[P3]` proves each step)
+
+```
+connect → verify → (FSM auto-hops UID_UPDATED→LOGINED in-process)
+→ [UDP XPT echo: REQ17/ACK18 on --udp-port]
+→ STATE_CHANGE_SERVER_SELECT (gate LOGINED|FIELD_MAP|ROOM)
+→ CURRENT_TIME (no gate)                      [format "%Y-%m-%d %H:%M:%S"]
+→ GET_SERVER_SET_DATA (1 group, id=1, "솔레스", UCL_FREE)
+→ SELECT_SERVER_SET (gate SERVER_SELECT)      [blocked authLevel -2..-9 → 1365]
+→ MY_UNIT (slot=5, DB rows, gate SERVER_SELECT)
+→ CREATE_UNIT (gate SERVER_SELECT; class 1..8; nick 2..12 ACP-bytes)
+→ SELECT_UNIT (gate SERVER_SELECT) → NOT_1..NOT_5 → ACK
+→ STATE_CHANGE_FIELD (gate SERVER_SELECT|FIELD_MAP|ROOM) [mapID>0 accepted]
+→ FIELD_LOADING_COMPLETE (gate SERVER_SELECT|FIELD_MAP) → FSM→FIELD_MAP
+→ GET_MY_INVENTORY (gate FIELD_MAP)           [empty categories, ACK {0,false}]
+```
+
+FSM states mirror `GSFSMState_def.h` (ZERO..ROOM); transitions implemented:
+`INIT→UID_UPDATED` (VERIFY ok, in-process ELG_REGISTER_USER_ACK), auto
+`UID_UPDATED→LOGINED`, `SERVER_SELECT→FIELD_MAP` (loading complete),
+`→SERVER_SELECT` (state-change-from-field), deselect on
+`DISCONNECT_FOR_SERVER_SELECT`.
+
+UDP echo (`server/udpecho.*`): `[17][int64 uid][u32 internalIP][u16 port]` →
+`[18][u32 ip = sender/source as-is][int32 port = host order]`, echoing to the
+sender — matches `KTDNUDP.cpp:1914` + `LBSUdpEcho.cpp:241` field semantics.
+
+### Deviations
+
+1. **GET_SERVER_SET_DATA gate includes `SERVER_SELECT`** — the note in the
+   research (LOGINED|FIELD_MAP) contradicts observed client behaviour: the
+   packet arrives right after entering server-select. Observed behaviour wins.
+2. **Nick length is UTF-16→ACP byte approximation** (ASCII=1, else 2) — the
+   original uses `WideCharToMultiByte(CP_ACP)` with the TW codepage (Big5);
+   no CP_ACP on Linux. Invalid-mark check uses the same approximation.
+3. **`STATE_CHANGE_FIELD` map validation** is `mapID > 0` — the original
+   verifies against `CXSLMapData` (client KOM) via `CheckEnterTheVillage` /
+   `VerifyMapID`. Server cannot load KOMs yet; the client only ever requests
+   ids from its own map data, so this is a safety net, not a gameplay gate.
+4. **Field loading join is in-process** — original waits for
+   `ERM_JOIN_FIELD_ACK` from the field thread before ACKing and setting
+   `S_FIELD_MAP`; we ACK and transition immediately (single-process server).
+5. **Inventory/pet/quest/title payloads are empty** for new units: no item
+   tables (`SELECT_UNIT_NOT_1..3` maps/vectors cleared; `GET_MY_INVENTORY`
+   sends no per-category NOTs). Character stats come from `StatTable.lua`
+   (4198 `SetUnitStat` entries parsed at boot).
+6. **`GET_CHANNEL_LIST_REQ` (the `S_FIELD_MAP` variant) is logged, not
+   answered** — its `SERV_CHANNEL_LIST_RENEWAL` struct is not in `wire3.h`
+   yet; the real client uses `EGS_ENTRY_POINT_GET_CHANNEL_LIST_*` (answered).
+7. **Names hardcoded**: server-set name `솔레스` and channel name `채널1`
+   (ASCII byte-escapes via `Utf8ToW`) — no config source in the TWHK config
+   lua (channel names come from Center in the original).
+8. **P2P endpoint**: `KUnitInfo.m_wstrIP` = TCP peer address, port 0 until
+   the UDP XPT exchange provides the real P2P pair (echo replies with
+   `--server-addr` as the visible IP).
+9. **`COMMUNITY_USER_LIST`, in-field `FIELD_UNIT_SYNC_DATA_NOT` from other
+   players, and `UPDATE_PLAY_STATUS_NOT` side-effects** are not implemented
+   (single-session server; UPDATE is ignored by the client anyway).
+10. **MY_UNIT slot count hardcoded to 5** (TWHK value observed at
+    GSGameDBThread:8918; original reads it from a server-DB SP).
+11. **EXP curve** is the documented approximation (see Phase 1/2 notes) —
+    `ExpTable.lua` is absent from every source location.
+12. **`DISCONNECT_FOR_SERVER_SELECT`** ACKs and deselects but does not
+    persist last-position (no field-sync writes yet) and does not hop to a
+    LoginServer process (none exists).
+
+### Phase 3 test results (all green)
+
+`./build/rewrite_testclient` → 39 checks / 8 sub-tests PASS (18 from
+Phases 1-2 + 21 new): state-gate negative (no reply in LOGINED), UDP XPT
+echo (9-byte ACK, id 17→18), full entry chain to `S_FIELD_MAP` including
+CREATE_UNIT (uid>0) + duplicate-nick reject(26) + all five
+`SELECT_UNIT_NOT`s + in-field `GET_MY_INVENTORY`.
