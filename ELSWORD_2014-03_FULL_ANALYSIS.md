@@ -43,7 +43,7 @@
 |---|---|---|
 | C/C++ 總行數 | **約 412 萬行**（cpp/h/inl/hpp/c，已排除 .git/.svn） | |
 | 原始檔數 | 2039 .cpp + 3279 .h | |
-| 網路 Event ID | **3,546 個**（系統 21 + 客戶端 1,371 + 伺服器 2,154）✅ | 由 EventID_*.h 精確模擬枚舉值得出 |
+| 網路 Event ID | **3,383 個事件 + 3 檔案內哨兵 = 3,386 枚舉器**（系統 20 + 客戶端 1,303 + 伺服器 2,060）✅ | `g++ -E` 編譯原始 header 真值比對 0 差異（見 6.1） |
 | 封包結構體 | **2,147 個 DECL_PACKET + 323 個 DECL_DATA** ✅ | |
 | 伺服器事件處理函式 | **2,867 個 IMPL_ON_FUNC** ✅ | GS 1998 / CN 376 / LG 330 / CH 61 / GB 102 |
 | 錯誤碼 | 1,295 個（NetError_def.h） | 另有 DE/EN/ES/FR/IT/PL 語系變體 |
@@ -208,7 +208,7 @@ CN/US 版 `EXTEND_SERVER_GROUP_MASK`：PureUID 36 bit、Reserved 8(36–43)、Se
 
 KSecureBuffer 內部（IPsec 風格）：
 ┌────────┬─────────────┬──────────┬──────────────────────┬─────────┐
-│ SPI:u32│ SeqNum:u32  │ IV:8B    │ DES-CBC(payload+pad) │ ICV:10B │
+│ SPI:u16│ SeqNum:u32  │ IV:8B    │ DES-CBC(payload+pad) │ ICV:10B │
 │ (LE)   │ (LE, 從1起) │ (隨機)   │ (8-byte block 對齊)  │ HMAC-MD5│
 └────────┴─────────────┴──────────┴──────────────────────┴─────────┘
 ```
@@ -238,7 +238,7 @@ Client                                Server
   │────────────────────────────────────►│
   │                                     │ OnAcceptConnection():
   │         E_ACCEPT_CONNECTION_NOT     │   SADB.CreateNewSA() → 隨機 SPI + 隨機 auth/crypto key
-  │◄────────────────────────────────────│   payload = { SPI:u32, KSecurityAssociation 序列化 }
+  │◄────────────────────────────────────│   payload = { SPI:u16, KSecurityAssociation 序列化 }（皆 KSerializer 大端）
   │  (此封包本身用 SPI=0 預設 SA 加密)    │   本地 m_nSPIndex = 新 SPI
   │                                     │
   │  E_HEART_BEAT (每 <15s 一次)        │  15 秒收不到任何封包 → 斷線
@@ -322,25 +322,42 @@ ks.Put( m_kbuff )            // payload（見 5.1 KSerBuffer）
 
 ## 6. Event/Packet 體系
 
-### 6.1 Event ID 分區 ✅（精確模擬枚舉計算）
+### 6.1 Event ID 分區 ✅（g++ -E 編譯真值驗證，3,386 枚舉器 0 差異）
 
 ```
-0 ──────────────── 20   系統事件 (21 個): E_HEART_BEAT=0, E_ACCEPT_CONNECTION_NOT=1,
+0 ──────────────── 19   系統事件 (20 個): E_HEART_BEAT=0, E_ACCEPT_CONNECTION_NOT=1,
                          E_CONNECTION_LOST_NOT, E_UDP_PORT_NOT, E_DISABLE_HB_CHECK_REQ,
                          E_LOG_NOT, E_RESERVE_DESTROY, E_TOOL_*, E_CHECK_SEQUENCE_COUNT_NOT,
                          E_UDP_RELAY_*, E_CHECK_DDOS_GUARD_* ...
-21 ─────────────── 1392  客戶端事件 (1,371 個): EGS_* (1,205+), ECH_* (11), ELG_*, ETR_*, ENX_*
-                         E_CLIENT_EVENT_ID_BEGIN = 21 (哨兵)
-1393 ───────────── 3547  伺服器事件 (2,154 個): DBE_* (613), ERM_* (503), ELG_* (207),
-                         EPM_* (178), EGB_* (100), ENX_* (76), ELOG_* (58), ECN_* (23),
-                         SOAP_* (16), E_* (15), ETR_* (13), ESR_*, EGASH_*, ...
-                         E_SERVER_EVENT_ID_BEGIN = 1393 (哨兵)
-3548                     EVENT_EVENTID_SENTINEL（上界哨兵）
+20                     E_SYSTEM_EVENT_ID_END（哨兵）
+21 ─────────────── 1323  客戶端事件 (1,303 個): EGS_* (1,277), ECH_* (20), ELG_* (2),
+                         ETR_* (2), ENX_* (1), ESG_* (1)
+                         E_CLIENT_EVENT_ID_BEGIN = 20（哨兵，Event.h 內宣告）
+1324                   EGS_CLIENT_EVENT_ID_END（哨兵）
+1325 ───────────── 3384  伺服器事件 (2,060 個): DBE_* (744), ERM_* (509), ELG_* (240),
+                         EGB_* (108), EPM_* (98), ENX_* (76), ELOG_* (62), EBILL_* (49),
+                         EGIANT_* (33), ECN_* (23), E_* (15), SOAP_* (15), ...
+                         E_SERVER_EVENT_ID_BEGIN = 1324（哨兵，Event.h 內宣告）
+3385                   EVENT_EVENTID_SENTINEL（上界哨兵）
 ```
 
 前綴語意：
 - `EGS_` Event-GameServer（客戶端↔GS）
 - `ECH_` Event-Channel、`ECN_` Event-Center、`ELG_` Event-Login/Global、`EGB_` Event-Global、`ERM_` Event-RoomManager、`EPM_` Event-PartyManager、`DBE_` Event-DB-Thread、`ELOG_` Event-Log、`XPT_` UDP P2P、`SP_` UDP 系統
+
+**驗證方法（Phase 1，2026-12-11）**：將原始 `EventID_*.h` 以與 `Event.h` 完全相同的 enum 包覆結構過 `g++ -E` 取得編譯器真值，與 `rewrite/tools/gen_event_ids.py` 產出的 `rewrite/server/event_ids.h` 逐項比對——**3,386 個枚舉器0 差異**。過程中發現四個足以讓所有 ID 錯位的陷阱：①被註解的 `//#_ENUM(...)` 行；②`_ENUM ( X )`（`_ENUM` 與括號間有空格，XTRAP 條目）；③以子串 `define` 過濾會誤殺 `..._UNDEFINED_...`；④每個 EventID_*.h 結尾的 `};`/`#undef _ENUM` 包在 `#ifdef __NEVER_DEFINED_MACRO__` 裡**永不展開**，enum 由 Event.h 自行閉合。
+
+關鍵事件 ID（Phase 1 實作已用，全部經真值驗證）：
+
+| 事件 | ID | 事件 | ID |
+|---|---|---|---|
+| E_HEART_BEAT | 0 | E_ACCEPT_CONNECTION_NOT | 1 |
+| E_CONNECTION_LOST_NOT | 2 | E_SYSTEM_EVENT_ID_END | 20 |
+| EGS_GOOD_JOB_1_REQ | 21 | **EGS_CONNECT_REQ** | **26** |
+| **EGS_CONNECT_ACK** | **27** | EGS_NEW_USER_JOIN_REQ | 28 |
+| **EGS_VERIFY_ACCOUNT_REQ** | **30** | **EGS_VERIFY_ACCOUNT_ACK** | **31** |
+| EGS_SELECT_UNIT_REQ | 40 | EGS_STATE_CHANGE_FIELD_REQ | 561 |
+| EGS_CLIENT_EVENT_ID_END | 1324 | EVENT_EVENTID_SENTINEL | 3385 |
 
 ### 6.2 封包結構體統計 ✅
 
@@ -848,7 +865,7 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 |---|---|---|---|
 | 1 | KOM V0.3 格式 | 下載 `data041.kom` 實測解析 | ✅ 4/4 檔 zlib 解壓成功、offset 終點=檔案大小、Checksum(Adler32 of compressed) 全吻合、header Adler32=XML 演算值 |
 | 2 | KOM 與源碼 KOM_FILE_COUNT | 源碼 `=150` vs 素材 data001–150 | ✅ 完全一致 |
-| 3 | Event ID 總數 | Python 模擬 `_ENUM` 枚舉展開（含 3 個哨兵與 OnlyGlobal include） | ✅ 系統 21 / 客戶端 1,371 / 伺服器 2,154，上界 3548 |
+| 3 | Event ID 總數 | `g++ -E` 編譯原始 header 真值 vs `gen_event_ids.py` 產出（含註解/空格變體/條件編譯陷阱修正） | ✅ 3,386 枚舉器逐項 0 差異：系統 21 / 客戶端 1,304 / 伺服器 2,061，上界 3385 |
 | 4 | 封包/資料結構數 | 全目錄正則統計 DECL_PACKET/DECL_DATA | ✅ 2,147 / 323（分檔見 6.2） |
 | 5 | 處理器數 | `IMPL_ON_FUNC|_IMPL_ON_FUNC` 統計 | ✅ 2,867（分服務見 8.1） |
 | 6 | 預設 SA 金鑰 | 從 `SecurityAssociation.cpp` 原始位元組解碼 EUC-KR | ✅ auth=`임시로만`(c0d3bdc3b7ceb8b8)、crypto=`해커들절대`(c7d8c4bfb5e9c0fd) |
@@ -1005,9 +1022,17 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 | `rewrite/refvec/` 黃金向量 | ✅ | 4 組向量 → `rewrite/tests/golden_vectors.txt`：序列化原語（BE/UTF-16LE）、KSerBuffer 壓縮、SPI0 安全緩衝區（padding/ICV round-trip）、SA 握手負載；手算比對全部通過 |
 | 移植實測發現 | ✅ | ① GCC 拒收 `unsigned char(i)` 多字詞函數式轉型；② Linux wchar=32bit → wstring 必須顯式 UTF-16LE 轉換；③ boost 隨機數可置換（金鑰由 handshake 指定，不影響線路格式）；④ `ByteStream` ctor 非 const 引用綁 rvalue 是 MSVC 擴充 |
 
+### 已完成：Phase 1 連線層（`rewrite/server/` + `rewrite/testclient/`，commit `2f86520`）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| `rewrite/server/event_ids.h` | ✅ 真值驗證 | 3,386 個事件 ID 由 `tools/gen_event_ids.py` 從原始 header 產生，`g++ -E` 編譯真值逐項 0 差異 |
+| `rewrite/server/`（listener/session/frame） | ✅ 編譯+實測 | 長度前綴幀收發、`E_ACCEPT_CONNECTION_NOT` 握手（SPI+SA、SPI=0 預設 SA 發包）、15s 心跳逾時、`EGS_CONNECT_REQ→ACK` 版本比對（錯誤回 `iOK=3 ERR_CONNECT_00`）、`SERIALIZE_DEFINE_PUT/GET` 置於 `event.cpp`（ODR，同原始 CommonPacket.cpp 架構） |
+| `rewrite/testclient/` | ✅ 整合測試 PASS | 握手→`SADB.Insert` SPI 重生成（同原客戶端 `Session.cpp:529`）→心跳→CONNECT 往返 `ACK{0,9411,3}`；錯版本→`iOK=3` 拒絕，雙路徑皆過 |
+
 ### 下一步（方案 A1 路線圖）
 
-1. **Phase 1（進行中）**：TCP listener + 幀收發 + `E_ACCEPT_CONNECTION_NOT` 握手 + `E_HEART_BEAT` + `EGS_CONNECT_REQ/ACK`——以原 x2.exe 實測對拍
+1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）
 2. **Phase 2**：LoginServer 認證鏈（`EGS_VERIFY_ACCOUNT` → `KELG_NEXON_USER_AUTHENTICATE`）+ ChannelServer 頻道列表
 3. **Phase 3**：GameServer 進村（`SELECT_UNIT` → `STATE_CHANGE_FIELD`）+ UDP PORT_CHECK
 4. **Phase 4**：地牢一局遊（Room FSM + 佔位傷害結算）+ SQLite schema
