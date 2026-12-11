@@ -92,7 +92,7 @@ from the same codec).
 | **C1 ✅ (2026-12-11)** | protocol core (serializer/serbuffer/secure/sadb/event/frame/ids/packets/client) + golden-vector tests + ws bridge + browser shell (packet log, Run-login-chain button) + node E2E script | ✅ all golden checks pass (SER_PRIM / SER_BUFFER / SECURE_SPI0 re-encrypt / SA_HANDSHAKE all **byte-exact**; pako level-1 output equals C `compress2` byte-for-byte); `npm run e2e` green against live server (handshake→heartbeat→CONNECT→VERIFY→SERVER_SELECT→SELECT_SERVER_SET); ws-path e2e green through the vite `/bridge` proxy; preview serves HTTP 200 |
 | **C2 ✅ (2026-12-11)** | P3 field chain in the browser: server select → MY_UNIT/CREATE/SELECT_UNIT → STATE_CHANGE_FIELD → village (canvas scene placeholder) | ✅ `npm run e2e` green against live server: handshake→CONNECT→VERIFY→SERVER_SELECT→CURRENT_TIME→GET_SERVER_SET_DATA→SELECT_SERVER_SET→MY_UNIT→SELECT_UNIT(+5 NOTs)→STATE_CHANGE_FIELD→FIELD_LOADING_COMPLETE→GET_MY_INVENTORY (**14 PASS, 0 FAIL**, reaching `S_FIELD_MAP`); same chain green over ws (`WS_URL=ws://127.0.0.1:9413`, 14 PASS); golden suite still green; `npm run build` green; browser Run-field-entry-chain button drives the identical chain through the vite `/bridge` proxy and renders the canvas village placeholder at `S_FIELD_MAP` |
 | **C3 ✅ (2026-12-11)** | P4 dungeon run: room create/ready/start/loading/stage chain → result, canvas room + HUD | ✅ `npm run e2e` green against live server: field-entry chain (C2) **+ solo dungeon 30040 full run** — CREATE_TUTORIAL_ROOM→MY_USER_UNIT_INFO→CHANGE_DIFFICULTY→READY→GAME_START(GT_DUNGEON)→GAME_LOADING→PLAY_START→NPC_CREATE/DIE+USER_DIE+GET_ITEM→stage0{sub0→sub1}→stage1{sub0}→KILLALLNPC→END_GAME→RESULT_DATA(30040,1unit)→RESULT(state=7)→RESULT_SUCCESS→LEAVE→back-to-field→room re-create(reuse)→LEAVE: **42 PASS / 0 FAIL**, same over ws (`WS_URL`, 42 PASS); golden + `npm run build` + testclient all green; browser gains a "Solo dungeon 30040" button driving the identical chain with canvas room lobby → dungeon HUD (stage/sub + HP bar) → CLEAR! result → back to village |
-| **C4** | P5 party/trade/PvP via web UI (two browser tabs = two sessions) | P5 flows driven from the UI |
+| **C4 ✅ (2026-12-11)** | P5 party/trade/PvP via web UI (two browser tabs = two sessions) | ✅ `npm run e2e:p5` green against live server with TWO sessions (webuser1+webuser2): **P5a** invite→join(2 users)→host/guest error paths(231/225)→ready/dungeon/item-type NOTs→QUICK_START→opinion poll→PARTY_GAME_START(2 slots)→handoff GAME_START→PLAY_START; **P5b** request→accept→ED offers(100/50/overflow 263)→offer×2→approve×2→COMPLETE(A=950,B=550)+sqlite rows verified; **P5c** CREATE_ROOM RT_PVP→ROOM_LIST contains it→OPEN_PVP channels(level≥3 seeded via node:sqlite)→CHANGE channel→INVITE_PVP(nick)+NOT: **34 PASS / 0 FAIL**, green on TCP and ws (dup-login race on rapid re-login handled by entry retry); golden + build + testclient green; browser gains a P5 panel — account inputs per tab, uid/nick published to localStorage for peer discovery, pending-invite Accept/Decline buttons fed by `GameClient.onUnmatched`, party quick-start/opinion/start/loading, trade ED/offer/approve with COMPLETE readout, PvP create/rooms/channels/invite |
 | **C5** | real assets: KOM → textures/`three.js` models (via existing `tools/kom.py`), lua data tables, minimal field rendering | field shows KOM-sourced art |
 
 Rendering stays placeholder (canvas/three.js primitives) until C5 — the
@@ -111,6 +111,16 @@ protocol and state machine are the contract; art is data.
   contract; the server decrypts with its own SA entry).
 - Browser cannot open raw TCP; the ws bridge is infrastructure, not part of
   the protocol.
+- C4: the field-entry chain is factored into `src/proto/entry.ts` (shared
+  by e2e / e2e_p5 / the browser). `GameClient.onUnmatched` dispatches
+  packets no `recvUntil` waiter claimed (and re-emits packets a `recvUntil`
+  skipped) so asynchronous NOTs — party/trade/pvp invites — can drive the
+  UI; a send→recvUntil action stays race-free because the waiter registers
+  in the same synchronous turn as the send.
+- C4: rapid back-to-back logins of the same account can hit
+  `ERR_VERIFY_00` (dup login, iOK=6) while the previous session is still
+  closing — `e2e_p5` retries the entry (transport torn down first) instead
+  of leaking the failed session.
 - C2 wire generator: struct decl order ≠ serialization order in 2 ways
   (`KBuffFactor` decl-only fields; array-indexed puts) — both discovered via
   live-payload hexdump tracing; `gen_wire_ts.py` now takes field order from

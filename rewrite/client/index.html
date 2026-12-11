@@ -28,6 +28,16 @@
       }
       button:hover:not(:disabled) { background: #2b3d54; }
       button:disabled { opacity: 0.45; cursor: default; }
+      .acct { font-size: 12px; color: #8a97a8; display: flex; align-items: center; gap: 4px; }
+      .acct input, #tradeED {
+        background: #0b0e13; color: #d7e0ea; border: 1px solid #35475e;
+        border-radius: 4px; padding: 5px 6px; font: inherit; font-size: 12px;
+      }
+      #p5panel { display: none; border-top: 1px dashed #2a3442; }
+      #p5panel.on { display: flex; }
+      .p5tag { font-size: 11px; color: #5c6a7c; align-self: center; }
+      button.pending { display: none; }
+      button.pending.on { display: inline-block; background: #4a3a12; border-color: #8a6d1f; color: #ffcf6e; }
       #log {
         flex: 1; margin: 0 20px 20px; padding: 12px; overflow-y: auto;
         background: #0b0e13; border: 1px solid #232c38; border-radius: 8px;
@@ -47,9 +57,33 @@
       <span id="status">idle</span>
     </header>
     <div class="controls">
+      <label class="acct">id <input id="accId" value="webuser1" size="10"></label>
+      <label class="acct">pw <input id="accPw" value="webpass1" type="password" size="8"></label>
       <button id="btnRun">Run field-entry chain</button>
       <button id="btnDungeon" disabled>Solo dungeon 30040</button>
       <button id="btnClear">Clear log</button>
+    </div>
+    <div class="controls" id="p5panel">
+      <span class="p5tag">P5 (peer = webuser2 in a 2nd tab):</span>
+      <button id="btnPartyInvite" disabled title="invite the peer unit to a dungeon party">Invite party</button>
+      <button id="btnPartyAccept" class="pending" disabled>Accept invite</button>
+      <button id="btnPartyDecline" class="pending" disabled>Decline</button>
+      <button id="btnQuickStart" disabled title="host: quick-start 30040">Quick start</button>
+      <button id="btnOpinionYes" class="pending" disabled>Accept start</button>
+      <button id="btnGameStart" disabled title="host: start the party game">Start game</button>
+      <button id="btnLoading" disabled>Loading 100%</button>
+      <span class="p5tag">trade:</span>
+      <button id="btnTradeRequest" disabled>Request trade</button>
+      <button id="btnTradeAccept" class="pending" disabled>Accept trade</button>
+      <input id="tradeED" value="100" size="5" title="ED offer">
+      <button id="btnTradeED" disabled>Set ED</button>
+      <button id="btnTradeOffer" disabled>Offer</button>
+      <button id="btnTradeApprove" disabled>Approve</button>
+      <span class="p5tag">pvp:</span>
+      <button id="btnPvpCreate" disabled>Create PvP room</button>
+      <button id="btnPvpRooms" disabled>Refresh rooms</button>
+      <button id="btnPvpChannels" disabled>Channels</button>
+      <button id="btnPvpInvite" disabled>Invite to PvP</button>
     </div>
     <div id="log"></div>
     <canvas id="scene" width="640" height="360" style="display:none; margin: 0 20px 20px; border:1px solid #2a3442; border-radius:8px; max-width: calc(100% - 40px);"></canvas>

@@ -10,6 +10,7 @@
     "build": "tsc --noEmit && vite build",
     "test:golden": "esbuild tests/golden.ts --bundle --platform=node --format=cjs --outfile=dist/golden.cjs --log-level=warning && node dist/golden.cjs",
     "e2e": "esbuild src/e2e.ts --bundle --platform=node --format=esm --outfile=dist/e2e.mjs --log-level=warning && node dist/e2e.mjs",
+    "e2e:p5": "esbuild src/e2e_p5.ts --bundle --platform=node --format=esm --outfile=dist/e2e_p5.mjs --log-level=warning && node dist/e2e_p5.mjs",
     "bridge": "node bridge.mjs"
   },
   "dependencies": {

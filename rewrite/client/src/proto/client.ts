@@ -40,11 +40,24 @@ export class GameClient {
   private rxQueue: KEvent[] = [];
   private rxWaiters: ((ev: KEvent) => void)[] = [];
   private rxError: Error | null = null;
+  private unmatched: ((ev: KEvent) => void) | null = null;
 
   constructor(
     private readonly transport: Transport,
     private readonly log: LogFn = () => {},
   ) {}
+
+  /**
+   * Handler for events nobody is actively waiting on (asynchronous NOTs:
+   * party/trade invites, room broadcasts). Registered handlers receive every
+   * packet that no recvUntil/recvAny waiter claimed — including packets a
+   * recvUntil skipped past while hunting for its target id. A send →
+   * recvUntil action sequence stays safe: the waiter registers in the same
+   * synchronous turn as the send, before any network callback can pump.
+   */
+  onUnmatched(cb: (ev: KEvent) => void): void {
+    this.unmatched = cb;
+  }
 
   // raw TCP/ws bytes in — reassemble → decrypt → decode → queue
   feed(bytes: Uint8Array): void {
@@ -82,9 +95,15 @@ export class GameClient {
   }
 
   private pump(): void {
-    while (this.rxWaiters.length && this.rxQueue.length) {
-      const wait = this.rxWaiters.shift()!;
-      wait(this.rxQueue.shift()!);
+    while (this.rxQueue.length) {
+      if (this.rxWaiters.length) {
+        const wait = this.rxWaiters.shift()!;
+        wait(this.rxQueue.shift()!);
+      } else if (this.unmatched) {
+        this.unmatched(this.rxQueue.shift()!);
+      } else {
+        break; // nobody waiting — keep buffering (e2e-style polling)
+      }
     }
   }
 
@@ -121,6 +140,8 @@ export class GameClient {
       if (ev.eventId === want) return ev;
       // drain-parse must succeed (mirrors testclient RecvUntil)
       new Reader(ev.payload.data);
+      // skipped packets are still interesting to the UI dispatcher
+      if (this.unmatched) this.unmatched(ev);
     }
     throw new Error(`event ${want} not seen within 32 packets`);
   }

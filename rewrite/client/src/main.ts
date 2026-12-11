@@ -5,6 +5,7 @@
 import { GameClient, LogLine } from "./proto/client.js";
 import { ID } from "./proto/ids.js";
 import { Reader, Writer } from "./proto/serializer.js";
+import { runEntryChain } from "./proto/entry.js";
 import {
   defaultKEGS_CREATE_TUTORIAL_ROOM_REQ,
   defaultKEGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT,
@@ -26,6 +27,31 @@ import {
   readKEGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK,
   readKEGS_NPC_UNIT_CREATE_NOT,
   readKEGS_PLAY_START_NOT,
+  readKPacketOK,
+  readKEGS_CREATE_ROOM_ACK,
+  readKEGS_CREATE_TRADE_NOT,
+  readKEGS_INVITE_PARTY_NOT,
+  readKEGS_INVITE_PVP_ROOM_ACK,
+  readKEGS_JOIN_PARTY_NOT,
+  readKEGS_OPEN_PVP_ROOM_LIST_ACK,
+  readKEGS_PARTY_GAME_START_NOT,
+  readKEGS_PARTY_GAME_START_OPINION_CHECK_NOT,
+  readKEGS_REQUEST_TRADE_NOT,
+  readKEGS_ROOM_LIST_ACK,
+  readKEGS_TRADE_COMPLETE_NOT,
+  defaultKCreatePartyInfo,
+  defaultKEGS_CREATE_ROOM_REQ,
+  writeKEGS_CREATE_ROOM_REQ,
+  writeKEGS_INVITE_PARTY_REPLY_NOT,
+  writeKEGS_INVITE_PARTY_REQ,
+  writeKEGS_INVITE_PVP_ROOM_REQ,
+  writeKEGS_PARTY_CHANGE_READY_REQ,
+  writeKEGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT,
+  writeKEGS_QUICK_START_DUNGEON_GAME_REQ,
+  writeKEGS_REQUEST_TRADE_REPLY_NOT,
+  writeKEGS_REQUEST_TRADE_REQ,
+  writeKEGS_ROOM_LIST_REQ,
+  writeKEGS_UPDATE_TRADE_ED_REQ,
   readKEGS_SELECT_SERVER_SET_ACK,
   readKEGS_SELECT_UNIT_ACK,
   readKEGS_STATE_CHANGE_FIELD_ACK,
@@ -68,8 +94,173 @@ interface Session {
   ws: WebSocket;
   client: GameClient;
   nick: string;
+  id: string;
 }
 let session: Session | null = null;
+
+// ---------------------------------------------------------------------------
+// P5 state (C4) — party / trade / pvp, driven by two tabs (two sessions)
+// ---------------------------------------------------------------------------
+
+interface PendingPartyInvite {
+  partyUID: bigint;
+  hostUID: bigint;
+  hostNick: string;
+}
+interface PendingTradeInvite {
+  senderUID: bigint;
+  senderNick: string;
+}
+
+let p5Busy = false;
+let partyHost = false;
+let partyInvite: PendingPartyInvite | null = null;
+let tradeInvite: PendingTradeInvite | null = null;
+
+const btn = (id: string): HTMLButtonElement => document.getElementById(id) as HTMLButtonElement;
+const P5_ALWAYS = [
+  "btnPartyInvite", "btnQuickStart", "btnGameStart", "btnLoading",
+  "btnTradeRequest", "btnTradeED", "btnTradeOffer", "btnTradeApprove",
+  "btnPvpCreate", "btnPvpRooms", "btnPvpChannels", "btnPvpInvite",
+];
+const P5_PENDING = ["btnPartyAccept", "btnPartyDecline", "btnOpinionYes", "btnTradeAccept"];
+
+function setPending(id: string, on: boolean): void {
+  const b = btn(id);
+  b.classList.toggle("on", on);
+  b.disabled = !on;
+}
+
+function enableP5(on: boolean): void {
+  document.getElementById("p5panel")!.classList.toggle("on", on);
+  for (const id of P5_ALWAYS) btn(id).disabled = !on;
+  for (const id of P5_PENDING) setPending(id, false);
+  if (!on) {
+    partyHost = false;
+    partyInvite = null;
+    tradeInvite = null;
+  }
+}
+
+/** the peer unit for invite/trade/pvp: the *other* account in localStorage */
+function peerUnit(): { uid: bigint; nick: string } | null {
+  try {
+    const units = JSON.parse(localStorage.getItem("elsword.units") ?? "{}") as Record<
+      string, { uid: string; nick: string }>;
+    const others = Object.entries(units).filter(([k]) => k !== session?.id);
+    if (others.length === 0) return null;
+    const [, v] = others[others.length - 1];
+    return { uid: BigInt(v.uid), nick: v.nick };
+  } catch {
+    return null;
+  }
+}
+
+function dispatchP5(s: Session, ev: { eventId: number; payload: { data: Uint8Array } }): void {
+  const r = () => new Reader(ev.payload.data);
+  switch (ev.eventId) {
+    case ID.EGS_INVITE_PARTY_NOT: {
+      const n = readKEGS_INVITE_PARTY_NOT(r());
+      partyInvite = { partyUID: n.m_iPartyUID, hostUID: n.m_iHostUnitUID, hostNick: n.m_wstrHostNickName };
+      append("sys", `party invite from “${n.m_wstrHostNickName}” — accept?`);
+      setPending("btnPartyAccept", true);
+      setPending("btnPartyDecline", true);
+      break;
+    }
+    case ID.EGS_JOIN_PARTY_NOT: {
+      const n = readKEGS_JOIN_PARTY_NOT(r());
+      partyInvite = null;
+      setPending("btnPartyAccept", false);
+      setPending("btnPartyDecline", false);
+      const names = n.m_vecPartyUserInfo.map((u: { m_wstrNickName: string }) => u.m_wstrNickName).join(", ");
+      append("sys", `party: ${n.m_vecPartyUserInfo.length} member(s) — ${names}`);
+      break;
+    }
+    case ID.EGS_PARTY_CHANGE_READY_NOT:
+    case ID.EGS_PARTY_CHANGE_DUNGEON_NOT:
+    case ID.EGS_PARTY_CHANGE_GET_ITEM_TYPE_NOT: {
+      append("sys", `party update: 0x${ev.eventId.toString(16)}`);
+      break;
+    }
+    case ID.EGS_PARTY_GAME_START_OPINION_CHECK_NOT: {
+      const n = readKEGS_PARTY_GAME_START_OPINION_CHECK_NOT(r());
+      append("sys", `start opinion poll — dungeon ${n.m_iDungeonID}: accept?`);
+      setPending("btnOpinionYes", true);
+      break;
+    }
+    case ID.EGS_PARTY_GAME_START_NOT: {
+      const n = readKEGS_PARTY_GAME_START_NOT(r());
+      append("sys", `party room open — slots=${n.m_vecSlot.length} state=${n.m_RoomInfo.m_RoomState} dungeon=${n.m_RoomInfo.m_iDungeonID}`);
+      break;
+    }
+    case ID.EGS_STATE_CHANGE_GAME_START_NOT: {
+      append("sys", "game start broadcast — loading phase");
+      break;
+    }
+    case ID.EGS_PLAY_START_NOT: {
+      const n = readKEGS_PLAY_START_NOT(r());
+      append("sys", `PLAY_START dungeon=${n.m_iDungeonID}`);
+      renderDungeon(0, 0, s.nick);
+      setStatus("party in dungeon — PLAY", "ok");
+      break;
+    }
+    case ID.EGS_REQUEST_TRADE_NOT: {
+      const n = readKEGS_REQUEST_TRADE_NOT(r());
+      tradeInvite = { senderUID: n.m_iSenderUID, senderNick: n.m_wstrSenderNickName };
+      append("sys", `trade request from “${n.m_wstrSenderNickName}” — accept?`);
+      setPending("btnTradeAccept", true);
+      break;
+    }
+    case ID.EGS_CREATE_TRADE_NOT: {
+      const n = readKEGS_CREATE_TRADE_NOT(r());
+      tradeInvite = null;
+      setPending("btnTradeAccept", false);
+      append("sys", `trade open (uid ${n.m_iTradeUID}) — set ED / offer / approve`);
+      break;
+    }
+    case ID.EGS_TRADE_USER_INFO_NOT:
+    case ID.EGS_UPDATE_TRADE_ED_NOT:
+    case ID.EGS_OFFER_TRADE_NOT:
+    case ID.EGS_APPROVE_TRADE_NOT: {
+      append("sys", `trade: 0x${ev.eventId.toString(16)}`);
+      break;
+    }
+    case ID.EGS_TRADE_COMPLETE_NOT: {
+      const n = readKEGS_TRADE_COMPLETE_NOT(r());
+      append("sys", `TRADE COMPLETE — new ED = ${n.m_iED}`);
+      setStatus(`trade complete — ED ${n.m_iED}`, "ok");
+      break;
+    }
+    case ID.EGS_INVITE_PVP_ROOM_NOT: {
+      append("sys", "pvp room invite received");
+      break;
+    }
+    default:
+      break; // transport-level frame line already logged by gameLog
+  }
+}
+
+async function p5Action(name: string, fn: () => Promise<void>): Promise<void> {
+  if (p5Busy || !session) return;
+  p5Busy = true;
+  setStatus(`${name}…`);
+  try {
+    await fn();
+    setStatus(`${name} ✓`, "ok");
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    setStatus(`error: ${msg}`, "err");
+    append("err", `ERROR ${name}: ${msg}`);
+  } finally {
+    p5Busy = false;
+  }
+}
+
+function needPeer(): { uid: bigint; nick: string } {
+  const p = peerUnit();
+  if (!p) throw new Error("peer unit not found — run the field-entry chain in the other tab first");
+  return p;
+}
 
 function append(cls: string, text: string): void {
   const line = document.createElement("div");
@@ -292,107 +483,6 @@ function renderResult(dungeonId: number, win: boolean, nick: string): void {
   g.fillText("result placeholder (C3) — dungeon_clear row upserted server-side", W / 2, 196);
 }
 
-// ---------------------------------------------------------------------------
-// field-entry chain (C2)
-// ---------------------------------------------------------------------------
-
-async function runEntryChain(client: GameClient): Promise<string> {
-  setStatus("handshaking…");
-  const hs = await client.handshake();
-  check("handshake", hs.serverSPI > 0 && hs.localSPI > 0,
-    `serverSPI=${hs.serverSPI} localSPI=${hs.localSPI}`);
-
-  client.heartbeat();
-  setStatus("CONNECT…");
-  const cack = await client.connect("20140313");
-  check("CONNECT", cack.iOK === 0, `iOK=${cack.iOK}`);
-
-  setStatus("VERIFY…");
-  const vacc = await client.verify("webuser1", "webpass1");
-  check("VERIFY", vacc.iOK === 0, `iOK=${vacc.iOK}`);
-  append("sys", `uid=${vacc.account.userUID} id=${vacc.account.id}`);
-
-  setStatus("SERVER_SELECT…");
-  client.sendEvent(ID.EGS_STATE_CHANGE_SERVER_SELECT_REQ);
-  const ss = await client.recvUntil(ID.EGS_STATE_CHANGE_SERVER_SELECT_ACK);
-  check("STATE_CHANGE_SERVER_SELECT", new Reader(ss.payload.data).i32() === 0);
-
-  setStatus("CURRENT_TIME…");
-  client.sendEvent(ID.EGS_CURRENT_TIME_REQ);
-  const ct = await client.recvUntil(ID.EGS_CURRENT_TIME_ACK);
-  const time = readKEGS_CURRENT_TIME_ACK(new Reader(ct.payload.data));
-  check("CURRENT_TIME", time.m_wstrCurrentTime.length > 0 && time.m_tCurrentTime > 0n,
-    `t=${time.m_tCurrentTime}`);
-
-  setStatus("GET_SERVER_SET_DATA…");
-  client.sendEvent(ID.EGS_GET_SERVER_SET_DATA_REQ);
-  const gsd = await client.recvUntil(ID.EGS_GET_SERVER_SET_DATA_ACK);
-  const sets = readKEGS_GET_SERVER_SET_DATA_ACK(new Reader(gsd.payload.data));
-  check("GET_SERVER_SET_DATA", sets.m_iOK === 0 && sets.m_ServerSetList.length >= 1,
-    `sets=${sets.m_ServerSetList.length}`);
-
-  setStatus("SELECT_SERVER_SET…");
-  client.sendEvent(ID.EGS_SELECT_SERVER_SET_REQ, payloadOf((w) =>
-    writeKEGS_SELECT_SERVER_SET_REQ(w, { m_ServerSetID: 1 })));
-  const sel = await client.recvUntil(ID.EGS_SELECT_SERVER_SET_ACK);
-  const selAck = readKEGS_SELECT_SERVER_SET_ACK(new Reader(sel.payload.data));
-  check("SELECT_SERVER_SET", selAck.m_iOK === 0 && selAck.m_usPort > 0,
-    `port=${selAck.m_usPort}`);
-
-  setStatus("MY_UNIT…");
-  client.sendEvent(ID.EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ);
-  const myu = await client.recvUntil(ID.EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK);
-  const units = readKEGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK(new Reader(myu.payload.data));
-  check("MY_UNIT list", units.m_iOK === 0 && units.m_vecUnitInfo.length >= 1,
-    `units=${units.m_vecUnitInfo.length}`);
-  const unit = units.m_vecUnitInfo[0];
-  append("sys", `unit uid=${unit.m_nUnitUID} nick=${unit.m_wstrNickName} lv=${unit.m_ucLevel}`);
-
-  setStatus("SELECT_UNIT…");
-  client.sendEvent(ID.EGS_SELECT_UNIT_REQ, payloadOf((w) =>
-    writeKEGS_SELECT_UNIT_REQ(w, {
-      m_iUnitUID: unit.m_nUnitUID,
-      m_setCodeEventScriptID: [],
-    })));
-  const su = await client.recvUntil(ID.EGS_SELECT_UNIT_ACK);
-  const suAck = readKEGS_SELECT_UNIT_ACK(new Reader(su.payload.data));
-  check("SELECT_UNIT", suAck.m_iOK === 0, `iOK=${suAck.m_iOK}`);
-  let nots = 0;
-  while (nots < 5) {
-    const p = await client.recvAny();
-    if (!p) break;
-    nots++;
-    gameLog({ dir: "<<", kind: "raw", text: `NOT#${nots} id=0x${p.eventId.toString(16)}` });
-  }
-  check("SELECT_UNIT NOTs", nots === 5, `got=${nots}`);
-
-  setStatus("STATE_CHANGE_FIELD…");
-  client.sendEvent(ID.EGS_STATE_CHANGE_FIELD_REQ, payloadOf((w) =>
-    writeKEGS_STATE_CHANGE_FIELD_REQ(w, {
-      m_iMapID: 1,
-      m_bUseWarpItem: false,
-    })));
-  const fc = await client.recvUntil(ID.EGS_STATE_CHANGE_FIELD_ACK);
-  const fcAck = readKEGS_STATE_CHANGE_FIELD_ACK(new Reader(fc.payload.data));
-  check("STATE_CHANGE_FIELD", fcAck.m_iOK === 0, `iOK=${fcAck.m_iOK}`);
-
-  setStatus("FIELD_LOADING_COMPLETE…");
-  client.sendEvent(ID.EGS_FIELD_LOADING_COMPLETE_REQ, {
-    data: new Uint8Array(15),
-    compressed: false,
-  });
-  const lc = await client.recvUntil(ID.EGS_FIELD_LOADING_COMPLETE_ACK);
-  const lcAck = readKEGS_FIELD_LOADING_COMPLETE_ACK(new Reader(lc.payload.data));
-  check("FIELD_LOADING_COMPLETE", lcAck.m_iOK === 0, `iOK=${lcAck.m_iOK}`);
-
-  setStatus("GET_MY_INVENTORY…");
-  client.sendEvent(ID.EGS_GET_MY_INVENTORY_REQ);
-  const iv = await client.recvUntil(ID.EGS_GET_MY_INVENTORY_ACK);
-  const ivAck = readKEGS_GET_MY_INVENTORY_ACK(new Reader(iv.payload.data));
-  check("GET_MY_INVENTORY", ivAck.m_iOK === 0, `iOK=${ivAck.m_iOK}`);
-
-  return unit.m_wstrNickName;
-}
 
 // ---------------------------------------------------------------------------
 // solo dungeon run 30040 (C3) — testclient Test_P4_DungeonRun blueprint
@@ -606,7 +696,7 @@ async function runDungeon(client: GameClient, nick: string): Promise<void> {
 // buttons
 // ---------------------------------------------------------------------------
 
-async function openSession(): Promise<Session> {
+async function openSession(id: string): Promise<Session> {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
   const ws = new WebSocket(`${proto}//${location.host}/bridge`);
   ws.binaryType = "arraybuffer";
@@ -616,14 +706,18 @@ async function openSession(): Promise<Session> {
   });
   append("sys", "— ws bridge connected —");
   const client = new GameClient({ send: (b) => ws.send(b) }, gameLog);
+  const s: Session = { ws, client, nick: "", id };
   ws.onmessage = (ev) => client.feed(new Uint8Array(ev.data as ArrayBuffer));
-  return { ws, client, nick: "" };
+  // async NOTs (invites, party/trade broadcasts) drive the P5 UI
+  client.onUnmatched((ev) => dispatchP5(s, ev));
+  return s;
 }
 
 function closeSession(): void {
   if (session && session.ws.readyState === WebSocket.OPEN) session.ws.close();
   session = null;
   btnDungeon.disabled = true;
+  enableP5(false);
 }
 
 btnRun.addEventListener("click", async () => {
@@ -633,13 +727,29 @@ btnRun.addEventListener("click", async () => {
   canvas.style.display = "none";
   setStatus("connecting…");
   try {
-    const s = await openSession();
-    s.nick = await runEntryChain(s.client);
+    const id = (document.getElementById("accId") as HTMLInputElement).value.trim() || "webuser1";
+    const pw = (document.getElementById("accPw") as HTMLInputElement).value || "webpass1";
+    const s = await openSession(id);
+    const entry = await runEntryChain(s.client, {
+      id,
+      pw,
+      nick: id === "webuser1" ? "WebVillager" : `Web_${id}`,
+      check,
+      info: (line) => append("sys", line),
+    });
+    s.nick = entry.nick;
     session = s;
+    // publish uid/nick for the peer tab (localStorage is shared per origin)
+    try {
+      const units = JSON.parse(localStorage.getItem("elsword.units") ?? "{}");
+      units[id] = { uid: entry.uid.toString(), nick: entry.nick };
+      localStorage.setItem("elsword.units", JSON.stringify(units));
+    } catch { /* private mode — invites will ask for a manual uid */ }
     renderVillage(s.nick);
-    setStatus("in field — S_FIELD_MAP ✓ (dungeon ready)", "ok");
+    setStatus("in field — S_FIELD_MAP ✓ (dungeon / P5 ready)", "ok");
     append("sys", "— full field-entry chain green: TS core ↔ rewrite_server —");
     btnDungeon.disabled = false;
+    enableP5(true);
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
     setStatus(`error: ${msg}`, "err");
@@ -665,5 +775,219 @@ btnDungeon.addEventListener("click", async () => {
     closeSession();
   }
 });
+
+// ---------------------------------------------------------------------------
+// P5 button actions (C4) — each runs on the live session; the peer tab must
+// have completed its field-entry chain first (uid/nick in localStorage)
+// ---------------------------------------------------------------------------
+
+btn("btnPartyInvite").addEventListener("click", () =>
+  p5Action("invite party", async () => {
+    if (!session) return;
+    const peer = needPeer();
+    session.client.sendEvent(ID.EGS_INVITE_PARTY_REQ, payloadOf((w) =>
+      writeKEGS_INVITE_PARTY_REQ(w, {
+        m_iReceiverUID: peer.uid,
+        m_wstrNickName: peer.nick,
+        m_iServerGroupID: 1,
+        m_kCreatePartyInfo: {
+          ...defaultKCreatePartyInfo(),
+          m_cPartyType: 1, // PT_DUNGEON_PARTY
+          m_iDungeonID: 30040,
+          m_DifficultyLevel: 0,
+          m_cGetItemType: 1,
+          m_cDungeonMode: 0,
+        },
+      })));
+    const ack = readKPacketOK(new Reader(
+      (await session.client.recvUntil(ID.EGS_INVITE_PARTY_ACK)).payload.data));
+    check("INVITE_PARTY", ack.m_iOK === 0, `iOK=${ack.m_iOK}`);
+    partyHost = true;
+    append("sys", `invited “${peer.nick}” — waiting for a reply`);
+  }));
+
+btn("btnPartyAccept").addEventListener("click", () =>
+  p5Action("accept party", async () => {
+    if (!session || !partyInvite) return;
+    session.client.sendEvent(ID.EGS_INVITE_PARTY_REPLY_NOT, payloadOf((w) =>
+      writeKEGS_INVITE_PARTY_REPLY_NOT(w, {
+        m_iPartyUID: partyInvite!.partyUID,
+        m_iHostUnitUID: partyInvite!.hostUID,
+        m_cReplyReason: 0, // RR_ACCEPT
+      })));
+    setPending("btnPartyAccept", false);
+    setPending("btnPartyDecline", false);
+    append("sys", "party invite accepted");
+  }));
+
+btn("btnPartyDecline").addEventListener("click", () =>
+  p5Action("decline party", async () => {
+    if (!session || !partyInvite) return;
+    session.client.sendEvent(ID.EGS_INVITE_PARTY_REPLY_NOT, payloadOf((w) =>
+      writeKEGS_INVITE_PARTY_REPLY_NOT(w, {
+        m_iPartyUID: partyInvite!.partyUID,
+        m_iHostUnitUID: partyInvite!.hostUID,
+        m_cReplyReason: 1, // RR_NOT_ACCEPT
+      })));
+    partyInvite = null;
+    setPending("btnPartyAccept", false);
+    setPending("btnPartyDecline", false);
+    append("sys", "party invite declined");
+  }));
+
+btn("btnQuickStart").addEventListener("click", () =>
+  p5Action("quick start", async () => {
+    if (!session) return;
+    session.client.sendEvent(ID.EGS_QUICK_START_DUNGEON_GAME_REQ, payloadOf((w) =>
+      writeKEGS_QUICK_START_DUNGEON_GAME_REQ(w, {
+        m_iDungeonID: 30040, m_DifficultyLevel: 0, m_cGetItemType: 1, m_cDungeonMode: 0,
+      })));
+    const ack = readKPacketOK(new Reader(
+      (await session.client.recvUntil(ID.EGS_QUICK_START_DUNGEON_GAME_ACK)).payload.data));
+    check("QUICK_START", ack.m_iOK === 0, `iOK=${ack.m_iOK}`);
+  }));
+
+btn("btnOpinionYes").addEventListener("click", () =>
+  p5Action("accept start", async () => {
+    if (!session) return;
+    session.client.sendEvent(ID.EGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT, payloadOf((w) =>
+      writeKEGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT(w, { m_bAccept: true, m_iReason: 0 })));
+    setPending("btnOpinionYes", false);
+    append("sys", "start opinion: accept sent");
+  }));
+
+btn("btnGameStart").addEventListener("click", () =>
+  p5Action("start game", async () => {
+    if (!session) return;
+    session.client.sendEvent(ID.EGS_STATE_CHANGE_GAME_START_REQ, payloadOf((w) =>
+      writeKEGS_STATE_CHANGE_GAME_START_REQ(w, { m_sWorldID: 63, m_iDungeonID: 30040 })));
+    const ack = readKPacketOK(new Reader(
+      (await session.client.recvUntil(ID.EGS_STATE_CHANGE_GAME_START_ACK)).payload.data));
+    check("GAME_START", ack.m_iOK === 0, `iOK=${ack.m_iOK}`);
+  }));
+
+btn("btnLoading").addEventListener("click", () =>
+  p5Action("loading", async () => {
+    if (!session) return;
+    session.client.sendEvent(ID.EGS_GAME_LOADING_REQ, payloadOf((w) =>
+      writeKEGS_GAME_LOADING_REQ(w, { m_iLoadingProgress: 100, m_iUnitLevel: 3 })));
+    const ack = readKPacketOK(new Reader(
+      (await session.client.recvUntil(ID.EGS_GAME_LOADING_ACK)).payload.data));
+    check("GAME_LOADING", ack.m_iOK === 0, `iOK=${ack.m_iOK}`);
+    append("sys", "loading 100% sent — PLAY_START follows");
+  }));
+
+btn("btnTradeRequest").addEventListener("click", () =>
+  p5Action("request trade", async () => {
+    if (!session) return;
+    const peer = needPeer();
+    session.client.sendEvent(ID.EGS_REQUEST_TRADE_REQ, payloadOf((w) =>
+      writeKEGS_REQUEST_TRADE_REQ(w, { m_iUnitUID: peer.uid })));
+    const ack = readKPacketOK(new Reader(
+      (await session.client.recvUntil(ID.EGS_REQUEST_TRADE_ACK)).payload.data));
+    check("REQUEST_TRADE", ack.m_iOK === 0, `iOK=${ack.m_iOK}`);
+    append("sys", `trade requested from “${peer.nick}”`);
+  }));
+
+btn("btnTradeAccept").addEventListener("click", () =>
+  p5Action("accept trade", async () => {
+    if (!session || !tradeInvite) return;
+    session.client.sendEvent(ID.EGS_REQUEST_TRADE_REPLY_NOT, payloadOf((w) =>
+      writeKEGS_REQUEST_TRADE_REPLY_NOT(w, {
+        m_iReceiverUID: tradeInvite!.senderUID,
+        m_bAccept: true,
+      })));
+    setPending("btnTradeAccept", false);
+    append("sys", "trade accepted — waiting for CREATE_TRADE");
+  }));
+
+btn("btnTradeED").addEventListener("click", () =>
+  p5Action("set ED", async () => {
+    if (!session) return;
+    const ed = Number((document.getElementById("tradeED") as HTMLInputElement).value);
+    if (!Number.isFinite(ed) || ed < 0) throw new Error("bad ED amount");
+    session.client.sendEvent(ID.EGS_UPDATE_TRADE_ED_REQ, payloadOf((w) =>
+      writeKEGS_UPDATE_TRADE_ED_REQ(w, { m_iED: ed })));
+    const ack = readKPacketOK(new Reader(
+      (await session.client.recvUntil(ID.EGS_UPDATE_TRADE_ED_ACK)).payload.data));
+    check(`UPDATE_TRADE_ED ${ed}`, ack.m_iOK === 0, `iOK=${ack.m_iOK} (263 = over-balance)`);
+  }));
+
+btn("btnTradeOffer").addEventListener("click", () =>
+  p5Action("offer", async () => {
+    if (!session) return;
+    session.client.sendEvent(ID.EGS_OFFER_TRADE_REQ);
+    const ack = readKPacketOK(new Reader(
+      (await session.client.recvUntil(ID.EGS_OFFER_TRADE_ACK)).payload.data));
+    check("OFFER_TRADE", ack.m_iOK === 0, `iOK=${ack.m_iOK}`);
+  }));
+
+btn("btnTradeApprove").addEventListener("click", () =>
+  p5Action("approve", async () => {
+    if (!session) return;
+    session.client.sendEvent(ID.EGS_APPROVE_TRADE_REQ);
+    const ack = readKPacketOK(new Reader(
+      (await session.client.recvUntil(ID.EGS_APPROVE_TRADE_ACK)).payload.data));
+    check("APPROVE_TRADE", ack.m_iOK === 0, `iOK=${ack.m_iOK}`);
+    append("sys", "approved — COMPLETE arrives when both sides approved");
+  }));
+
+btn("btnPvpCreate").addEventListener("click", () =>
+  p5Action("create PvP room", async () => {
+    if (!session) return;
+    const req = defaultKEGS_CREATE_ROOM_REQ();
+    req.m_bObserver = false;
+    req.m_RoomInfo.m_RoomType = 0; // RT_PVP
+    req.m_RoomInfo.m_RoomName = "duel";
+    req.m_RoomInfo.m_iPVPChannelClass = 11; // PCC_PLAY
+    req.m_RoomInfo.m_PVPGameType = 1;
+    req.m_RoomInfo.m_WinKillNum = 5;
+    req.m_RoomInfo.m_fPlayTime = 180;
+    req.m_RoomInfo.m_MaxSlot = 4;
+    session.client.sendEvent(ID.EGS_CREATE_ROOM_REQ, payloadOf((w) =>
+      writeKEGS_CREATE_ROOM_REQ(w, req)));
+    const ack = readKEGS_CREATE_ROOM_ACK(new Reader(
+      (await session.client.recvUntil(ID.EGS_CREATE_ROOM_ACK)).payload.data));
+    check("CREATE_ROOM RT_PVP", ack.m_iOK === 0 && ack.m_vecSlot.length === 1,
+      `iOK=${ack.m_iOK} slots=${ack.m_vecSlot.length}`);
+    append("sys", `pvp room ${ack.m_RoomInfo.m_RoomUID} created — peer can Refresh rooms`);
+  }));
+
+btn("btnPvpRooms").addEventListener("click", () =>
+  p5Action("refresh rooms", async () => {
+    if (!session) return;
+    session.client.sendEvent(ID.EGS_ROOM_LIST_REQ, payloadOf((w) =>
+      writeKEGS_ROOM_LIST_REQ(w, { m_nViewPage: 1, m_cPVPGameType: 0 })));
+    const ack = readKEGS_ROOM_LIST_ACK(new Reader(
+      (await session.client.recvUntil(ID.EGS_ROOM_LIST_ACK)).payload.data));
+    const ids = ack.m_vRoomInfo.map((r: { m_RoomUID: bigint }) => r.m_RoomUID.toString()).join(", ");
+    check("ROOM_LIST", ack.m_iOK === 0, `iOK=${ack.m_iOK}`);
+    append("sys", `rooms (${ack.m_vRoomInfo.length}): ${ids || "—"}`);
+  }));
+
+btn("btnPvpChannels").addEventListener("click", () =>
+  p5Action("pvp channels", async () => {
+    if (!session) return;
+    session.client.sendEvent(ID.EGS_OPEN_PVP_ROOM_LIST_REQ);
+    const ack = readKEGS_OPEN_PVP_ROOM_LIST_ACK(new Reader(
+      (await session.client.recvUntil(ID.EGS_OPEN_PVP_ROOM_LIST_ACK)).payload.data));
+    check("OPEN_PVP_ROOM_LIST", ack.m_iOK === 0 && ack.m_vecChannel.length >= 1,
+      `iOK=${ack.m_iOK} channels=${ack.m_vecChannel.length}`);
+    session.client.sendEvent(ID.EGS_CHANGE_PVP_ROOM_LIST_REQ, payloadOf((w) => w.u32(3)));
+    await session.client.recvUntil(ID.EGS_CHANGE_PVP_ROOM_LIST_ACK);
+    append("sys", `pvp channels: ${ack.m_vecChannel.length} — switched to channel 3`);
+  }));
+
+btn("btnPvpInvite").addEventListener("click", () =>
+  p5Action("invite to PvP", async () => {
+    if (!session) return;
+    const peer = needPeer();
+    session.client.sendEvent(ID.EGS_INVITE_PVP_ROOM_REQ, payloadOf((w) =>
+      writeKEGS_INVITE_PVP_ROOM_REQ(w, { m_iUnitUID: peer.uid })));
+    const ack = readKEGS_INVITE_PVP_ROOM_ACK(new Reader(
+      (await session.client.recvUntil(ID.EGS_INVITE_PVP_ROOM_ACK)).payload.data));
+    check("INVITE_PVP_ROOM", ack.m_iOK === 0 && ack.m_wstrNickName === peer.nick,
+      `iOK=${ack.m_iOK} nick=${ack.m_wstrNickName}`);
+  }));
 
 setStatus("idle — press “Run field-entry chain”");
