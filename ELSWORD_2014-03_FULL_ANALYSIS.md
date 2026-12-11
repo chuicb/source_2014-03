@@ -1030,10 +1030,19 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 | `rewrite/server/`（listener/session/frame） | ✅ 編譯+實測 | 長度前綴幀收發、`E_ACCEPT_CONNECTION_NOT` 握手（SPI+SA、SPI=0 預設 SA 發包）、15s 心跳逾時、`EGS_CONNECT_REQ→ACK` 版本比對（錯誤回 `iOK=3 ERR_CONNECT_00`）、`SERIALIZE_DEFINE_PUT/GET` 置於 `event.cpp`（ODR，同原始 CommonPacket.cpp 架構） |
 | `rewrite/testclient/` | ✅ 整合測試 PASS | 握手→`SADB.Insert` SPI 重生成（同原客戶端 `Session.cpp:529`）→心跳→CONNECT 往返 `ACK{0,9411,3}`；錯版本→`iOK=3` 拒絕，雙路徑皆過 |
 
+### 已完成：Phase 2 認證鏈（`rewrite/server/packets|authdb`，2026-12-11）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| `server/packets.*`（TWHK 線路結構） | ✅ 逐欄位對照原始碼 | `KUserAuthenticateReq`（9 欄位，SERVER_SN=12）、`KEGS_VERIFY_ACCOUNT_ACK`（10 欄位）、`KAccountInfo`（13 欄位，CASH_ITEM_LIST/SECOND_SECURITY/DLL_LIST 旗標全開）——`ServerDefine.h` 全部旗標逐一驗證（TH/STEAM/AERIA/EVENT_MONEY 關閉） |
+| `server/authdb.*`（SQLite 帳庫） | ✅ 編譯+實測 | vendored sqlite3 3.38.2（`third_party/sqlite/`）；語意對齊 `P_MUser_SEL_Auth`：無此帳號→`ERR_VERIFY_04(10)`、密碼錯→`ERR_VERIFY_06(12)`、封鎖中→`ERR_ACCOUNT_BLOCK_00(744)`→ACK 改寫 NET_OK 後斷線；帳戶欄位映射 FETCH_DATA 15 欄 |
+| `server/session`（FSM + 驗證處理） | ✅ | `S_INIT=1`→驗證成功→`S_UID_UPDATED=3`（同 `GSFSMState_def.h`）；注入防護 `IsInvalidMarkIn` 22 字元集（`ERR_ODBC_00(175)` 不斷線）；同 UID 重複登入：舊連線踢除、新連線收 `ERR_VERIFY_00(6)` 後斷線（同 `GSUserFunction.cpp:4460`）；NetError 序數由枚舉逐一計算（1,367 碼） |
+| `rewrite/testclient/` Phase 2 | ✅ **18/18 PASS** | 6 組子測試：版本對/錯、新帳自動建立(uid>0+regDate)、錯密碼(iOK=12+斷線)、注入字元(iOK=175+保持連線)、重複登入(iOK=6+舊連線被殺) |
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）
-2. **Phase 2**：LoginServer 認證鏈（`EGS_VERIFY_ACCOUNT` → `KELG_NEXON_USER_AUTHENTICATE`）+ ChannelServer 頻道列表
+2. **Phase 2 ✅（2026-12-11）**：認證鏈完成——`EGS_VERIFY_ACCOUNT_REQ/ACK` TWHK 線路 + SQLite 帳庫（`P_MUser_SEL_Auth` 語意）+ FSM/重複登入/注入防護，18/18 子測試 PASS；**偏離記錄**：獨立伺服器首登自動建帳（原 TWHK 由 Nexon 帳號方供應）、GS↔LoginServer 內部 hop 改為程序內呼叫（僅客戶端線路需相容）；待補：ChannelServer 頻道列表
 3. **Phase 3**：GameServer 進村（`SELECT_UNIT` → `STATE_CHANGE_FIELD`）+ UDP PORT_CHECK
 4. **Phase 4**：地牢一局遊（Room FSM + 佔位傷害結算）+ SQLite schema
 5. **Phase 5**：Center/Global（隊伍/PvP/交易）→ 評估啟動 Client 重寫

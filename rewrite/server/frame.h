@@ -1,4 +1,4 @@
-// TCP framing — mirrors KncWX2Server/Common/Socket/Session.cpp:
+// TCP framing -- mirrors KncWX2Server/Common/Socket/Session.cpp:
 //   wire = [u16 LE totalLen (includes these 2 bytes)][KSecureBuffer]
 //   MAX_PACKET_SIZE = 32768 (Overlapped.h)
 #pragma once

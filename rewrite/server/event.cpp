@@ -1,4 +1,4 @@
-// Serialization definitions for event structs — mirrors the original layout
+// Serialization definitions for event structs -- mirrors the original layout
 // where SERIALIZE_DEFINE_PUT/GET live in CommonPacket.cpp / Event.cpp, not in
 // the packet headers (avoids multiple-definition across TUs).
 #include "event.h"

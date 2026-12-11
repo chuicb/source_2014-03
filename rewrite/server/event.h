@@ -1,5 +1,5 @@
 // KEvent / KPerformerInfo / Phase-1 packet structs.
-// Declarations only — SERIALIZE_DEFINE_PUT/GET live in event.cpp (mirrors the
+// Declarations only -- SERIALIZE_DEFINE_PUT/GET live in event.cpp (mirrors the
 // original layout where packet serialization is defined in CommonPacket.cpp).
 #pragma once
 
@@ -33,7 +33,7 @@ struct KEvent
     unsigned short  m_usEventID  = 0;
     KSerBuffer      m_kbuff;
 
-    // KEvent::SetData(DWORD, trace[], eventID) — Event.cpp:96
+    // KEvent::SetData(DWORD, trace[], eventID) -- Event.cpp:96
     void SetData( DWORD dwPerformerID, const int64_t anTrace[], unsigned short usEventID )
     {
         m_kDestPerformer.m_dwPerformerID = dwPerformerID;

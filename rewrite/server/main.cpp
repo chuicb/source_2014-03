@@ -17,6 +17,7 @@
 #include <unistd.h>
 
 #include "KncSecurity/KncSecurity.h"
+#include "authdb.h"
 #include "session.h"
 
 static void Usage( const char* argv0 )
@@ -26,7 +27,9 @@ static void Usage( const char* argv0 )
         "  --port        listen port            (default 9410, Game01-like)\n"
         "  --version     MainVersion string      (must match client Config lua)\n"
         "  --udp-port    EGS_CONNECT_ACK.m_UDPPort (default 0)\n"
-        "  --channel     EGS_CONNECT_ACK.m_iChannelID (default 1)\n",
+        "  --channel     EGS_CONNECT_ACK.m_iChannelID (default 1)\n"
+        "  --db PATH     SQLite account database   (default elsword.db)\n"
+        "  --no-auto-create  reject unknown IDs instead of registering them\n",
         argv0 );
 }
 
@@ -36,6 +39,8 @@ int main( int argc, char** argv )
     int udpPort = 0;
     int channel = 1;
     std::string version = "20140313";
+    std::string dbPath = "elsword.db";
+    bool autoCreate = true;
 
     for( int i = 1; i < argc; ++i )
     {
@@ -44,14 +49,24 @@ int main( int argc, char** argv )
         else if( arg( "--version" ) && i + 1 < argc ) version = argv[++i];
         else if( arg( "--udp-port" ) && i + 1 < argc ) udpPort = atoi( argv[++i] );
         else if( arg( "--channel" ) && i + 1 < argc )  channel = atoi( argv[++i] );
+        else if( arg( "--db" ) && i + 1 < argc )       dbPath = argv[++i];
+        else if( arg( "--no-auto-create" ) )           autoCreate = false;
         else { Usage( argv[0] ); return 2; }
     }
 
-    // convert version to wide (UTF-8 -> wchar, BMP only — version is ASCII)
+    // convert version to wide (UTF-8 -> wchar, BMP only -- version is ASCII)
     std::wstring wversion( version.begin(), version.end() );
 
     ::signal( SIGPIPE, SIG_IGN );
     KncSecurity::InitSecurity();
+
+    // account database (Phase 2) -- P_MUser_SEL_Auth equivalent
+    AuthDB authDB;
+    if( !authDB.Open( dbPath ) )
+    {
+        fprintf( stderr, "failed to open account db '%s'\n", dbPath.c_str() );
+        return 1;
+    }
 
     int lfd = ::socket( AF_INET, SOCK_STREAM, 0 );
     if( lfd < 0 ) { perror( "socket" ); return 1; }
@@ -87,11 +102,13 @@ int main( int argc, char** argv )
         ::inet_ntop( AF_INET, &cli.sin_addr, ip, sizeof( ip ) );
         fprintf( stderr, "accepted %s:%d\n", ip, ntohs( cli.sin_port ) );
 
-        threads.emplace_back( [cfd, wversion, udpPort, channel]() {
+        threads.emplace_back( [cfd, wversion, udpPort, channel,
+                               &authDB, autoCreate]() {
             Session s( cfd );
             s.SetMainVersion( wversion );
             s.SetUDPPort( udpPort );
             s.SetChannelID( channel );
+            s.SetAuthDB( &authDB, autoCreate );
             if( !s.OnAcceptConnection() ) { s.Close(); return; }
             s.Run();
         } );

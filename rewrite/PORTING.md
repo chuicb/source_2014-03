@@ -84,3 +84,62 @@ this; a header-only definition breaks the multi-TU link.
    `E_HEART_BEAT`, `EGS_CONNECT_REQ` → `EGS_CONNECT_ACK {0, 9411, 3}` — **PASS**.
 3. Wrong version → `EGS_CONNECT_ACK.iOK = 3` (`ERR_CONNECT_00`) + server logs
    mismatch — **PASS** (client exits non-zero).
+
+## Phase 2 — authentication chain (2026-12-11)
+
+New sources: `server/packets.*` (TWHK wire structs), `server/authdb.*`
+(SQLite), `testclient` extended to 6 sub-tests. Vendored SQLite amalgamation
+3.38.2 in `third_party/sqlite/` (system has runtime lib only, no headers).
+
+### Wire facts verified against source (all TWHK build flags resolved)
+
+- `KEGS_VERIFY_ACCOUNT_REQ` = `typedef KUserAuthenticateReq` (CommonPacket.h:6593).
+  TWHK field order: `bool debugAuth, wstring id, wstring pw, wstring hwid,
+  string machineID, int channelRandomKey, char serverSN[12], int channelingCode,
+  bool manualLogin` (`SERV_CHECK_MACHINE_LOCALTIME`/`SERV_COUNTRY_TH`/`STEAM`/
+  `AERIA` inactive; `SERV_KOG_OTP_VERIFY` active via `SERV_GLOBAL_COMMON`).
+- `KEGS_VERIFY_ACCOUNT_ACK` order: `int iOK, KAccountInfo, char hackingUserType,
+  wstring adURL, bool sex, u32 age, u32 nexonSN, wstring clientIP,
+  u8 channelCode, wstring channelUserID` (`SERV_EVENT_MONEY` off).
+- `KAccountInfo`: `i64 uid, wstring id, wstring name, int authLevel,
+  bool internalUser, {bool playGuide}, {wstring endTime, wstring blockReason},
+  bool recommend, bool guest, wstring otp, wstring regDate, wstring lastLogin,
+  int channelRandomKey` (last three behind `SERV_CASH_ITEM_LIST`/
+  `SERV_SECOND_SECURITY`/`SERV_DLL_LIST_CHECK_BEFOR_LOADING`, all ON).
+- NetError ordinals (computed from NetError_def.h enum): `NET_OK=0`,
+  `ERR_VERIFY_00=6` (dup login), `ERR_VERIFY_04=10` (no such user),
+  `ERR_VERIFY_05=11` (deleted), `ERR_VERIFY_06=12` (password differs),
+  `ERR_ODBC_00=175` (invalid mark), `ERR_ODBC_01=555`, `ERR_ACCOUNT_BLOCK_00=744`.
+- `P_MUser_SEL_Auth` status mapping (LoginAccountDBThread.cpp:345): SP returns
+  `-1/-2/-3` → `ERR_VERIFY_04/05/06`; `0` → row fetched into KAccountInfo.
+- Injection guard `KODBC::IsInvalidMarkIn` (Odbc.cpp:1132): `' " ; -- space
+  U+3000 tab , ` ^ & * + = | { } : ? < > U+266A` — rejects with
+  `ERR_ODBC_00` and does **not** disconnect (auth failure does).
+- Success ACK fill (GSUserSession.cpp:866-907 + GSUserFunction.cpp:4576+):
+  `iOK=NET_OK, AccountInfo (+guest=IsGuestUser()), HUT_NORMAL, adURL,
+  sex/age/nexonSN from NexonAccountInfo, clientIP, channelCode/channelUserID`.
+- FSM: both CONNECT and VERIFY run in `S_INIT=1`; success →
+  `StateTransition(I_TO_UID_UPDATED=3)`; states from GSFSMState_def.h.
+- Duplicate login (same UID, same server): old session destroyed, new gets
+  `ERR_VERIFY_00` and is destroyed after the ACK (GSUserFunction.cpp:4460).
+
+### Deviations (standalone-server substitutions)
+
+1. **Auto-create on first login** — original TWHK expects accounts to pre-exist
+   (Nexon provider); overseas `default:` branch refuses to create. Our server
+   registers unknown IDs (`--no-auto-create` disables). Password stored
+   plaintext, matching the original SP's plaintext compare.
+2. **Auth is in-process** — original GS→LoginServer `ELG_NEXON_USER_AUTHENTICATE`
+   hop is a local `AuthDB::Authenticate()` call; only the client wire is
+   compatibility-critical for A1.
+3. MachineID/ServerSN/ChannelRandomKey anti-cheat checks skipped (all gated by
+   runtime config `SiKGameSysVal()` flags; wire fields still parsed/preserved).
+4. Account-block path implemented (block_end_time > now → ACK iOK rewritten to
+   NET_OK + disconnect, reason in AccountInfo) — matches SERV_ACCOUNT_BLOCK flow.
+
+### Phase 2 test results (all green)
+
+`./build/rewrite_testclient` → 18 checks / 6 sub-tests PASS:
+version ok(0)/reject(3); verify auto-create(uid>0, regDate set, iOK=0);
+wrong password(iOK=12 + server disconnect); injection(iOK=175 + connection
+stays); duplicate login(new iOK=6 + old session killed by server).
