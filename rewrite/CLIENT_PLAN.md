@@ -79,6 +79,11 @@ from the same codec).
     fixed-size arrays, not containers.
   - `tools/gen_wire_ts.py` implements this: PUT order wins, decl supplies
     types, PUT-only fields are errors, decl-only fields are skipped.
+  - C3: the generator consumes **all three** wire headers
+    (`wire{3,4,5}.h/.cpp`, 193 structs + 45 aliases — room/dungeon packets
+    live in wire4/5); aliases to simple types expand to real TS types; every
+    struct gets a `default{Struct}()` factory (the original client
+    memset()-s request bodies such as `CREATE_TUTORIAL_ROOM`'s `KRoomInfo`).
 
 ## 4. Phases
 
@@ -86,7 +91,7 @@ from the same codec).
 |---|---|---|
 | **C1 ✅ (2026-12-11)** | protocol core (serializer/serbuffer/secure/sadb/event/frame/ids/packets/client) + golden-vector tests + ws bridge + browser shell (packet log, Run-login-chain button) + node E2E script | ✅ all golden checks pass (SER_PRIM / SER_BUFFER / SECURE_SPI0 re-encrypt / SA_HANDSHAKE all **byte-exact**; pako level-1 output equals C `compress2` byte-for-byte); `npm run e2e` green against live server (handshake→heartbeat→CONNECT→VERIFY→SERVER_SELECT→SELECT_SERVER_SET); ws-path e2e green through the vite `/bridge` proxy; preview serves HTTP 200 |
 | **C2 ✅ (2026-12-11)** | P3 field chain in the browser: server select → MY_UNIT/CREATE/SELECT_UNIT → STATE_CHANGE_FIELD → village (canvas scene placeholder) | ✅ `npm run e2e` green against live server: handshake→CONNECT→VERIFY→SERVER_SELECT→CURRENT_TIME→GET_SERVER_SET_DATA→SELECT_SERVER_SET→MY_UNIT→SELECT_UNIT(+5 NOTs)→STATE_CHANGE_FIELD→FIELD_LOADING_COMPLETE→GET_MY_INVENTORY (**14 PASS, 0 FAIL**, reaching `S_FIELD_MAP`); same chain green over ws (`WS_URL=ws://127.0.0.1:9413`, 14 PASS); golden suite still green; `npm run build` green; browser Run-field-entry-chain button drives the identical chain through the vite `/bridge` proxy and renders the canvas village placeholder at `S_FIELD_MAP` |
-| **C3** | P4 dungeon run: room create/ready/start/loading/stage chain → result, canvas room + HUD | solo 30040 clears via web client |
+| **C3 ✅ (2026-12-11)** | P4 dungeon run: room create/ready/start/loading/stage chain → result, canvas room + HUD | ✅ `npm run e2e` green against live server: field-entry chain (C2) **+ solo dungeon 30040 full run** — CREATE_TUTORIAL_ROOM→MY_USER_UNIT_INFO→CHANGE_DIFFICULTY→READY→GAME_START(GT_DUNGEON)→GAME_LOADING→PLAY_START→NPC_CREATE/DIE+USER_DIE+GET_ITEM→stage0{sub0→sub1}→stage1{sub0}→KILLALLNPC→END_GAME→RESULT_DATA(30040,1unit)→RESULT(state=7)→RESULT_SUCCESS→LEAVE→back-to-field→room re-create(reuse)→LEAVE: **42 PASS / 0 FAIL**, same over ws (`WS_URL`, 42 PASS); golden + `npm run build` + testclient all green; browser gains a "Solo dungeon 30040" button driving the identical chain with canvas room lobby → dungeon HUD (stage/sub + HP bar) → CLEAR! result → back to village |
 | **C4** | P5 party/trade/PvP via web UI (two browser tabs = two sessions) | P5 flows driven from the UI |
 | **C5** | real assets: KOM → textures/`three.js` models (via existing `tools/kom.py`), lua data tables, minimal field rendering | field shows KOM-sourced art |
 
@@ -116,3 +121,9 @@ protocol and state machine are the contract; art is data.
   no units (webuser1 already had one after the first run) — the REQ was
   accepted by the server and the ACK shares the `KUnitInfo` codec proven by
   MY_UNIT, but a live re-verification needs a fresh account/DB.
+- C3 wire generator gotchas (each bit once): `SERIALIZE_DEFINE_PUT( NAME ,`
+  with a space before the comma (KEGS_LEAVE_ROOM_ACK) needed a `\s*` in the
+  regex; alias targets that are simple types must expand to TS types
+  (`= UidType` emitted an undefined name); `KAccountBlockInfo` sits in the
+  SIMPLE table as an external composite, so `default*()` maps it to
+  `defaultAccountBlockInfo()` (in packets.ts).

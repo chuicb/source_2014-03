@@ -32,6 +32,10 @@ export function writeAccountBlockInfo(w: Writer, v: KAccountBlockInfo): void {
   w.wstr(v.m_wstrBlockReason);
 }
 
+export function defaultAccountBlockInfo(): KAccountBlockInfo {
+  return { m_wstrEndTime: "", m_wstrBlockReason: "" };
+}
+
 export interface AccountInfo {
   userUID: bigint;
   id: string;
