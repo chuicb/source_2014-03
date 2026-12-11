@@ -69,13 +69,23 @@ from the same codec).
   `PI_GS_USER = 0x202`.
 - **IDs**: `src/proto/ids.ts` generated from `server/event_ids.h`
   (3,386 IDs, g++-E verified) by `tools/gen_ids_ts.py`.
+- **Struct layouts** (C2): field order/types for `wire.ts` come from
+  `server/wire3.h` decls **cross-referenced with the `SERIALIZE_DEFINE_PUT`
+  bodies in `wire3.cpp`** — the PUT body is the wire truth:
+  - `KBuffFactor` decl has 2 fields (`m_uidMesGameUnit`,
+    `m_bIsMesGameUnitNpc`) that PUT/GET skip → dropped from the TS struct.
+  - array-indexed puts (`m_aEquippedSkill[0..3]` = 8 × `KSkillData`
+    (short+u_char = 3 B) at the head of `KUnitSkillData`) are serialized as
+    fixed-size arrays, not containers.
+  - `tools/gen_wire_ts.py` implements this: PUT order wins, decl supplies
+    types, PUT-only fields are errors, decl-only fields are skipped.
 
 ## 4. Phases
 
 | Phase | Scope | Done when |
 |---|---|---|
 | **C1 ✅ (2026-12-11)** | protocol core (serializer/serbuffer/secure/sadb/event/frame/ids/packets/client) + golden-vector tests + ws bridge + browser shell (packet log, Run-login-chain button) + node E2E script | ✅ all golden checks pass (SER_PRIM / SER_BUFFER / SECURE_SPI0 re-encrypt / SA_HANDSHAKE all **byte-exact**; pako level-1 output equals C `compress2` byte-for-byte); `npm run e2e` green against live server (handshake→heartbeat→CONNECT→VERIFY→SERVER_SELECT→SELECT_SERVER_SET); ws-path e2e green through the vite `/bridge` proxy; preview serves HTTP 200 |
-| **C2** | P3 field chain in the browser: server select → MY_UNIT/CREATE/SELECT_UNIT → STATE_CHANGE_FIELD → village (canvas scene placeholder) | E2E + UI reach `S_FIELD_MAP` |
+| **C2 ✅ (2026-12-11)** | P3 field chain in the browser: server select → MY_UNIT/CREATE/SELECT_UNIT → STATE_CHANGE_FIELD → village (canvas scene placeholder) | ✅ `npm run e2e` green against live server: handshake→CONNECT→VERIFY→SERVER_SELECT→CURRENT_TIME→GET_SERVER_SET_DATA→SELECT_SERVER_SET→MY_UNIT→SELECT_UNIT(+5 NOTs)→STATE_CHANGE_FIELD→FIELD_LOADING_COMPLETE→GET_MY_INVENTORY (**14 PASS, 0 FAIL**, reaching `S_FIELD_MAP`); same chain green over ws (`WS_URL=ws://127.0.0.1:9413`, 14 PASS); golden suite still green; `npm run build` green; browser Run-field-entry-chain button drives the identical chain through the vite `/bridge` proxy and renders the canvas village placeholder at `S_FIELD_MAP` |
 | **C3** | P4 dungeon run: room create/ready/start/loading/stage chain → result, canvas room + HUD | solo 30040 clears via web client |
 | **C4** | P5 party/trade/PvP via web UI (two browser tabs = two sessions) | P5 flows driven from the UI |
 | **C5** | real assets: KOM → textures/`three.js` models (via existing `tools/kom.py`), lua data tables, minimal field rendering | field shows KOM-sourced art |
@@ -96,3 +106,13 @@ protocol and state machine are the contract; art is data.
   contract; the server decrypts with its own SA entry).
 - Browser cannot open raw TCP; the ws bridge is infrastructure, not part of
   the protocol.
+- C2 wire generator: struct decl order ≠ serialization order in 2 ways
+  (`KBuffFactor` decl-only fields; array-indexed puts) — both discovered via
+  live-payload hexdump tracing; `gen_wire_ts.py` now takes field order from
+  `wire3.cpp` PUT bodies (see §3 "Struct layouts").
+- C2 e2e transports: raw TCP by default, `WS_URL=ws://…` runs the identical
+  chain over the ws↔tcp bridge (the browser path); both were green at C2
+  completion. The CREATE_UNIT branch is exercised only when the account has
+  no units (webuser1 already had one after the first run) — the REQ was
+  accepted by the server and the ACK shares the `KUnitInfo` codec proven by
+  MY_UNIT, but a live re-verification needs a fresh account/DB.

@@ -18,6 +18,20 @@ export function readConnectAck(r: Reader): ConnectAck {
 }
 
 // ---- KAccountOption / KAccountBlockInfo / KAccountInfo (packets.h) ----
+export interface KAccountBlockInfo {
+  m_wstrEndTime: string;
+  m_wstrBlockReason: string;
+}
+
+export function readAccountBlockInfo(r: Reader): KAccountBlockInfo {
+  return { m_wstrEndTime: r.wstr(), m_wstrBlockReason: r.wstr() };
+}
+
+export function writeAccountBlockInfo(w: Writer, v: KAccountBlockInfo): void {
+  w.wstr(v.m_wstrEndTime);
+  w.wstr(v.m_wstrBlockReason);
+}
+
 export interface AccountInfo {
   userUID: bigint;
   id: string;

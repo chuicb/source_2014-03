@@ -110,6 +110,11 @@ export class GameClient {
     });
   }
 
+  /** next event off the wire (for drain-and-count loops) */
+  recvAny(timeoutMs = 8000): Promise<KEvent> {
+    return this.recvEvent(timeoutMs);
+  }
+
   async recvUntil(want: number, timeoutMs = 8000): Promise<KEvent> {
     for (let i = 0; i < 32; i++) {
       const ev = await this.recvEvent(timeoutMs);

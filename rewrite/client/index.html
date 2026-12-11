@@ -43,14 +43,15 @@
   <body>
     <header>
       <h1>Elsword 2014-03 · web client</h1>
-      <span class="phase">Phase C1 — protocol core / login chain</span>
+      <span class="phase">Phase C2 — field-entry chain / village placeholder</span>
       <span id="status">idle</span>
     </header>
     <div class="controls">
-      <button id="btnRun">Run login chain</button>
+      <button id="btnRun">Run field-entry chain</button>
       <button id="btnClear">Clear log</button>
     </div>
     <div id="log"></div>
+    <canvas id="scene" width="640" height="360" style="display:none; margin: 0 20px 20px; border:1px solid #2a3442; border-radius:8px; max-width: calc(100% - 40px);"></canvas>
     <footer>
       bridge: relative <code>/bridge</code> → ws → rewrite_server :9410 ·
       plan: <code>rewrite/CLIENT_PLAN.md</code>
