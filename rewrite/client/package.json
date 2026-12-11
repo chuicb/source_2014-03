@@ -1,0 +1,29 @@
+{
+  "name": "elsword-web-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Elsword 2014-03 web client (Phase C1+) - see ../CLIENT_PLAN.md",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "test:golden": "esbuild tests/golden.ts --bundle --platform=node --format=cjs --outfile=dist/golden.cjs --log-level=warning && node dist/golden.cjs",
+    "e2e": "esbuild src/e2e.ts --bundle --platform=node --format=esm --outfile=dist/e2e.mjs --log-level=warning && node dist/e2e.mjs",
+    "bridge": "node bridge.mjs"
+  },
+  "dependencies": {
+    "crypto-js": "^4.2.0",
+    "pako": "^2.1.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/crypto-js": "^4.2.2",
+    "@types/node": "^22.10.0",
+    "@types/pako": "^2.0.3",
+    "@types/ws": "^8.5.13",
+    "esbuild": "^0.24.0",
+    "typescript": "^5.7.0",
+    "vite": "^6.0.0"
+  }
+}

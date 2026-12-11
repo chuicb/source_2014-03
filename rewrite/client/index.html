@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Elsword Web Client — C1</title>
+    <style>
+      :root { color-scheme: dark; }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; font-family: ui-monospace, Menlo, Consolas, monospace;
+        background: #10141a; color: #d7e0ea; min-height: 100vh;
+        display: flex; flex-direction: column;
+      }
+      header {
+        padding: 14px 20px; background: #171d26; border-bottom: 1px solid #2a3442;
+        display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap;
+      }
+      header h1 { font-size: 16px; margin: 0; color: #7ec8ff; }
+      header .phase { color: #8a97a8; font-size: 12px; }
+      #status { font-size: 13px; color: #ffcf6e; }
+      #status.ok { color: #6fe0a0; }
+      #status.err { color: #ff7a7a; }
+      .controls { display: flex; gap: 10px; padding: 14px 20px; flex-wrap: wrap; }
+      button {
+        background: #223043; color: #d7e0ea; border: 1px solid #35475e;
+        border-radius: 6px; padding: 9px 16px; font: inherit; cursor: pointer;
+      }
+      button:hover:not(:disabled) { background: #2b3d54; }
+      button:disabled { opacity: 0.45; cursor: default; }
+      #log {
+        flex: 1; margin: 0 20px 20px; padding: 12px; overflow-y: auto;
+        background: #0b0e13; border: 1px solid #232c38; border-radius: 8px;
+        font-size: 12px; line-height: 1.55; white-space: pre-wrap;
+      }
+      .tx { color: #7ec8ff; }
+      .rx { color: #6fe0a0; }
+      .sys { color: #ffcf6e; }
+      .err { color: #ff7a7a; }
+      footer { padding: 0 20px 14px; font-size: 11px; color: #5c6a7c; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>Elsword 2014-03 · web client</h1>
+      <span class="phase">Phase C1 — protocol core / login chain</span>
+      <span id="status">idle</span>
+    </header>
+    <div class="controls">
+      <button id="btnRun">Run login chain</button>
+      <button id="btnClear">Clear log</button>
+    </div>
+    <div id="log"></div>
+    <footer>
+      bridge: relative <code>/bridge</code> → ws → rewrite_server :9410 ·
+      plan: <code>rewrite/CLIENT_PLAN.md</code>
+    </footer>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

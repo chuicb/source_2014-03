@@ -74,7 +74,7 @@ from the same codec).
 
 | Phase | Scope | Done when |
 |---|---|---|
-| **C1** | protocol core (serializer/serbuffer/secure/sadb/event/frame/ids) + golden-vector tests + ws bridge + browser shell (packet log, connect→handshake→CONNECT→VERIFY) + node E2E script | golden vectors pass; E2E logs in through `SELECT_UNIT` against live server; preview shows the chain |
+| **C1 ✅ (2026-12-11)** | protocol core (serializer/serbuffer/secure/sadb/event/frame/ids/packets/client) + golden-vector tests + ws bridge + browser shell (packet log, Run-login-chain button) + node E2E script | ✅ all golden checks pass (SER_PRIM / SER_BUFFER / SECURE_SPI0 re-encrypt / SA_HANDSHAKE all **byte-exact**; pako level-1 output equals C `compress2` byte-for-byte); `npm run e2e` green against live server (handshake→heartbeat→CONNECT→VERIFY→SERVER_SELECT→SELECT_SERVER_SET); ws-path e2e green through the vite `/bridge` proxy; preview serves HTTP 200 |
 | **C2** | P3 field chain in the browser: server select → MY_UNIT/CREATE/SELECT_UNIT → STATE_CHANGE_FIELD → village (canvas scene placeholder) | E2E + UI reach `S_FIELD_MAP` |
 | **C3** | P4 dungeon run: room create/ready/start/loading/stage chain → result, canvas room + HUD | solo 30040 clears via web client |
 | **C4** | P5 party/trade/PvP via web UI (two browser tabs = two sessions) | P5 flows driven from the UI |
