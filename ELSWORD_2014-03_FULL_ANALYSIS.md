@@ -958,8 +958,8 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 | 1 | 總體方案 | **方案 A：協定相容重寫** |
 | 2 | Client 策略 | **A1：原客戶端（x2.exe）先連新服**，新 Client 後置 |
 | 3 | 行為基準 | **HK/TW 2014-03**（與素材倉庫 Els_HK_2014-03-13 對應） |
-| 4 | Server 技術棧 | **Go**（執行緒/協程模型單純、標準庫含 crypto/des + crypto/hmac(md5) + compress/zlib、部署單一二進位） |
-| 5 | 資料庫 | **SQLite**（使用者指定；527 SP 以 Go 查詢層取代，284 表擇要 migration） |
+| 4 | Server 技術棧 | ~~Go~~ → **C++ (g++ 12)**：執行環境無 Go 工具鏈且網路限制無法安裝；C++ 可**直接移植原始碼 Serializer/KncSecurity**（保證位元級相容＝A1 策略關鍵），且與 412 萬行參考源碼同語言便於逐段對照（2026-12-11 修訂） |
+| 5 | 資料庫 | **SQLite**（使用者指定；527 SP 以 C++ 查詢層取代，284 表擇要 migration） |
 | 6 | 互通性 | 位元級相容（方案 A 本質要求）：嚴格保留 DES-CBC/HMAC-MD5、大端序列化、KEvent 格式 |
 
 ---
@@ -989,5 +989,28 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 | 反編譯參考 | 素材倉庫 `data/x2.exe.c`、`data/x2.exe.h` |
 
 ---
+
+---
+
+## 20. 執行進度（2026-12-11 起）
+
+### 已完成：協定編解碼層（`rewrite/` 目錄）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| `rewrite/codec/Serializer/` | ✅ 編譯+驗證 | 原始 Serializer 移植（16 處 PORT 編輯，見 `rewrite/PORTING.md`）：大端數值、UTF-16LE wstring、zlib KSerBuffer、**Ops<T> 擴充點重構**（MSVC→ISO 兩階段查找相容） |
+| `rewrite/codec/KncSecurity/` | ✅ 編譯+驗證 | 原始 DES-CBC/HMAC-MD5/SA/SADB 移植；關鍵修正：`std::recursive_mutex`（原 CRITICAL_SECTION 可重入——Insert 持鎖呼叫 Find 再加鎖，plain mutex 必死結，實測證實） |
+| `rewrite/shims/` | ✅ | dbg.hpp / ToString.h / boost::random / Byteorder.h 可移植替身（保持 JIF/LIF/START_LOG 語意） |
+| Crypto++ 原始碼建置 | ✅ | `KNCSDK/Include/cryptopp` 108 個 .cpp 原地編譯 → `build/libcryptopp.a`；排除 fipsalgt(main)/3way/rc2/shark（頭檔內部不一致、未使用）；**dll.cpp 必須納入**＝模板顯式實例化 TU（與原 KncSecurity71.vcproj 完全一致） |
+| `rewrite/refvec/` 黃金向量 | ✅ | 4 組向量 → `rewrite/tests/golden_vectors.txt`：序列化原語（BE/UTF-16LE）、KSerBuffer 壓縮、SPI0 安全緩衝區（padding/ICV round-trip）、SA 握手負載；手算比對全部通過 |
+| 移植實測發現 | ✅ | ① GCC 拒收 `unsigned char(i)` 多字詞函數式轉型；② Linux wchar=32bit → wstring 必須顯式 UTF-16LE 轉換；③ boost 隨機數可置換（金鑰由 handshake 指定，不影響線路格式）；④ `ByteStream` ctor 非 const 引用綁 rvalue 是 MSVC 擴充 |
+
+### 下一步（方案 A1 路線圖）
+
+1. **Phase 1（進行中）**：TCP listener + 幀收發 + `E_ACCEPT_CONNECTION_NOT` 握手 + `E_HEART_BEAT` + `EGS_CONNECT_REQ/ACK`——以原 x2.exe 實測對拍
+2. **Phase 2**：LoginServer 認證鏈（`EGS_VERIFY_ACCOUNT` → `KELG_NEXON_USER_AUTHENTICATE`）+ ChannelServer 頻道列表
+3. **Phase 3**：GameServer 進村（`SELECT_UNIT` → `STATE_CHANGE_FIELD`）+ UDP PORT_CHECK
+4. **Phase 4**：地牢一局遊（Room FSM + 佔位傷害結算）+ SQLite schema
+5. **Phase 5**：Center/Global（隊伍/PvP/交易）→ 評估啟動 Client 重寫
 
 *報告完成日期：2026-12-11。所有統計值可由本 repo 重跑腳本復現；驗證 #1–#15 的原始操作記錄見對話歷史。*
