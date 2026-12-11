@@ -120,6 +120,46 @@ private:
     bool RoomGate( const char* what, int roomState );  // room FSM gate + log
     void SendToRoomPeers( KEvent& ev, bool includeSelf );
 
+    // ---- Phase 5: party / trade / pvp-list handlers (GSUserNewParty /
+    // GSUserTrade / GSUserRoomCommon / GSUserPvp equivalents; logic in
+    // party.cpp / trade.cpp -- PORTING.md Phase 5) ----
+    void HandleInviteParty( KEvent& ev );              // GSUserNewParty.cpp:59
+    void HandleInvitePartyReply( KEvent& ev );         // NewPartyListManager.cpp:814
+    void HandleLeaveParty( KEvent& ev );               // NewPartyListManager.cpp:243
+    void HandleChangePartyReady( KEvent& ev );         // NewPartyListManager.cpp:644
+    void HandleChangePartyDungeon( KEvent& ev );       // NewPartyListManager.cpp:735
+    void HandlePartyQuickStart( KEvent& ev );          // GSUserNewParty.h:57
+    void HandlePartyGameStart( KEvent& ev );           // alias of quick start
+    void HandlePartyOpinionReply( KEvent& ev );        // NewCnParty opinion reply
+    void HandleChangePartyHost( KEvent& ev );          // UidType REQ
+    void HandleBanPartyUser( KEvent& ev );             // UidType REQ
+    void HandleChangePartyGetItemType( KEvent& ev );   // char REQ
+    void HandleChangePartyNumOfPer( KEvent& ev );      // char REQ
+    void HandleChangePartyLimitLevel( KEvent& ev );    // bool REQ
+    void HandleChangePartyCheckMinLevel( KEvent& ev ); // bool REQ
+    void HandleChangePartyType( KEvent& ev );          // KPartyInfo REQ
+    void HandleRequestTrade( KEvent& ev );             // GSUserTrade.cpp:23
+    void HandleTradeReply( KEvent& ev );               // GSUserTrade.cpp:237
+    void HandleUpdateTradeItem( KEvent& ev );          // GSUserTrade.cpp:398
+    void HandleUpdateTradeEd( KEvent& ev );            // GSUserTrade.cpp:523
+    void HandleOfferTrade( KEvent& ev );               // GSUserTrade.cpp:657
+    void HandleApproveTrade( KEvent& ev );             // GSUserTrade.cpp:795
+    void HandleBreakTrade( KEvent& ev );               // GSUserTrade.cpp:934
+    void HandleRoomList( KEvent& ev );                 // GSUserRoomCommon.cpp:1634
+    void HandleOpenPvpRoomList( KEvent& ev );          // GSUserPvp.cpp:40
+    void HandleChangePvpRoomList( KEvent& ev );        // GSUserPvp.cpp:85
+    void HandleInvitePvpRoom( KEvent& ev );            // GSUserPvp.cpp:100
+
+    // Party helpers: membership lookup + broadcast to every joined member.
+    class Party* GetParty();                           // nullptr when not in a party
+    void SendToPartyPeers( KEvent& ev, bool includeSelf );
+    static Session* FindByCharUID( int64_t charUID );  // invite-by-uid target
+    void DoLeaveParty( int reason );   // remove self + LEAVE_NOT to the rest
+    void DoBreakTrade( int reason, bool notifyPeer );  // teardown both sides
+    // shared by QUICK_START (ack = QUICK_START_ACK) and PARTY_GAME_START
+    // (ack = PARTY_GAME_START_ACK, KPacketOK) -- same EPM start pipeline
+    void PartyGameStartCommon( KEvent& ev, uint16_t ackID, bool fromQuick );
+
     // KUnitInfo fill: DBE_MY_UNIT enrichment loop (GSUserGameCommon.cpp:209-300)
     // and DBE_ACCOUNT_SELECT_UNIT success fill (:1055-1160).
     KUnitInfo BuildUnitInfo( const UnitDB::UnitRow& row );
@@ -172,6 +212,16 @@ private:
     int             m_charLevel = 1;          // SELECT_UNIT (KRoomUserInfo)
     int             m_charExp = 0;            // for result EXP deltas
 
+    // serialize whole-frame writes: broadcasts from several session threads
+    // (P5 party/trade) must not interleave on one socket
+    std::mutex      m_sendMutex;
+
+    // Phase 5: party / trade membership (0 = none)
+    uint64_t        m_partyUID = 0;
+    uint64_t        m_candidatePartyUID = 0;  // invited; not a member yet
+    uint64_t        m_tradeUID = 0;           // active personal trade session
+    int64_t         m_tradeReqFrom = 0;       // pending trade request (unit uid)
+
     // same-server duplicate login: uid -> live session (OnNexonUserAuthenticateAck
     // double-connect check, ERR_VERIFY_00)
     static std::unordered_map<int64_t, Session*> s_uidRegistry;
@@ -179,4 +229,10 @@ private:
     // Phase 4: session id -> live session (room broadcasts)
     static std::unordered_map<uint64_t, Session*> s_idRegistry;
     static std::mutex s_idRegMutex;
+    // Phase 5: charUID -> live session (party invite / trade by uid),
+    // maintained by HandleSelectUnit / Close.
+    static std::map<int64_t, Session*> s_byCharUID;
+    static std::mutex s_charRegMutex;
+    void RegisterCharUID();
+    void UnregisterCharUID();
 };

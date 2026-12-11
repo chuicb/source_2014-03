@@ -352,3 +352,13 @@ size_t RoomManager::Count()
     std::lock_guard<std::mutex> lock( m_mutex );
     return m_rooms.size();
 }
+
+std::vector<Room*> RoomManager::Snapshot()
+{
+    std::lock_guard<std::mutex> lock( m_mutex );
+    std::vector<Room*> out;
+    out.reserve( m_rooms.size() );
+    for( auto& kv : m_rooms )
+        out.push_back( kv.second );
+    return out;
+}

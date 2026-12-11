@@ -11,6 +11,8 @@
 
 #include "authdb.h"
 #include "room.h"
+#include "party.h"
+#include "trade.h"
 
 using namespace KncSecurity;
 
@@ -19,6 +21,8 @@ std::mutex Session::s_regMutex;
 std::unordered_map<int64_t, Session*> Session::s_uidRegistry;
 std::mutex Session::s_idRegMutex;
 std::unordered_map<uint64_t, Session*> Session::s_idRegistry;
+std::map<int64_t, Session*> Session::s_byCharUID;
+std::mutex Session::s_charRegMutex;
 
 Session* Session::FindById( uint64_t id )
 {
@@ -83,6 +87,12 @@ void Session::Close()
             m_roomUID = 0;
             m_roomSlot = -1;
         }
+        // Phase 5: leave the party / break the trade before teardown
+        // (KNewPartyListManager::OnSessionDestroy + EGS_BREAK_TRADE on
+        // disconnect -- PORTING.md Phase 5).
+        UnregisterCharUID();
+        DoLeaveParty( 0 );
+        DoBreakTrade( 0, true );
         {
             std::lock_guard<std::mutex> lock( s_idRegMutex );
             s_idRegistry.erase( m_id );
@@ -144,6 +154,7 @@ bool Session::SendEvent( KEvent& ev )
 {
     // Session.cpp::SendPacket(KEvent): serialize whole event -> Create_notRWM
     // -> [u16 LE total][secure]
+    std::lock_guard<std::mutex> sendLock( m_sendMutex );
     KSerializer ks;
     KSerBuffer kbuff;
     ks.BeginWriting( &kbuff );
@@ -407,6 +418,86 @@ void Session::Dispatch( KEvent& ev )
         break;
     case EGS_CHANGE_DUNGEON_DIFFICULTY_REQ:  // typedef int (room UI)
         HandleChangeDungeonDifficulty( ev );
+        break;
+
+    // ---- Phase 5: party / trade / pvp-list ----
+    case EGS_INVITE_PARTY_REQ:
+        HandleInviteParty( ev );
+        break;
+    case EGS_INVITE_PARTY_REPLY_NOT:
+        HandleInvitePartyReply( ev );
+        break;
+    case EGS_LEAVE_PARTY_REQ:
+        HandleLeaveParty( ev );
+        break;
+    case EGS_PARTY_CHANGE_READY_REQ:
+        HandleChangePartyReady( ev );
+        break;
+    case EGS_PARTY_CHANGE_DUNGEON_REQ:
+        HandleChangePartyDungeon( ev );
+        break;
+    case EGS_QUICK_START_DUNGEON_GAME_REQ:
+        HandlePartyQuickStart( ev );
+        break;
+    case EGS_PARTY_GAME_START_REQ:
+        HandlePartyGameStart( ev );
+        break;
+    case EGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT:
+        HandlePartyOpinionReply( ev );
+        break;
+    case EGS_PARTY_CHANGE_HOST_REQ:
+        HandleChangePartyHost( ev );
+        break;
+    case EGS_PARTY_BAN_USER_REQ:
+        HandleBanPartyUser( ev );
+        break;
+    case EGS_PARTY_CHANGE_GET_ITEM_TYPE_REQ:
+        HandleChangePartyGetItemType( ev );
+        break;
+    case EGS_PARTY_CHANGE_NUM_OF_PER_REQ:
+        HandleChangePartyNumOfPer( ev );
+        break;
+    case EGS_PARTY_LIMIT_LEVEL_REQ:
+        HandleChangePartyLimitLevel( ev );
+        break;
+    case EGS_PARTY_CHANGE_CHECK_MIN_LEVEL_REQ:
+        HandleChangePartyCheckMinLevel( ev );
+        break;
+    case EGS_CHANGE_PARTY_TYPE_REQ:
+        HandleChangePartyType( ev );
+        break;
+    case EGS_REQUEST_TRADE_REQ:
+        HandleRequestTrade( ev );
+        break;
+    case EGS_REQUEST_TRADE_REPLY_NOT:
+        HandleTradeReply( ev );
+        break;
+    case EGS_UPDATE_TRADE_ITEM_REQ:
+        HandleUpdateTradeItem( ev );
+        break;
+    case EGS_UPDATE_TRADE_ED_REQ:
+        HandleUpdateTradeEd( ev );
+        break;
+    case EGS_OFFER_TRADE_REQ:
+        HandleOfferTrade( ev );
+        break;
+    case EGS_APPROVE_TRADE_REQ:
+        HandleApproveTrade( ev );
+        break;
+    case EGS_BREAK_TRADE_REQ:
+        HandleBreakTrade( ev );
+        break;
+    case EGS_ROOM_LIST_REQ:
+        HandleRoomList( ev );
+        break;
+    case EGS_OPEN_PVP_ROOM_LIST_REQ:
+        HandleOpenPvpRoomList( ev );
+        break;
+    case EGS_CHANGE_PVP_ROOM_LIST_REQ:
+        HandleChangePvpRoomList( ev );
+        break;
+    case EGS_INVITE_PVP_ROOM_REQ:
+        HandleInvitePvpRoom( ev );
         break;
 
     // in-room pushes: accept, no reply
@@ -1161,6 +1252,7 @@ void Session::HandleSelectUnit( KEvent& ev )
     m_mapID     = row.mapId;
     m_charLevel = UnitDB::CheckLevelUp( row.exp );   // Phase 4 (room slot)
     m_charExp   = row.exp;
+    RegisterCharUID();                               // Phase 5 (invite target)
 
     fprintf( stderr, "[sess %llu] SELECT_UNIT ok uid=%lld nick='%ls' class=%d\n",
              (unsigned long long)m_id, (long long)row.unitUid,
@@ -1305,6 +1397,7 @@ void Session::HandleDisconnectForServerSelect( KEvent& ev )
         // which this server does not persist yet; PORTING.md)
         fprintf( stderr, "[sess %llu] deselect unit=%lld\n",
                  (unsigned long long)m_id, (long long)m_charUID );
+        UnregisterCharUID();
         m_charUID = 0;
         m_charName.clear();
         m_charClass = 0;
@@ -1414,6 +1507,91 @@ void Session::HandleCreateRoom( KEvent& ev )
     ks.EndReading();
 
     KEGS_CREATE_ROOM_ACK ack{};
+
+    // GSUserRoomCommon.cpp:105+: RT_DUNGEON is refused (single play goes via
+    // CREATE_TUTORIAL_ROOM or the party game-start open); RT_PVP (=0,
+    // XSLRoom.h:15) is the real lobby path (ERM_OPEN_PVP_ROOM_REQ, Phase 5).
+    if( req.m_RoomInfo.m_RoomType == 0 /* RT_PVP */ )
+    {
+        // original VERIFY_STATE( S_FIELD_MAP ) -- strict gate
+        if( m_state != GS_S_FIELD_MAP )
+        {
+            fprintf( stderr, "[sess %llu] CREATE_ROOM RT_PVP wrong state %d\n",
+                     (unsigned long long)m_id, m_state );
+            return;
+        }
+        if( m_roomUID != 0 )
+        {
+            ack.m_iOK = P4_ERR_ROOM_46;
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+            SendEvent( out );
+            return;
+        }
+        // GetPVPChannelClass + PCC_NONE check (ERR_ROOM_30); PCC_PLAY skips
+        // the win-kill / play-time validation (GSUserRoomCommon.cpp:134).
+        if( req.m_RoomInfo.m_iPVPChannelClass == -1 /* PCC_NONE */ )
+        {
+            ack.m_iOK = P4_ERR_ROOM_30;
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+            SendEvent( out );
+            fprintf( stderr, "[sess %llu] CREATE_ROOM PVP channel class NONE\n",
+                     (unsigned long long)m_id );
+            return;
+        }
+
+        KRoomInfo info = req.m_RoomInfo;
+        info.m_uiRoomListID = 0;
+        info.m_RoomState = (char)RS_WAIT;
+        if( info.m_RoomName.empty() )
+            info.m_RoomName = L"pvp";
+        if( info.m_MaxSlot <= 0 )
+            info.m_MaxSlot = 4;
+
+        const uint64_t roomUID = RoomManager::Get().Create( info );
+        Room* room = RoomManager::Get().Find( roomUID );
+
+        KRoomUserInfo ui{};
+        ui.m_iGSUID = m_id;
+        ui.m_iOwnerUserUID = m_accountUid;
+        ui.m_sServerGroupID = 0;
+        ui.m_cAuthLevel = (char)m_authLevel;
+        ui.m_nUnitUID = m_charUID;
+        ui.m_cUnitClass = (char)m_charClass;
+        ui.m_wstrNickName = m_charName;
+        ui.m_wstrIP = PeerIp();
+        ui.m_usPort = 0;
+        ui.m_ucLevel = (unsigned char)m_charLevel;
+
+        const int slot = room->Enter( m_id, m_charUID, ui );
+        if( slot < 0 )
+        {
+            RoomManager::Get().Destroy( roomUID );
+            ack.m_iOK = P4_ERR_ROOM_46;
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+            SendEvent( out );
+            return;
+        }
+        room->Opened();
+
+        ack.m_iOK = P4_NET_OK;
+        ack.m_RoomInfo = room->Info();
+        ack.m_vecSlot = room->SlotWireList();
+        ack.m_wstrCNIP = L"";
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+        SendEvent( out );
+
+        m_roomUID = roomUID;
+        m_roomSlot = slot;
+        m_state = GS_S_ROOM;
+        fprintf( stderr, "[sess %llu] CREATE_ROOM RT_PVP ok room=%llu slot=%d\n",
+                 (unsigned long long)m_id, (unsigned long long)roomUID, slot );
+        return;
+    }
+
     ack.m_iOK = ( req.m_RoomInfo.m_RoomType == 1 /* RT_DUNGEON */ )
                     ? P4_ERR_ROOM_46
                     : P4_ERR_ROOM_47;
@@ -2435,4 +2613,1579 @@ void Session::HandleChangeDungeonDifficulty( KEvent& ev )
     BroadcastToRoom( room, EGS_CHANGE_DUNGEON_DIFFICULTY_NOT, difficulty );
     fprintf( stderr, "[sess %llu] CHANGE_DIFFICULTY %d\n",
              (unsigned long long)m_id, difficulty );
+}
+
+// ===========================================================================
+// Phase 5 -- party / trade / pvp-list handlers.  Source mapping:
+//   GSUserNewParty.cpp + NewPartyListManager.cpp (GS side), CenterServer/
+//   NewCnParty.cpp (opinion/start pipeline), GSUserTrade.cpp, GSUserRoomCommon
+//   .cpp:1634 (room list), GSUserPvp.cpp (pvp channel list + invite).
+//   All relays are in-process; see PORTING.md Phase 5 for deviations.
+// ===========================================================================
+
+// NetError_def.h verified ordinals (enum NetErrorEnum, sequential from 0;
+// anchors ROOM_00=52 / ODBC_00=175 / ROOM_46=92 re-checked this phase).
+static constexpr int P5_NET_OK             = 0;
+static constexpr int P5_ERR_SEARCH_UNIT_04 = 179;  // no such nickname
+static constexpr int P5_ERR_ODBC_00        = 175;  // invalid mark in nick
+static constexpr int P5_ERR_ROOM_LIST_03   = 51;   // below PVP level (3)
+static constexpr int P5_ERR_ROOM_16        = 67;   // room not found
+static constexpr int P5_ERR_ROOM_30        = 80;   // bad channel class
+static constexpr int P5_ERR_ROOM_43        = 89;   // not a PVP room
+static constexpr int P5_ERR_ROOM_46        = 92;   // already in a room
+static constexpr int P5_ERR_PARTY_00       = 207;  // not in a party
+static constexpr int P5_ERR_PARTY_01       = 208;  // leave failed
+static constexpr int P5_ERR_PARTY_03       = 209;  // party uid invalid (settings)
+static constexpr int P5_ERR_PARTY_07       = 210;  // invalid invite target
+static constexpr int P5_ERR_PARTY_19       = 219;  // invite declined
+static constexpr int P5_ERR_PARTY_21       = 221;  // party full
+static constexpr int P5_ERR_PARTY_22       = 222;  // invalid dungeon id
+static constexpr int P5_ERR_PARTY_23       = 223;  // start condition unmet
+static constexpr int P5_ERR_PARTY_26       = 225;  // not the party host
+static constexpr int P5_ERR_PARTY_32       = 231;  // host cannot ready up
+static constexpr int P5_ERR_PARTY_42       = 769;  // invitee busy
+static constexpr int P5_ERR_TRADE_00       = 257;  // cannot create trade
+static constexpr int P5_ERR_TRADE_06       = 263;  // not enough ED
+static constexpr int P5_NOT_TRADE_REPLY_01 = 275;  // already trading
+static constexpr int P5_NOT_TRADE_REPLY_02 = 276;  // trade declined
+static constexpr int P5_ERR_BATTLEFIELD_09 = 1021; // party of 1 cannot start
+static constexpr int P5_NOT_GAME_FAILED_00 = 1022; // a member cancelled
+
+template <typename T>
+static void P5Send( Session* s, uint16_t eventID, const T& pkt )
+{
+    if( s == nullptr )
+        return;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, eventID, pkt );
+    s->SendEvent( out );
+}
+
+// broadcast to every joined member of `p` (candidates are not in Members())
+template <typename T>
+static void P5BroadcastParty( Party* p, uint16_t eventID, const T& pkt )
+{
+    for( const auto& m : p->Members() )
+        P5Send( Session::FindById( static_cast<uint64_t>( m.sessionID ) ),
+                eventID, pkt );
+}
+
+static void P5FillPartyUsers( Party* p, std::vector<KPartyUserInfo>& out )
+{
+    out.clear();
+    for( const auto& m : p->Members() )
+    {
+        KPartyUserInfo u{};
+        u.m_iUnitUID   = m.unitUID;
+        u.m_wstrNickName = m.nick;
+        u.m_cUnitClass = static_cast<char>( m.unitClass );
+        u.m_ucLevel    = static_cast<unsigned char>( m.level );
+        u.m_bReady     = m.ready;
+        u.m_kGamePlayStatus.m_fHpPercent = 1.0f;
+        u.m_kGamePlayStatus.m_fMpPercent = 1.0f;
+        out.push_back( u );
+    }
+}
+
+static void P5FillPartyUids( Party* p, std::vector<UidType>& out )
+{
+    out.clear();
+    for( const auto& m : p->Members() )
+        out.push_back( m.unitUID );
+}
+
+// GSUserNewParty.cpp:59 EGS_INVITE_PARTY_REQ (E_InvitePartyFarFieldCheckHost
+// + EPM_PARTY_INVITE_REQ; the candidate becomes a member only on RR_ACCEPT).
+void Session::HandleInviteParty( KEvent& ev )
+{
+    if( !CheckState( "INVITE_PARTY", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_INVITE_PARTY_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] INVITE_PARTY parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    KEGS_INVITE_PARTY_ACK ack{};
+
+    if( ( req.m_iReceiverUID <= 0 && req.m_wstrNickName.empty() ) ||
+        IsInvalidMarkIn( req.m_wstrNickName ) )
+    {
+        ack.m_iOK = P5_ERR_ODBC_00;
+        P5Send( this, EGS_INVITE_PARTY_ACK, ack );
+        return;
+    }
+
+    Session* target = ( req.m_iReceiverUID > 0 )
+                          ? FindByCharUID( req.m_iReceiverUID )
+                          : nullptr;
+    if( target == nullptr && !req.m_wstrNickName.empty() )
+    {
+        std::lock_guard<std::mutex> lk( s_charRegMutex );
+        for( auto& kv : s_byCharUID )
+        {
+            if( kv.second != nullptr && kv.second->m_charName == req.m_wstrNickName )
+            {
+                target = kv.second;
+                break;
+            }
+        }
+    }
+    if( target == nullptr || target == this )
+    {
+        ack.m_iOK = P5_ERR_PARTY_07;
+        P5Send( this, EGS_INVITE_PARTY_ACK, ack );
+        fprintf( stderr, "[sess %llu] INVITE_PARTY target not found uid=%lld\n",
+                 (unsigned long long)m_id, (long long)req.m_iReceiverUID );
+        return;
+    }
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    Party* my = GetParty();
+    Party* tp = ( target->m_partyUID != 0 )
+                    ? pm.Find( target->m_partyUID )
+                    : nullptr;
+    // EPM: target already in another party (or in this one) -> refuse
+    if( ( my != nullptr && tp != nullptr && my != tp ) ||
+        ( my != nullptr && tp == my ) ||
+        ( my == nullptr && tp != nullptr ) )
+    {
+        ack.m_iOK = P5_ERR_PARTY_07;
+        P5Send( this, EGS_INVITE_PARTY_ACK, ack );
+        return;
+    }
+
+    if( my == nullptr )
+    {
+        // first invite creates the party (E_InvitePartyFarFieldCheckHost)
+        my = pm.CreateWithHost( static_cast<int64_t>( m_id ), m_charUID,
+                               m_charClass, m_charLevel, m_charName,
+                               req.m_kCreatePartyInfo );
+        m_partyUID = my->UID();
+    }
+    if( my->JoinedCount() >= my->Info().m_MaxSlot )
+    {
+        ack.m_iOK = P5_ERR_PARTY_21;
+        P5Send( this, EGS_INVITE_PARTY_ACK, ack );
+        return;
+    }
+
+    PartyMember* host = my->Host();
+    my->pendingInviteUID = target->m_charUID;
+    my->pendingInviteSID = static_cast<int64_t>( target->m_id );
+    target->m_candidatePartyUID = my->UID();
+
+    ack.m_iOK = P5_NET_OK;
+    ack.m_iReceiverUID = target->m_charUID;
+    ack.m_wstrUDPRelayIP = L"";
+    ack.m_usUDPRelayPort = 0;
+    P5Send( this, EGS_INVITE_PARTY_ACK, ack );
+
+    KEGS_INVITE_PARTY_NOT notPkt{};
+    notPkt.m_iPartyUID      = static_cast<UidType>( my->UID() );
+    notPkt.m_iHostUnitUID   = host ? host->unitUID : m_charUID;
+    notPkt.m_wstrHostNickName = host ? host->nick : m_charName;
+    notPkt.m_cPartyType     = my->Info().m_cPartyType;
+    notPkt.m_wstrUDPRelayIP = L"";
+    notPkt.m_usUDPRelayPort = 0;
+    P5Send( target, EGS_INVITE_PARTY_NOT, notPkt );
+
+    fprintf( stderr, "[sess %llu] INVITE_PARTY -> %lld party=%llu\n",
+             (unsigned long long)m_id, (long long)target->m_charUID,
+             (unsigned long long)my->UID() );
+}
+
+// NewPartyListManager.cpp:814 E_InvitePartyReply (RR_ACCEPT joins the
+// candidate; otherwise Center NewCnParty.cpp:1362 answers PARTY_19/42).
+void Session::HandleInvitePartyReply( KEvent& ev )
+{
+    if( !CheckState( "INVITE_PARTY_REPLY", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_INVITE_PARTY_REPLY_NOT req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] INVITE_PARTY_REPLY parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    Party* p = ( req.m_iPartyUID > 0 )
+                   ? pm.Find( static_cast<uint64_t>( req.m_iPartyUID ) )
+                   : nullptr;
+    if( p == nullptr || m_candidatePartyUID != p->UID() ||
+        p->pendingInviteUID != m_charUID )
+    {
+        fprintf( stderr, "[sess %llu] INVITE_PARTY_REPLY stale party=%d\n",
+                 (unsigned long long)m_id, (int)req.m_iPartyUID );
+        m_candidatePartyUID = 0;
+        return;
+    }
+    p->pendingInviteUID = 0;
+    p->pendingInviteSID = 0;
+    m_candidatePartyUID = 0;
+
+    if( req.m_cReplyReason != KEGS_INVITE_PARTY_REPLY_NOT::RR_ACCEPT )
+    {
+        KEGS_INVITE_PARTY_DENY_NOT deny{};
+        deny.m_iDenyReasonNetError =
+            ( req.m_cReplyReason == KEGS_INVITE_PARTY_REPLY_NOT::RR_BUSY )
+                ? P5_ERR_PARTY_42
+                : P5_ERR_PARTY_19;
+        deny.m_iUnitUID = m_charUID;
+        // the invitee's own client already closed the popup; the DENY_NOT
+        // goes to the INVITER (NewCnParty EPM_INVITE_PARTY_DENY_NOT)
+        PartyMember* host = p->Host();
+        if( host != nullptr )
+            P5Send( Session::FindById( static_cast<uint64_t>( host->sessionID ) ),
+                    EGS_INVITE_PARTY_DENY_NOT, deny );
+        fprintf( stderr, "[sess %llu] INVITE_PARTY_REPLY deny reason=%d\n",
+                 (unsigned long long)m_id, (int)req.m_cReplyReason );
+        return;
+    }
+
+    if( p->JoinedCount() >= p->Info().m_MaxSlot )
+    {
+        KEGS_INVITE_PARTY_DENY_NOT deny{};
+        deny.m_iDenyReasonNetError = P5_ERR_PARTY_21;
+        deny.m_iUnitUID = m_charUID;
+        PartyMember* host = p->Host();
+        if( host != nullptr )
+            P5Send( Session::FindById( static_cast<uint64_t>( host->sessionID ) ),
+                    EGS_INVITE_PARTY_DENY_NOT, deny );
+        return;
+    }
+
+    PartyMember m;
+    m.sessionID = static_cast<int64_t>( m_id );
+    m.unitUID   = m_charUID;
+    m.unitClass = m_charClass;
+    m.level     = m_charLevel;
+    m.nick      = m_charName;
+    m.host      = false;
+    m.ready     = false;
+    p->Members().push_back( m );
+    p->Info().m_JoinSlot = static_cast<char>( p->JoinedCount() );
+    m_partyUID = p->UID();
+
+    KEGS_JOIN_PARTY_NOT join{};
+    join.m_iOK = P5_NET_OK;
+    join.m_vecPartyInfo.push_back( p->Info() );
+    P5FillPartyUsers( p, join.m_vecPartyUserInfo );
+    P5FillPartyUids( p, join.m_vecCurPartyUnitUIDList );
+    join.m_wstrUDPRelayIP = L"";
+    join.m_usUDPRelayPort = 0;
+    P5BroadcastParty( p, EGS_JOIN_PARTY_NOT, join );
+
+    fprintf( stderr, "[sess %llu] JOIN_PARTY ok party=%llu members=%d\n",
+             (unsigned long long)m_id, (unsigned long long)p->UID(),
+             p->JoinedCount() );
+}
+
+// NewPartyListManager.cpp:243 E_LeavePartyReq -- ACK to the leaver first,
+// then LEAVE_PARTY_NOT to the remaining members (host promotes member 0).
+void Session::DoLeaveParty( int reason )
+{
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    // drop a dangling candidate reference
+    if( m_candidatePartyUID != 0 )
+    {
+        Party* cp = pm.Find( m_candidatePartyUID );
+        if( cp != nullptr && cp->pendingInviteSID == static_cast<int64_t>( m_id ) )
+        {
+            cp->pendingInviteUID = 0;
+            cp->pendingInviteSID = 0;
+        }
+        m_candidatePartyUID = 0;
+    }
+
+    if( m_partyUID == 0 )
+        return;
+    Party* p = pm.Find( m_partyUID );
+    m_partyUID = 0;
+    if( p == nullptr )
+        return;
+
+    const int64_t leaveUID = m_charUID;
+    PartyMember* me = p->Find( leaveUID );
+    if( me == nullptr )
+        return;
+    const bool wasHost = me->host;
+    auto& vec = p->Members();
+    for( size_t i = 0; i < vec.size(); ++i )
+    {
+        if( vec[i].unitUID == leaveUID )
+        {
+            vec.erase( vec.begin() + static_cast<long>( i ) );
+            break;
+        }
+    }
+    if( vec.empty() )
+    {
+        pm.Destroy( p->UID() );
+        fprintf( stderr, "[sess %llu] PARTY destroyed uid (reason=%d)\n",
+                 (unsigned long long)m_id, reason );
+        return;
+    }
+    if( wasHost )
+        vec[0].host = true;
+    p->Info().m_JoinSlot = static_cast<char>( vec.size() );
+
+    KEGS_LEAVE_PARTY_NOT notPkt{};
+    notPkt.m_iLeaveUnitUID = leaveUID;
+    notPkt.m_iNewHostUID   = p->Host() != nullptr ? p->Host()->unitUID : vec[0].unitUID;
+    notPkt.m_iPartyUID     = static_cast<UidType>( p->UID() );
+    P5FillPartyUids( p, notPkt.m_vecPartyUnitUIDList );
+    notPkt.m_bExistComeBackUser = false;
+    notPkt.m_iReason = reason;
+    P5BroadcastParty( p, EGS_LEAVE_PARTY_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] LEAVE_PARTY uid=%lld reason=%d rest=%zu\n",
+             (unsigned long long)m_id, (long long)leaveUID, reason, vec.size() );
+}
+
+void Session::HandleLeaveParty( KEvent& ev )
+{
+    if( !CheckState( "LEAVE_PARTY", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_LEAVE_PARTY_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] LEAVE_PARTY parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    Party* p = GetParty();
+    if( p == nullptr || p->Find( m_charUID ) == nullptr )
+    {
+        KPacketOK ack{};
+        ack.m_iOK = P5_ERR_PARTY_01;
+        P5Send( this, EGS_LEAVE_PARTY_ACK, ack );
+        return;
+    }
+    KPacketOK ack{};
+    ack.m_iOK = P5_NET_OK;
+    P5Send( this, EGS_LEAVE_PARTY_ACK, ack );
+    DoLeaveParty( req.m_iReason );
+}
+
+// NewPartyListManager.cpp:644 E_ChangeReadyReq (host: ERR_PARTY_32).
+void Session::HandleChangePartyReady( KEvent& ev )
+{
+    if( !CheckState( "PARTY_CHANGE_READY", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_PARTY_CHANGE_READY_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    if( me == nullptr )
+        ack.m_iOK = P5_ERR_PARTY_00;
+    else if( me->host )
+        ack.m_iOK = P5_ERR_PARTY_32;
+    else
+    {
+        ack.m_iOK = P5_NET_OK;
+        me->ready = req.m_bReady;
+    }
+    P5Send( this, EGS_PARTY_CHANGE_READY_ACK, ack );
+    if( ack.m_iOK != P5_NET_OK )
+        return;
+
+    KEGS_PARTY_CHANGE_READY_NOT notPkt{};
+    notPkt.m_UnitUID = m_charUID;
+    notPkt.m_bReady  = req.m_bReady;
+    P5BroadcastParty( p, EGS_PARTY_CHANGE_READY_NOT, notPkt );
+}
+
+// NewPartyListManager.cpp:735 E_ChangeDungeonReq (bad id: ERR_PARTY_22).
+void Session::HandleChangePartyDungeon( KEvent& ev )
+{
+    if( !CheckState( "PARTY_CHANGE_DUNGEON", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_PARTY_CHANGE_DUNGEON_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    if( me == nullptr )
+        ack.m_iOK = P5_ERR_PARTY_00;
+    else if( !me->host )
+        ack.m_iOK = P5_ERR_PARTY_26;
+    else if( req.m_iDungeonID <= 0 )
+        ack.m_iOK = P5_ERR_PARTY_22;
+    else
+    {
+        ack.m_iOK = P5_NET_OK;
+        p->Info().m_iDungeonID       = req.m_iDungeonID;
+        p->Info().m_DifficultyLevel  = req.m_DifficultyLevel;
+        p->Info().m_cDungeonMode     = req.m_cDungeonMode;
+    }
+    P5Send( this, EGS_PARTY_CHANGE_DUNGEON_ACK, ack );
+    if( ack.m_iOK != P5_NET_OK )
+        return;
+
+    KEGS_PARTY_CHANGE_DUNGEON_NOT notPkt = req;   // NOT == REQ payload
+    P5BroadcastParty( p, EGS_PARTY_CHANGE_DUNGEON_NOT, notPkt );
+}
+
+// EGS_QUICK_START_DUNGEON_GAME_REQ (active path, GSUserNewParty.h:57 ->
+// E_GameStart -> EPM_PARTY_GAME_START_REQ) and EGS_PARTY_GAME_START_REQ
+// (registration commented in the original; same pipeline).  NewCnParty.cpp:
+// 1898: host-only (ERR_PARTY_26) + >=2 members (ERR_BATTLEFIELD_09), then
+// OPINION_CHECK broadcast; every accept opens the room (below).
+void Session::PartyGameStartCommon( KEvent& ev, uint16_t ackID, bool fromQuick )
+{
+    if( !CheckState( "PARTY_GAME_START", { GS_S_SERVER_SELECT, GS_S_FIELD_MAP } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    int   dungeonID = 0;
+    char  diff = 0, getItem = 0, mode = 0;
+    short worldID = 0;
+    if( fromQuick )
+    {
+        KEGS_QUICK_START_DUNGEON_GAME_REQ req{};
+        if( !ks.Get( req ) )
+        {
+            ks.EndReading();
+            fprintf( stderr, "[sess %llu] QUICK_START parse failed\n",
+                     (unsigned long long)m_id );
+            return;
+        }
+        ks.EndReading();
+        dungeonID = req.m_iDungeonID;
+        diff      = req.m_DifficultyLevel;
+        getItem   = req.m_cGetItemType;
+        mode      = req.m_cDungeonMode;
+    }
+    else
+    {
+        KEGS_PARTY_GAME_START_REQ req{};
+        if( !ks.Get( req ) )
+        {
+            ks.EndReading();
+            return;
+        }
+        ks.EndReading();
+        worldID = req.m_sWorldID;
+    }
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    auto sendAck = [&]( int ok, int64_t failUID, const std::wstring& failNick ) {
+        KEvent out;
+        if( fromQuick )
+        {
+            KEGS_QUICK_START_DUNGEON_GAME_ACK a{};
+            a.m_iOK             = ok;
+            a.m_iFailUnitUID    = failUID;
+            a.m_wstrFailUserNickName = failNick;
+            out.SetData( PI_GS_USER, nullptr, ackID, a );
+        }
+        else
+        {
+            KPacketOK a{};
+            a.m_iOK = ok;
+            out.SetData( PI_GS_USER, nullptr, ackID, a );
+        }
+        SendEvent( out );
+    };
+
+    Party* p = GetParty();
+    if( p == nullptr )
+    {
+        sendAck( P5_ERR_PARTY_00, 0, L"" );
+        return;
+    }
+    PartyMember* me = p->Find( m_charUID );
+    if( me == nullptr || !me->host )
+    {
+        sendAck( P5_ERR_PARTY_26, 0, L"" );
+        return;
+    }
+    if( p->JoinedCount() < 2 )
+    {
+        sendAck( P5_ERR_BATTLEFIELD_09, 0, L"" );
+        return;
+    }
+    if( p->gsState != Party::GS_IDLE )
+    {
+        sendAck( P5_ERR_PARTY_23, 0, L"" );
+        return;
+    }
+    if( fromQuick )
+    {
+        if( dungeonID <= 0 )
+        {
+            sendAck( P5_ERR_PARTY_22, 0, L"" );
+            return;
+        }
+        p->Info().m_iDungeonID      = dungeonID;
+        p->Info().m_DifficultyLevel = diff;
+        p->Info().m_cGetItemType    = getItem;
+        p->Info().m_cDungeonMode    = mode;
+    }
+    p->startWorldID = worldID;
+
+    // CheckAllMembersPlayCondition subset: every member in the field
+    for( const auto& m : p->Members() )
+    {
+        Session* s = Session::FindById( static_cast<uint64_t>( m.sessionID ) );
+        if( s == nullptr || s->m_state != GS_S_FIELD_MAP )
+        {
+            sendAck( P5_ERR_PARTY_23, m.unitUID, m.nick );
+            return;
+        }
+    }
+
+    sendAck( P5_NET_OK, 0, L"" );
+
+    p->gsState = Party::GS_OPINION;
+    p->opinionReplied.clear();
+    p->opinionAccepted.clear();
+
+    KEGS_PARTY_GAME_START_OPINION_CHECK_NOT opinion{};
+    opinion.m_iDungeonID        = p->Info().m_iDungeonID;
+    opinion.m_cDifficultyLevel  = p->Info().m_DifficultyLevel;
+    opinion.m_cDungeonMode      = p->Info().m_cDungeonMode;
+    P5BroadcastParty( p, EGS_PARTY_GAME_START_OPINION_CHECK_NOT, opinion );
+    fprintf( stderr, "[sess %llu] PARTY_START opinion dungeon=%d members=%d\n",
+             (unsigned long long)m_id, opinion.m_iDungeonID, p->JoinedCount() );
+}
+
+void Session::HandlePartyQuickStart( KEvent& ev )
+{
+    PartyGameStartCommon( ev, EGS_QUICK_START_DUNGEON_GAME_ACK, true );
+}
+
+void Session::HandlePartyGameStart( KEvent& ev )
+{
+    PartyGameStartCommon( ev, EGS_PARTY_GAME_START_ACK, false );
+}
+
+// NewCnParty CheckAllMembersAcceptForPlay: first decline aborts with
+// FAILED_NOT{NOT_PARTY_GAME_START_FAILED_00, decliner}; all-accept opens the
+// dungeon room and pushes EGS_PARTY_GAME_START_NOT to every member (the
+// client then jumps straight to XS_DUNGEON_GAME -- X2PartyManager.cpp:1404).
+void Session::HandlePartyOpinionReply( KEvent& ev )
+{
+    if( !CheckState( "PARTY_OPINION_REPLY", { GS_S_SERVER_SELECT, GS_S_FIELD_MAP } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    Party* p = GetParty();
+    if( p == nullptr || p->gsState != Party::GS_OPINION ||
+        p->Find( m_charUID ) == nullptr )
+        return;
+
+    if( !req.m_bAccept )
+    {
+        p->gsState = Party::GS_IDLE;
+        KEGS_PARTY_GAME_START_FAILED_NOT failed{};
+        failed.m_iReason     = P5_NOT_GAME_FAILED_00;
+        failed.m_iFailUnitUID = m_charUID;
+        P5BroadcastParty( p, EGS_PARTY_GAME_START_FAILED_NOT, failed );
+        fprintf( stderr, "[sess %llu] PARTY_START declined by %lld\n",
+                 (unsigned long long)m_id, (long long)m_charUID );
+        return;
+    }
+
+    p->opinionReplied.insert( m_charUID );
+    p->opinionAccepted.insert( m_charUID );
+    if( static_cast<int>( p->opinionReplied.size() ) < p->JoinedCount() )
+        return;
+
+    // all members accepted -> open the dungeon room (ERM_PARTY_OPEN_DUNGEON
+    // _ROOM / ERM_OPEN_DUNGEON_ROOM equivalent)
+    p->gsState = Party::GS_IDLE;
+
+    KRoomInfo info{};
+    info.m_RoomType        = 1;                 // RT_DUNGEON
+    info.m_RoomName        = L"party";
+    info.m_RoomState       = (char)RS_WAIT;
+    info.m_bPublic         = true;
+    info.m_MaxSlot         = p->Info().m_MaxSlot;
+    info.m_JoinSlot        = static_cast<char>( p->JoinedCount() );
+    info.m_uiRoomListID    = 0;
+    info.m_iDungeonID      = p->Info().m_iDungeonID;
+    info.m_DifficultyLevel = p->Info().m_DifficultyLevel;
+    info.m_cDungeonMode    = p->Info().m_cDungeonMode;
+    info.m_cGetItemType    = p->Info().m_cGetItemType;
+    info.m_iPartyUID       = static_cast<UidType>( p->UID() );
+    info.m_wstrUDPRelayIP  = L"";
+    info.m_usUDPRelayPort  = 0;
+
+    const uint64_t roomUID = RoomManager::Get().Create( info );
+    Room* room = RoomManager::Get().Find( roomUID );
+
+    struct Seated { Session* s; int slot; };
+    std::vector<Seated> seated;
+    auto failOpen = [&]( int64_t failUID ) {
+        for( const auto& sd : seated )
+        {
+            sd.s->m_roomUID  = 0;
+            sd.s->m_roomSlot = -1;
+            sd.s->m_state    = GS_S_FIELD_MAP;
+        }
+        RoomManager::Get().Destroy( roomUID );
+        KEGS_PARTY_GAME_START_FAILED_NOT failed{};
+        failed.m_iReason      = P5_NOT_GAME_FAILED_00;
+        failed.m_iFailUnitUID = failUID;
+        P5BroadcastParty( p, EGS_PARTY_GAME_START_FAILED_NOT, failed );
+        fprintf( stderr, "[sess %llu] PARTY_START open failed (uid=%lld)\n",
+                 (unsigned long long)m_id, (long long)failUID );
+    };
+
+    for( const auto& m : p->Members() )
+    {
+        Session* s = Session::FindById( static_cast<uint64_t>( m.sessionID ) );
+        if( s == nullptr || s->m_state != GS_S_FIELD_MAP || s->m_roomUID != 0 )
+        {
+            failOpen( m.unitUID );
+            return;
+        }
+        KRoomUserInfo ui{};
+        ui.m_iGSUID          = s->m_id;
+        ui.m_iOwnerUserUID   = s->m_accountUid;
+        ui.m_sServerGroupID  = 0;
+        ui.m_cAuthLevel      = (char)s->m_authLevel;
+        ui.m_nUnitUID        = s->m_charUID;
+        ui.m_cUnitClass      = (char)s->m_charClass;
+        ui.m_wstrNickName    = s->m_charName;
+        ui.m_wstrIP          = s->PeerIp();
+        ui.m_usPort          = 0;
+        ui.m_ucLevel         = (unsigned char)s->m_charLevel;
+        if( s->m_unitDB != nullptr )
+        {
+            UnitDB::StatRow st;
+            if( s->m_unitDB->GetUnitStat( s->m_charClass, s->m_charLevel, st ) )
+            {
+                ui.m_kGameStat.m_iBaseHP     = st.hp;
+                ui.m_kGameStat.m_iAtkPhysic  = st.atkP;
+                ui.m_kGameStat.m_iAtkMagic   = st.atkM;
+                ui.m_kGameStat.m_iDefPhysic  = st.defP;
+                ui.m_kGameStat.m_iDefMagic   = st.defM;
+            }
+        }
+        const int slot = room->Enter( s->m_id, s->m_charUID, ui );
+        if( slot < 0 )
+        {
+            failOpen( m.unitUID );
+            return;
+        }
+        // party members enter the dungeon room pre-readied (the original
+        // seats EPM ready state; our GAME_START gate then passes)
+        room->SetReady( s->m_id, true );
+        s->m_roomUID  = roomUID;
+        s->m_roomSlot = slot;
+        s->m_state    = GS_S_ROOM;
+        seated.push_back( { s, slot } );
+    }
+    room->Opened();
+
+    KEGS_PARTY_GAME_START_NOT notPkt{};
+    notPkt.m_sWorldID = p->startWorldID;
+    notPkt.m_RoomInfo = room->Info();
+    notPkt.m_vecSlot  = room->SlotWireList();
+    notPkt.m_vecObserverSlot.clear();
+    notPkt.m_wstrCNIP = L"";
+    notPkt.m_vecInventorySlotInfo.clear();
+    P5BroadcastParty( p, EGS_PARTY_GAME_START_NOT, notPkt );
+
+    fprintf( stderr, "[sess %llu] PARTY_START room=%llu slots=%zu dungeon=%d\n",
+             (unsigned long long)m_id, (unsigned long long)roomUID,
+             seated.size(), info.m_iDungeonID );
+}
+
+// ---- host-only party operations (NewPartyListManager / NewCnParty) --------
+
+void Session::HandleChangePartyHost( KEvent& ev )
+{
+    if( !CheckState( "PARTY_CHANGE_HOST", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    UidType targetUID = 0;
+    if( !ks.Get( targetUID ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    PartyMember* t = ( p != nullptr ) ? p->Find( targetUID ) : nullptr;
+    if( me == nullptr )
+        ack.m_iOK = P5_ERR_PARTY_00;
+    else if( !me->host )
+        ack.m_iOK = P5_ERR_PARTY_26;
+    else if( t == nullptr || t == me )
+        ack.m_iOK = P5_ERR_PARTY_07;
+    else
+    {
+        ack.m_iOK = P5_NET_OK;
+        me->host = false;
+        t->host  = true;
+    }
+    P5Send( this, EGS_PARTY_CHANGE_HOST_ACK, ack );
+    if( ack.m_iOK != P5_NET_OK )
+        return;
+
+    KEGS_PARTY_CHANGE_HOST_NOT notPkt{};
+    notPkt.m_iBeforeUID   = m_charUID;
+    notPkt.m_iAfterUID    = targetUID;
+    notPkt.m_bRegroupParty = false;
+    P5BroadcastParty( p, EGS_PARTY_CHANGE_HOST_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] CHANGE_PARTY_HOST %lld -> %lld\n",
+             (unsigned long long)m_id, (long long)m_charUID,
+             (long long)targetUID );
+}
+
+void Session::HandleBanPartyUser( KEvent& ev )
+{
+    if( !CheckState( "PARTY_BAN_USER", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    UidType targetUID = 0;
+    if( !ks.Get( targetUID ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    PartyMember* t = ( p != nullptr ) ? p->Find( targetUID ) : nullptr;
+    if( me == nullptr )
+        ack.m_iOK = P5_ERR_PARTY_00;
+    else if( !me->host )
+        ack.m_iOK = P5_ERR_PARTY_26;
+    else if( t == nullptr || t == me )
+        ack.m_iOK = P5_ERR_PARTY_07;
+    else
+        ack.m_iOK = P5_NET_OK;
+    P5Send( this, EGS_PARTY_BAN_USER_ACK, ack );
+    if( ack.m_iOK != P5_NET_OK )
+        return;
+
+    Session* banned = Session::FindById( static_cast<uint64_t>( t->sessionID ) );
+    const bool wasHost = t->host;
+    auto& vec = p->Members();
+    for( size_t i = 0; i < vec.size(); ++i )
+    {
+        if( vec[i].unitUID == targetUID )
+        {
+            vec.erase( vec.begin() + static_cast<long>( i ) );
+            break;
+        }
+    }
+    if( wasHost && !vec.empty() )
+        vec[0].host = true;
+    p->Info().m_JoinSlot = static_cast<char>( vec.size() );
+
+    // the banned client clears its party on this noparam NOT
+    // (X2PartyManager.cpp:1730 -- no payload)
+    if( banned != nullptr )
+    {
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_PARTY_BAN_USER_NOT,
+                     KEGS_PARTY_BAN_USER_NOT() );
+        banned->SendEvent( out );
+        if( banned->m_partyUID == p->UID() )
+            banned->m_partyUID = 0;
+    }
+
+    if( vec.empty() )
+    {
+        pm.Destroy( p->UID() );
+        return;
+    }
+
+    KEGS_LEAVE_PARTY_NOT notPkt{};
+    notPkt.m_iLeaveUnitUID = targetUID;
+    notPkt.m_iNewHostUID   = p->Host() != nullptr ? p->Host()->unitUID : vec[0].unitUID;
+    notPkt.m_iPartyUID     = static_cast<UidType>( p->UID() );
+    P5FillPartyUids( p, notPkt.m_vecPartyUnitUIDList );
+    notPkt.m_bExistComeBackUser = false;
+    notPkt.m_iReason = 0;
+    P5BroadcastParty( p, EGS_LEAVE_PARTY_NOT, notPkt );
+
+    fprintf( stderr, "[sess %llu] BAN_PARTY_USER %lld\n",
+             (unsigned long long)m_id, (long long)targetUID );
+}
+
+void Session::HandleChangePartyGetItemType( KEvent& ev )
+{
+    if( !CheckState( "PARTY_GET_ITEM_TYPE", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    char v = 0;
+    if( !ks.Get( v ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    if( me == nullptr )          ack.m_iOK = P5_ERR_PARTY_00;
+    else if( !me->host )         ack.m_iOK = P5_ERR_PARTY_26;
+    else { ack.m_iOK = P5_NET_OK; p->Info().m_cGetItemType = v; }
+    P5Send( this, EGS_PARTY_CHANGE_GET_ITEM_TYPE_ACK, ack );
+    if( ack.m_iOK == P5_NET_OK )
+        P5BroadcastParty( p, EGS_PARTY_CHANGE_GET_ITEM_TYPE_NOT, v );
+}
+
+void Session::HandleChangePartyNumOfPer( KEvent& ev )
+{
+    if( !CheckState( "PARTY_NUM_OF_PER", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    char v = 0;
+    if( !ks.Get( v ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    if( p == nullptr )           ack.m_iOK = P5_ERR_PARTY_03;  // orig
+    else if( me == nullptr )     ack.m_iOK = P5_ERR_PARTY_00;
+    else if( !me->host )         ack.m_iOK = P5_ERR_PARTY_26;
+    else if( v < 1 || v > 4 )    ack.m_iOK = P5_ERR_PARTY_22;
+    else { ack.m_iOK = P5_NET_OK; p->Info().m_MaxSlot = v; }
+    P5Send( this, EGS_PARTY_CHANGE_NUM_OF_PER_ACK, ack );
+    if( ack.m_iOK == P5_NET_OK )
+        P5BroadcastParty( p, EGS_PARTY_CHANGE_NUM_OF_PER_NOT, v );
+}
+
+void Session::HandleChangePartyLimitLevel( KEvent& ev )
+{
+    if( !CheckState( "PARTY_LIMIT_LEVEL", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    bool v = false;
+    if( !ks.Get( v ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    if( p == nullptr )       ack.m_iOK = P5_ERR_PARTY_03;  // orig
+    else if( me == nullptr ) ack.m_iOK = P5_ERR_PARTY_00;
+    else if( !me->host )     ack.m_iOK = P5_ERR_PARTY_26;
+    else { ack.m_iOK = P5_NET_OK; p->limitLevel = v; }
+    P5Send( this, EGS_PARTY_LIMIT_LEVEL_ACK, ack );
+    if( ack.m_iOK == P5_NET_OK )
+        P5BroadcastParty( p, EGS_PARTY_LIMIT_LEVEL_NOT, v );
+}
+
+void Session::HandleChangePartyCheckMinLevel( KEvent& ev )
+{
+    if( !CheckState( "PARTY_CHECK_MIN_LEVEL", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    bool v = false;
+    if( !ks.Get( v ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    if( p == nullptr )       ack.m_iOK = P5_ERR_PARTY_03;  // orig
+    else if( me == nullptr ) ack.m_iOK = P5_ERR_PARTY_00;
+    else if( !me->host )     ack.m_iOK = P5_ERR_PARTY_26;
+    // deviation: original also runs CheckPartyMinLevel against the dungeon
+    // min level (ERR_CHANGE_PARTY_MIN_LEVEL_CHECK_FAILE) -- dungeon data
+    // not loaded yet, always pass.
+    else { ack.m_iOK = P5_NET_OK; p->checkMinLevel = v; }
+    P5Send( this, EGS_PARTY_CHANGE_CHECK_MIN_LEVEL_ACK, ack );
+    if( ack.m_iOK == P5_NET_OK )
+        P5BroadcastParty( p, EGS_PARTY_CHANGE_CHECK_MIN_LEVEL_NOT, v );
+}
+
+void Session::HandleChangePartyType( KEvent& ev )
+{
+    if( !CheckState( "CHANGE_PARTY_TYPE", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KPartyInfo req{};
+    if( !ks.Get( req ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& pm = PartyManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( pm.Mutex() );
+    Party* p = GetParty();
+    PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
+    KPacketOK ack{};
+    if( me == nullptr )      ack.m_iOK = P5_ERR_PARTY_00;
+    else if( !me->host )     ack.m_iOK = P5_ERR_PARTY_26;
+    else
+    {
+        ack.m_iOK = P5_NET_OK;
+        p->Info().m_cPartyType      = req.m_cPartyType;
+        p->Info().m_iDungeonID      = req.m_iDungeonID;
+        p->Info().m_DifficultyLevel = req.m_DifficultyLevel;
+        p->Info().m_cDungeonMode    = req.m_cDungeonMode;
+    }
+    P5Send( this, EGS_CHANGE_PARTY_TYPE_ACK, ack );
+    if( ack.m_iOK != P5_NET_OK )
+        return;
+
+    KEGS_CHANGE_PARTY_TYPE_NOT notPkt{};
+    notPkt.m_kPartyInfo = p->Info();
+    P5BroadcastParty( p, EGS_CHANGE_PARTY_TYPE_NOT, notPkt );
+}
+
+// ---- personal trade (GSUserTrade.cpp) -------------------------------------
+// Full ED transfer; item offers are accepted + broadcast but change nothing
+// (no item DB yet -- PORTING.md Phase 5 deviation).
+
+void Session::HandleRequestTrade( KEvent& ev )
+{
+    if( !CheckState( "REQUEST_TRADE", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_REQUEST_TRADE_REQ req{};
+    if( !ks.Get( req ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    KEGS_REQUEST_TRADE_ACK ack{};
+    if( m_tradeUID != 0 || req.m_iUnitUID <= 0 || req.m_iUnitUID == m_charUID )
+    {
+        ack.m_iOK = P5_ERR_TRADE_00;
+        P5Send( this, EGS_REQUEST_TRADE_ACK, ack );
+        return;
+    }
+    Session* target = FindByCharUID( req.m_iUnitUID );
+    if( target == nullptr ||
+        ( target->m_state != GS_S_FIELD_MAP && target->m_state != GS_S_ROOM ) )
+    {
+        ack.m_iOK = P5_ERR_TRADE_00;
+        P5Send( this, EGS_REQUEST_TRADE_ACK, ack );
+        return;
+    }
+    if( target->m_tradeUID != 0 )
+    {
+        ack.m_iOK = P5_NOT_TRADE_REPLY_01;
+        P5Send( this, EGS_REQUEST_TRADE_ACK, ack );
+        return;
+    }
+
+    target->m_tradeReqFrom = m_charUID;
+
+    ack.m_iOK          = P5_NET_OK;
+    ack.m_iUnitUID     = target->m_charUID;
+    ack.m_wstrNickName = target->m_charName;
+    P5Send( this, EGS_REQUEST_TRADE_ACK, ack );
+
+    KEGS_REQUEST_TRADE_NOT notPkt{};
+    notPkt.m_iSenderUID     = m_charUID;
+    notPkt.m_wstrSenderNickName = m_charName;
+    P5Send( target, EGS_REQUEST_TRADE_NOT, notPkt );
+    fprintf( stderr, "[sess %llu] REQUEST_TRADE -> %lld\n",
+             (unsigned long long)m_id, (long long)target->m_charUID );
+}
+
+// X2UIPersonalTrade.cpp:1690 -- m_iReceiverUID carries the INVITER's uid.
+void Session::HandleTradeReply( KEvent& ev )
+{
+    if( !CheckState( "TRADE_REPLY", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_REQUEST_TRADE_REPLY_NOT req{};
+    if( !ks.Get( req ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    // pending request lives on the RECEIVER (set by HandleRequestTrade)
+    Session* inviter = FindByCharUID( req.m_iReceiverUID );
+    if( inviter == nullptr || m_tradeReqFrom != req.m_iReceiverUID )
+    {
+        fprintf( stderr, "[sess %llu] TRADE_REPLY stale inviter=%lld (pending=%lld)\n",
+                 (unsigned long long)m_id, (long long)req.m_iReceiverUID,
+                 (long long)m_tradeReqFrom );
+        return;
+    }
+    m_tradeReqFrom = 0;
+
+    if( !req.m_bAccept )
+    {
+        KEGS_REQUEST_TRADE_DENY_NOT deny{};
+        deny.m_iOK     = P5_NOT_TRADE_REPLY_02;
+        deny.m_iUnitUID = m_charUID;
+        P5Send( inviter, EGS_REQUEST_TRADE_DENY_NOT, deny );
+        fprintf( stderr, "[sess %llu] TRADE_REPLY declined\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    if( inviter->m_tradeUID != 0 || m_tradeUID != 0 ||
+        inviter->m_state == GS_S_INIT || m_state == GS_S_INIT )
+    {
+        KEGS_REQUEST_TRADE_DENY_NOT deny{};
+        deny.m_iOK     = P5_NOT_TRADE_REPLY_01;
+        deny.m_iUnitUID = m_charUID;
+        P5Send( inviter, EGS_REQUEST_TRADE_DENY_NOT, deny );
+        return;
+    }
+
+    auto& tm = TradeManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( tm.Mutex() );
+
+    TradeSide a{};
+    a.sessionID  = static_cast<int64_t>( inviter->m_id );
+    a.unitUID    = inviter->m_charUID;
+    a.accountUID = inviter->m_accountUid;
+    a.nick       = inviter->m_charName;
+    TradeSide b{};
+    b.sessionID  = static_cast<int64_t>( m_id );
+    b.unitUID    = m_charUID;
+    b.accountUID = m_accountUid;
+    b.nick       = m_charName;
+
+    const uint64_t tradeUID = tm.Create( a, b );
+    inviter->m_tradeUID = tradeUID;
+    m_tradeUID = tradeUID;
+
+    KEGS_CREATE_TRADE_NOT create{};
+    create.m_iTradeUID = static_cast<UidType>( tradeUID );
+    P5Send( inviter, EGS_CREATE_TRADE_NOT, create );
+    P5Send( this, EGS_CREATE_TRADE_NOT, create );
+
+    KEGS_TRADE_USER_INFO_NOT info{};
+    {
+        KTradeUserInfo ua{};
+        ua.m_iGSUID     = static_cast<UidType>( inviter->m_id );
+        ua.m_iUserUID   = inviter->m_accountUid;
+        ua.m_iUnitUID   = inviter->m_charUID;
+        ua.m_wstrNickName = inviter->m_charName;
+        ua.m_iED        = 0;
+        if( inviter->m_unitDB != nullptr )
+        {
+            UnitDB::UnitRow row;
+            if( inviter->m_unitDB->GetUnit( inviter->m_charUID,
+                                            inviter->m_accountUid, row ) )
+                ua.m_iED = static_cast<int>( row.ed );
+        }
+        KTradeUserInfo ub{};
+        ub.m_iGSUID     = static_cast<UidType>( m_id );
+        ub.m_iUserUID   = m_accountUid;
+        ub.m_iUnitUID   = m_charUID;
+        ub.m_wstrNickName = m_charName;
+        ub.m_iED        = 0;
+        if( m_unitDB != nullptr )
+        {
+            UnitDB::UnitRow row;
+            if( m_unitDB->GetUnit( m_charUID, m_accountUid, row ) )
+                ub.m_iED = static_cast<int>( row.ed );
+        }
+        info.m_vecTradeUserInfo.push_back( ua );
+        info.m_vecTradeUserInfo.push_back( ub );
+    }
+    P5Send( inviter, EGS_TRADE_USER_INFO_NOT, info );
+    P5Send( this, EGS_TRADE_USER_INFO_NOT, info );
+    fprintf( stderr, "[sess %llu] TRADE created uid=%llu\n",
+             (unsigned long long)m_id, (unsigned long long)tradeUID );
+}
+
+void Session::HandleUpdateTradeItem( KEvent& ev )
+{
+    if( !CheckState( "UPDATE_TRADE_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_UPDATE_TRADE_ITEM_REQ req{};
+    if( !ks.Get( req ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& tm = TradeManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( tm.Mutex() );
+    TradeSession* t = ( m_tradeUID != 0 ) ? tm.Find( m_tradeUID ) : nullptr;
+    KPacketOK ack{};
+    if( t == nullptr || t->BySession( static_cast<int64_t>( m_id ) ) == nullptr )
+    {
+        ack.m_iOK = P5_ERR_TRADE_00;
+        P5Send( this, EGS_UPDATE_TRADE_ITEM_ACK, ack );
+        return;
+    }
+    ack.m_iOK = P5_NET_OK;
+    P5Send( this, EGS_UPDATE_TRADE_ITEM_ACK, ack );
+
+    TradeSide* side = t->BySession( static_cast<int64_t>( m_id ) );
+    t->ResetOffers();
+    side->itemOffer = ( req.m_iQuantity > 0 && !req.m_bDelete );
+
+    KEGS_UPDATE_TRADE_ITEM_NOT notPkt{};
+    notPkt.m_iUnitUID = m_charUID;
+    notPkt.m_iItemUID = req.m_iItemUID;
+    notPkt.m_bDelete  = req.m_bDelete;
+    notPkt.m_kItemInfo = KItemInfo{};   // deviation: no item DB yet
+    notPkt.m_mapOfferState = t->OfferState();
+    for( int i = 0; i < 2; ++i )
+        P5Send( Session::FindById( static_cast<uint64_t>( t->Side( i ).sessionID ) ),
+                EGS_UPDATE_TRADE_ITEM_NOT, notPkt );
+}
+
+void Session::HandleUpdateTradeEd( KEvent& ev )
+{
+    if( !CheckState( "UPDATE_TRADE_ED", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_UPDATE_TRADE_ED_REQ req{};
+    if( !ks.Get( req ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    auto& tm = TradeManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( tm.Mutex() );
+    TradeSession* t = ( m_tradeUID != 0 ) ? tm.Find( m_tradeUID ) : nullptr;
+    KPacketOK ack{};
+    if( t == nullptr || t->BySession( static_cast<int64_t>( m_id ) ) == nullptr )
+    {
+        ack.m_iOK = P5_ERR_TRADE_00;
+        P5Send( this, EGS_UPDATE_TRADE_ED_ACK, ack );
+        return;
+    }
+    // ED gate (GSUserTrade.cpp:560): 0 <= offer <= own balance
+    UnitDB::UnitRow row{};
+    if( req.m_iED < 0 || m_unitDB == nullptr ||
+        !m_unitDB->GetUnit( m_charUID, m_accountUid, row ) ||
+        static_cast<int64_t>( req.m_iED ) > row.ed )
+    {
+        ack.m_iOK = P5_ERR_TRADE_06;
+        P5Send( this, EGS_UPDATE_TRADE_ED_ACK, ack );
+        fprintf( stderr, "[sess %llu] UPDATE_TRADE_ED %d > %lld -> ERR_TRADE_06\n",
+                 (unsigned long long)m_id, req.m_iED, (long long)row.ed );
+        return;
+    }
+    ack.m_iOK = P5_NET_OK;
+    P5Send( this, EGS_UPDATE_TRADE_ED_ACK, ack );
+
+    TradeSide* side = t->BySession( static_cast<int64_t>( m_id ) );
+    t->ResetOffers();
+    side->edOffer = req.m_iED;
+
+    KEGS_UPDATE_TRADE_ED_NOT notPkt{};
+    notPkt.m_iUnitUID = m_charUID;
+    notPkt.m_iED      = req.m_iED;
+    notPkt.m_mapOfferState = t->OfferState();
+    for( int i = 0; i < 2; ++i )
+        P5Send( Session::FindById( static_cast<uint64_t>( t->Side( i ).sessionID ) ),
+                EGS_UPDATE_TRADE_ED_NOT, notPkt );
+}
+
+void Session::HandleOfferTrade( KEvent& ev )
+{
+    (void)ev;   // IMPL_ON_FUNC_NOPARAM
+    if( !CheckState( "OFFER_TRADE", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    auto& tm = TradeManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( tm.Mutex() );
+    TradeSession* t = ( m_tradeUID != 0 ) ? tm.Find( m_tradeUID ) : nullptr;
+    KPacketOK ack{};
+    if( t == nullptr || t->BySession( static_cast<int64_t>( m_id ) ) == nullptr )
+    {
+        ack.m_iOK = P5_ERR_TRADE_00;
+        P5Send( this, EGS_OFFER_TRADE_ACK, ack );
+        return;
+    }
+    ack.m_iOK = P5_NET_OK;
+    P5Send( this, EGS_OFFER_TRADE_ACK, ack );
+    t->BySession( static_cast<int64_t>( m_id ) )->offered = true;
+
+    UidType uid = m_charUID;
+    for( int i = 0; i < 2; ++i )
+        P5Send( Session::FindById( static_cast<uint64_t>( t->Side( i ).sessionID ) ),
+                EGS_OFFER_TRADE_NOT, uid );
+}
+
+void Session::HandleApproveTrade( KEvent& ev )
+{
+    (void)ev;   // IMPL_ON_FUNC_NOPARAM
+    if( !CheckState( "APPROVE_TRADE", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    auto& tm = TradeManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( tm.Mutex() );
+    TradeSession* t = ( m_tradeUID != 0 ) ? tm.Find( m_tradeUID ) : nullptr;
+    KPacketOK ack{};
+    if( t == nullptr || t->BySession( static_cast<int64_t>( m_id ) ) == nullptr )
+    {
+        ack.m_iOK = P5_ERR_TRADE_00;
+        P5Send( this, EGS_APPROVE_TRADE_ACK, ack );
+        return;
+    }
+    ack.m_iOK = P5_NET_OK;
+    P5Send( this, EGS_APPROVE_TRADE_ACK, ack );
+    t->BySession( static_cast<int64_t>( m_id ) )->approved = true;
+
+    UidType uid = m_charUID;
+    for( int i = 0; i < 2; ++i )
+        P5Send( Session::FindById( static_cast<uint64_t>( t->Side( i ).sessionID ) ),
+                EGS_APPROVE_TRADE_NOT, uid );
+
+    TradeSide& A = t->Side( 0 );
+    TradeSide& B = t->Side( 1 );
+    if( !A.approved || !B.approved )
+        return;
+
+    // both approved -> settle (GSUserTrade.cpp:853 EDTemp = ED - out + in)
+    UnitDB::UnitRow ra{}, rb{};
+    if( A.accountUID == 0 || B.accountUID == 0 || m_unitDB == nullptr ||
+        !m_unitDB->GetUnit( A.unitUID, A.accountUID, ra ) ||
+        !m_unitDB->GetUnit( B.unitUID, B.accountUID, rb ) )
+    {
+        A.approved = B.approved = false;
+        fprintf( stderr, "[sess %llu] TRADE complete aborted (db read)\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    const int64_t aNew = ra.ed - A.edOffer + B.edOffer;
+    const int64_t bNew = rb.ed - B.edOffer + A.edOffer;
+    if( aNew < 0 || bNew < 0 )
+    {
+        A.approved = B.approved = false;
+        fprintf( stderr, "[sess %llu] TRADE complete aborted (negative ED)\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    m_unitDB->SetUnitED( A.unitUID, A.accountUID, aNew );
+    m_unitDB->SetUnitED( B.unitUID, B.accountUID, bNew );
+
+    KEGS_TRADE_COMPLETE_NOT doneA{};
+    doneA.m_vecInventorySlotInfo.clear();   // deviation: no item DB yet
+    doneA.m_iED = static_cast<int>( aNew );
+    KEGS_TRADE_COMPLETE_NOT doneB{};
+    doneB.m_vecInventorySlotInfo.clear();
+    doneB.m_iED = static_cast<int>( bNew );
+    P5Send( Session::FindById( static_cast<uint64_t>( A.sessionID ) ),
+            EGS_TRADE_COMPLETE_NOT, doneA );
+    P5Send( Session::FindById( static_cast<uint64_t>( B.sessionID ) ),
+            EGS_TRADE_COMPLETE_NOT, doneB );
+
+    Session* sa = Session::FindById( static_cast<uint64_t>( A.sessionID ) );
+    Session* sb = Session::FindById( static_cast<uint64_t>( B.sessionID ) );
+    if( sa != nullptr ) sa->m_tradeUID = 0;
+    if( sb != nullptr ) sb->m_tradeUID = 0;
+    const uint64_t tradeUID = m_tradeUID;
+    m_tradeUID = 0;
+    tm.Destroy( tradeUID );
+    fprintf( stderr, "[sess %llu] TRADE complete A=%lld(+%lld-%lld) B=%lld\n",
+             (unsigned long long)m_id, (long long)aNew,
+             (long long)B.edOffer, (long long)A.edOffer, (long long)bNew );
+}
+
+// BREAK_TRADE: ACK to the requester, KPacketReason NOT to the peer; both
+// sides drop the trade (Close() uses DoBreakTrade directly).
+void Session::DoBreakTrade( int reason, bool notifyPeer )
+{
+    if( m_tradeUID == 0 )
+        return;
+    auto& tm = TradeManager::Get();
+    std::lock_guard<std::recursive_mutex> lk( tm.Mutex() );
+    TradeSession* t = tm.Find( m_tradeUID );
+    m_tradeUID = 0;
+    if( t == nullptr )
+        return;
+
+    TradeSide* side = t->BySession( static_cast<int64_t>( m_id ) );
+    TradeSide* peer = ( side != nullptr ) ? t->Other( side ) : &t->Side( 1 );
+    Session* peerS = Session::FindById( static_cast<uint64_t>( peer->sessionID ) );
+    if( notifyPeer && peerS != nullptr && peerS != this )
+    {
+        KPacketReason r{};
+        r.m_iReason = reason;
+        P5Send( peerS, EGS_BREAK_TRADE_NOT, r );
+    }
+    if( peerS != nullptr )
+        peerS->m_tradeUID = 0;
+    tm.Destroy( t->UID() );
+    fprintf( stderr, "[sess %llu] BREAK_TRADE reason=%d\n",
+             (unsigned long long)m_id, reason );
+}
+
+void Session::HandleBreakTrade( KEvent& ev )
+{
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KPacketReason req{};
+    if( !ks.Get( req ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    KPacketOK ack{};
+    ack.m_iOK = P5_NET_OK;
+    P5Send( this, EGS_BREAK_TRADE_ACK, ack );
+    DoBreakTrade( req.m_iReason, true );
+}
+
+// ---- room list / pvp channel list / pvp room invite (GSUserRoomCommon /
+// GSUserPvp) ---------------------------------------------------------------
+
+// GSUserRoomCommon.cpp:1634 EGS_ROOM_LIST_REQ -- original pages the dedicated
+// PVP room lists (RLT_PVP / RLT_FREE_PVP, PVP_PAGE_NUM = 12); we page every
+// live RT_PVP room instead (no lobby lists yet -- PORTING.md deviation).
+void Session::HandleRoomList( KEvent& ev )
+{
+    if( !CheckState( "ROOM_LIST", { GS_S_FIELD_MAP } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_ROOM_LIST_REQ req{};
+    if( !ks.Get( req ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    static constexpr unsigned int kPageNum = 12;   // RoomListManager.h:15
+    std::vector<KRoomInfo> rooms;
+    for( Room* r : RoomManager::Get().Snapshot() )
+        if( r->Info().m_RoomType == 0 /* RT_PVP */ )
+            rooms.push_back( r->Info() );
+
+    unsigned int total = static_cast<unsigned int>( rooms.size() ) / kPageNum;
+    if( total == 0 )
+        total = 1;
+    if( ( rooms.size() % kPageNum ) > 0 && rooms.size() > kPageNum )
+        ++total;
+    unsigned int view = req.m_nViewPage;
+    if( view < 1 ) view = 1;
+    if( view > total ) view = total;
+
+    KEGS_ROOM_LIST_ACK ack{};
+    ack.m_iOK       = P5_NET_OK;
+    ack.m_nTotalPage = total;
+    ack.m_nViewPage  = view;
+    const size_t begin = kPageNum * ( view - 1 );
+    for( size_t i = begin; i < begin + kPageNum && i < rooms.size(); ++i )
+        ack.m_vRoomInfo.push_back( rooms[i] );
+    P5Send( this, EGS_ROOM_LIST_ACK, ack );
+    fprintf( stderr, "[sess %llu] ROOM_LIST page=%u/%u rooms=%zu\n",
+             (unsigned long long)m_id, view, total, rooms.size() );
+}
+
+// GSUserPvp.cpp:40 EGS_OPEN_PVP_ROOM_LIST_REQ (noparam).  Level gate
+// PE_PVP_LIMIT_LEVEL = 3; the channel table comes from RoomListData.lua in
+// the original (FREE id=3 + event-gated tournament id=4) -- we answer one
+// placeholder FREE channel (PORTING.md deviation).  Side effect: leaving the
+// party, like the original's LeaveParty call.
+void Session::HandleOpenPvpRoomList( KEvent& ev )
+{
+    (void)ev;
+    if( !CheckState( "OPEN_PVP_ROOM_LIST", { GS_S_FIELD_MAP } ) )
+        return;
+
+    if( m_charLevel < 3 )
+    {
+        KEGS_OPEN_PVP_ROOM_LIST_ACK ack{};
+        ack.m_iOK = P5_ERR_ROOM_LIST_03;
+        ack.m_iConnectChannelID = 0;
+        P5Send( this, EGS_OPEN_PVP_ROOM_LIST_ACK, ack );
+        fprintf( stderr, "[sess %llu] OPEN_PVP_ROOM_LIST level %d < 3\n",
+                 (unsigned long long)m_id, m_charLevel );
+        return;
+    }
+    DoLeaveParty( 0 );
+
+    KEGS_OPEN_PVP_ROOM_LIST_ACK ack{};
+    ack.m_iOK = P5_NET_OK;
+    ack.m_iConnectChannelID = 0;
+    KPVPChannelInfo ch{};
+    ch.m_iChannelID     = 3;                             // CTI_PVP (lua)
+    ch.m_cPVPChannelClass = (char)KPVPChannelInfo::PCC_FREE;
+    ch.m_iMinRating     = 0;
+    ch.m_iMaxRating     = 9999;
+    ack.m_vecChannel.push_back( ch );
+    P5Send( this, EGS_OPEN_PVP_ROOM_LIST_ACK, ack );
+}
+
+// GSUserPvp.cpp:85 EGS_CHANGE_PVP_ROOM_LIST_REQ (payload = UINT channel id)
+void Session::HandleChangePvpRoomList( KEvent& ev )
+{
+    if( !CheckState( "CHANGE_PVP_ROOM_LIST", { GS_S_FIELD_MAP } ) )
+        return;
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    unsigned int channelID = 0;
+    if( !ks.Get( channelID ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    KPacketOK ack{};
+    ack.m_iOK = P5_NET_OK;
+    P5Send( this, EGS_CHANGE_PVP_ROOM_LIST_ACK, ack );
+    fprintf( stderr, "[sess %llu] CHANGE_PVP_ROOM_LIST channel=%u\n",
+             (unsigned long long)m_id, channelID );
+}
+
+// GSUserPvp.cpp:100 EGS_INVITE_PVP_ROOM_REQ -- in-process stand-in for the
+// original's LoginServer hop; the target filter (S_FIELD_MAP / S_ROOM)
+// replaces CUS_PVP_LOBBY / CUS_PVP_WAIT (unit states not modeled yet).
+void Session::HandleInvitePvpRoom( KEvent& ev )
+{
+    if( !CheckState( "INVITE_PVP_ROOM", { GS_S_ROOM } ) )
+        return;
+
+    KEGS_INVITE_PVP_ROOM_ACK ack{};
+    Room* room = GetRoom();
+    if( room == nullptr || room->Info().m_RoomType != 0 /* RT_PVP */ )
+    {
+        ack.m_iOK = P5_ERR_ROOM_43;
+        P5Send( this, EGS_INVITE_PVP_ROOM_ACK, ack );
+        return;
+    }
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_INVITE_PVP_ROOM_REQ req{};
+    if( !ks.Get( req ) ) { ks.EndReading(); return; }
+    ks.EndReading();
+
+    Session* target = FindByCharUID( req.m_iUnitUID );
+    if( target == nullptr )
+    {
+        ack.m_iOK = P5_ERR_SEARCH_UNIT_04;
+        ack.m_wstrNickName = L"";
+        P5Send( this, EGS_INVITE_PVP_ROOM_ACK, ack );
+        return;
+    }
+
+    ack.m_iOK = P5_NET_OK;
+    ack.m_wstrNickName = target->m_charName;
+    P5Send( this, EGS_INVITE_PVP_ROOM_ACK, ack );
+
+    if( target->m_state == GS_S_FIELD_MAP || target->m_state == GS_S_ROOM )
+    {
+        KEGS_INVITE_PVP_ROOM_NOT notPkt{};
+        notPkt.m_wstrNickName = m_charName;
+        notPkt.m_kRoomInfo    = room->Info();
+        P5Send( target, EGS_INVITE_PVP_ROOM_NOT, notPkt );
+    }
+    fprintf( stderr, "[sess %llu] INVITE_PVP_ROOM -> %lld\n",
+             (unsigned long long)m_id, (long long)req.m_iUnitUID );
+}
+
+// ---- registry helpers -----------------------------------------------------
+
+Session* Session::FindByCharUID( int64_t charUID )
+{
+    if( charUID <= 0 )
+        return nullptr;
+    std::lock_guard<std::mutex> lk( s_charRegMutex );
+    auto it = s_byCharUID.find( charUID );
+    return ( it == s_byCharUID.end() ) ? nullptr : it->second;
+}
+
+void Session::RegisterCharUID()
+{
+    if( m_charUID <= 0 )
+        return;
+    std::lock_guard<std::mutex> lk( s_charRegMutex );
+    s_byCharUID[m_charUID] = this;
+}
+
+void Session::UnregisterCharUID()
+{
+    if( m_charUID <= 0 )
+        return;
+    std::lock_guard<std::mutex> lk( s_charRegMutex );
+    auto it = s_byCharUID.find( m_charUID );
+    if( it != s_byCharUID.end() && it->second == this )
+        s_byCharUID.erase( it );
+}
+
+Party* Session::GetParty()
+{
+    if( m_partyUID == 0 )
+        return nullptr;
+    return PartyManager::Get().Find( m_partyUID );
+}
+
+void Session::SendToPartyPeers( KEvent& ev, bool includeSelf )
+{
+    Party* p = GetParty();
+    if( p == nullptr )
+        return;
+    for( const auto& m : p->Members() )
+    {
+        if( !includeSelf && m.sessionID == static_cast<int64_t>( m_id ) )
+            continue;
+        Session* peer = Session::FindById( static_cast<uint64_t>( m.sessionID ) );
+        if( peer != nullptr )
+            peer->SendEvent( ev );
+    }
 }

@@ -339,3 +339,106 @@ CT_GAME → END → RESULT → WAIT → LEAVE → re-create), progression ACK
 values asserted per edge `(0,1) / (1,0) / CT_GAME`, MUST-reply coverage
 (MY_USER, NPC_CREATE/DIE, USER_DIE, GET_ITEM, KILLALLNPC, DIFFICULTY),
 `dungeon_clear` row verified in `elsword.db` after the run.
+
+## Phase 5 — Center/Global in-process：隊伍 / 交易 / PvP（2026-12-11）
+
+Research sources: `GameServer/{GSUserNewParty.*,NewPartyListManager.cpp,
+GSUserTrade.cpp,GSUserRoomCommon.cpp,GSUserPvp.cpp,RoomListManager.cpp,PVPList.cpp}`,
+`CenterServer/NewCnParty.cpp`, `Common/Neterror/NetError_def_TW.h`,
+`Common/X2Data/X2SLRoom.h`, `ServerResource/TW/RoomListData.lua`,
+`X2Lib/X2PartyManager.cpp`.
+
+### Wire (`wire5.h/.cpp`, 85 types via `tools/gen_phase5.py`)
+
+Party invite/join/leave/host/ready/dungeon-select/start (`KEGS_INVITE_PARTY_*`,
+`JOIN_PARTY_NOT`, `LEAVE_PARTY_NOT`, `PARTY_GAME_START_NOT`, `OPINION_CHECK_*`,
+`GAME_LOADING_*`, `PLAY_START_NOT`…), trade (`REQUEST/CREATE/UPDATE/UPDATE_ED/
+OFFER/APPROVE/COMPLETE/BREAK/DENY_TRADE_*`), room list / PvP lobby
+(`ROOM_LIST_ACK`, `OPEN/CHANGE_PVP_ROOM_LIST`, `INVITE_PVP_ROOM_*`).
+NetError codes g++-probe verified: `ERR_PARTY_03=209`,
+`ERR_CHANGE_PARTY_MIN_LEVEL_CHECK_FAILE=887`, plus all prior anchors
+(PARTY 207/208/210/211/219/221/222/223/225/231, TRADE 257/263,
+ODBC 175, ROOM_LIST_03 51, ROOM_16/30/43/46 67/80/89/92, SEARCH_UNIT_04 179).
+
+### Semantics (see session.cpp handlers for the exact packet shapes)
+
+- **Invite**: first invite creates the party (`CreateWithHost`, inviter =
+  host; maxSlot = PT_PVP_PARTY ? 3 : 4); ACK{OK,receiverUID,relay} +
+  NOT{partyUID,hostUID,hostNick,partyType,relay} → receiver
+  (`m_candidatePartyUID`); ACCEPT → `JOIN_PARTY_NOT{vecPartyInfo,
+  vecPartyUserInfo,vecCurPartyUnitUIDList}` → ALL; DENY →
+  `DENY_NOT{RR_BUSY ? 769 : 219, m_charUID}` → inviter.
+- **Game start**: host(225) + ≥2 members(1021) + all IDLE + all FIELD_MAP(223)
+  → ACK → gsState=OPINION → `OPINION_CHECK_NOT{dungeonID,diff,mode}` → ALL;
+  decline → `FAILED_NOT{1022,failUID}`; all reply → RT_DUNGEON room
+  (m_iPartyUID, worldID from `startWorldID`, 0 for quick), seat each,
+  `room->Opened()`, `GAME_START_NOT` → ALL; then the P4 STATE_CHANGE /
+  GAME_LOADING chain drives LOAD → PLAY.
+- **Trade**: REQUEST → ACK{OK,uid,nick} + NOT{senderUID,senderNick} → target
+  (pending flag `m_tradeReqFrom` stored **on the receiver**); REPLY accept →
+  CREATE + TRADE_USER_INFO → BOTH; ED offers validated `0 ≤ offer ≤ row.ed`
+  (else 263); both APPROVE → `SetUnitED` (`aNew = ed − Aoff + Boff`,
+  negative → approvals reset) → `TRADE_COMPLETE_NOT{vec={},m_iED}` per side;
+  BREAK → ACK self + NOT peer; disconnect → DoBreakTrade.
+- **Party ops**: LEAVE → ACK + `LEAVE_PARTY_NOT` to remaining; host-only
+  gates (CHANGE_HOST/BAN/GET_ITEM_TYPE/GET_NUM_OF_PER clamp 1..4 else 222,
+  LIMIT_LEVEL/CHECK_MIN_LEVEL bool + NOT stored on Party);
+  READY: host → 231, else `CHANGE_READY_NOT` broadcast.
+- **Room/PvP**: ROOM_LIST (FIELD_MAP gate) → live RT_PVP rooms, kPageNum=12,
+  page math `ceil(min1, +1 if rem && size>12)`; OPEN_PVP (level ≥ 3 else 51)
+  → ACK with one channel `{id=3,PCC_FREE=9,min0,max9999}` + DoLeaveParty;
+  CHANGE_PVP → KPacketOK; INVITE_PVP (S_ROOM + RT_PVP, else 89/179) →
+  ACK{OK,targetNick} + NOT → target iff {FIELD_MAP,ROOM}.
+
+### Deviations
+
+1. **No real Center/Global processes** — all relays are in-process
+   (A1 single-server decision, same as P3/P4 GS-internal hops).
+2. **ROOM_LIST only lists live RT_PVP rooms** — the original RLT_* static
+   lists (RoomListData.lua) were never extracted; empty list otherwise.
+3. **Dungeon min-level check on PARTY_START is skipped**
+   (`ERR_CHANGE_PARTY_MIN_LEVEL_CHECK_FAILE`=887 recorded, unused);
+   LIMIT_LEVEL/CHECK_MIN_LEVEL flags are stored but not enforced.
+4. **HandleCreateRoom skips win-kill/time validation when PCC==PLAY** and
+   accepts only RT_PVP create (RT_DUNGEON → 92, other → 93, PCC_NONE → 80).
+5. Item-offer trade (ITEM_UPDATE) parses but does not move inventory —
+   only ED transfer is settled (matches the P5 test scope).
+
+### Concurrency fixes (surfaced by the two-session tests)
+
+- **`Session::SendEvent` now takes `m_sendMutex`** — two session threads
+  broadcasting (P5 party/trade) interleaved whole frames on one socket;
+  the peer saw mid-frame garbage → `auth failed (spi=…)` → lost PLAY_START.
+- **testclient reassembler is per-fd** (`g_reasmByFd`) — a single shared
+  `frame::Reassembler` mixed the two concurrent connections.
+- **`Room::Opened()`/`EndGameToWait()` sync `m_info.m_RoomState`** — the
+  ctor writes `m_info.m_RoomState = m_state`, but the inline transitions
+  only set `m_state`, so GAME_START_NOT carried stale RS_INIT(1).
+- **Trade pending check is receiver-side** — `m_tradeReqFrom` is stored on
+  the invitee; `HandleTradeReply` compares against `req.m_iReceiverUID`.
+- testclient CREATE_UNIT widens the nick byte-by-byte: plain
+  `wstring = const char*` compiles to garbage under `-fpermissive`
+  (unit2 nick bug — repaired in `elsword.db`).
+
+### Phase 5 test results (all green)
+
+`./build/rewrite_testclient` → **47 new P5 checks, total 134 PASS (repeat
+DB) / 136 PASS (fresh DB), 0 FAIL** — three sub-tests in
+`Test_P5_PartyTradePvp()`:
+
+- **P5a party**: both sessions to field → invite → JOIN (2 users both sides)
+  → host-gate 231 / guest 225 → READY NOT both → CHANGE_DUNGEON ACK+NOT →
+  GET_ITEM_TYPE ACK+NOT → QUICK_START ACK → OPINION_CHECK_NOT(30040) →
+  GAME_START_NOT (2 slots, state WAIT=3) → STATE_CHANGE GAME_START →
+  2× GAME_LOADING → PLAY_START both sessions → handoff into the P4 run.
+- **P5b trade**: REQUEST → CREATE + USER_INFO both → ED offer/overflow 263 →
+  OFFER/APPROVE both → ED moves 1000/500 → 950/550, verified in
+  `elsword.db` via sqlite; seeds `units.ed` (1000/500) at sub-test start.
+- **P5c PvP**: CREATE_ROOM RT_PVP → ROOM_LIST contains it → OPEN_PVP
+  channels (seeds `units.exp=1900` for the level ≥ 3 gate) → CHANGE_PVP →
+  INVITE_PVP ACK + NOT.
+
+Run recipe: server from **repo root**
+`./rewrite/build/rewrite_server --db rewrite/elsword.db --udp-port 9411`
+(the echo test hardcodes UDP 9411), testclient from `rewrite/`
+`./build/rewrite_testclient` (EXIT 0 = all green).

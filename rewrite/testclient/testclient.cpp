@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -26,25 +27,31 @@
 #include "packets.h"
 #include "wire3.h"
 #include "wire4.h"
+#include "wire5.h"
+#include "third_party/sqlite/sqlite3.h"
 
 using namespace KncSecurity;
 
 // ---------------------------------------------------------------------------
 // wire helpers (shared by all sub-tests)
 
-static frame::Reassembler g_reasm;   // one connection at a time per scope
+// per-connection reassemblers: P5 runs two sessions concurrently, and a
+// shared buffer would mix frames from the two sockets (flaky PLAY_START)
+static std::map<int, frame::Reassembler> g_reasmByFd;
+static frame::Reassembler& ReasmFor( int fd ) { return g_reasmByFd[fd]; }
 
 static bool RecvFrame( int fd, std::vector<unsigned char>& out )
 {
     unsigned char buf[4096];
+    frame::Reassembler& reasm = ReasmFor( fd );
     for( ;; )
     {
-        int r = g_reasm.Pop( out );
+        int r = reasm.Pop( out );
         if( r == 1 ) return true;
         if( r < 0 ) { fprintf( stderr, "client: bad frame\n" ); return false; }
         ssize_t n = ::recv( fd, buf, sizeof( buf ), 0 );
         if( n <= 0 ) { fprintf( stderr, "client: recv failed/timeout\n" ); return false; }
-        g_reasm.Append( buf, (size_t)n );
+        reasm.Append( buf, (size_t)n );
     }
 }
 
@@ -108,7 +115,7 @@ static int TcpConnect( const char* host, int port )
     ::setsockopt( fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof( one ) );
     struct timeval tv{ 5, 0 };
     ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof( tv ) );
-    g_reasm.Clear();
+    ReasmFor( fd ).Clear();   // fd numbers get reused across sub-tests
     return fd;
 }
 
@@ -1265,6 +1272,743 @@ static void Test_P4_DungeonRun()
     ::close( fd );
 }
 
+// ===========================================================================
+// Phase 5: party / trade / pvp-list -- two sessions per sub-test.
+// ===========================================================================
+
+static bool P5_SqlExec( const char* sql )
+{
+    sqlite3* db = nullptr;
+    if( sqlite3_open( "elsword.db", &db ) != SQLITE_OK )
+        return false;
+    char* err = nullptr;
+    int rc = sqlite3_exec( db, sql, nullptr, nullptr, &err );
+    if( err )
+    {
+        printf( "  sqlite: %s\n", err );
+        sqlite3_free( err );
+    }
+    sqlite3_close( db );
+    return rc == SQLITE_OK;
+}
+
+static long long P5_SqlED( const char* nick )
+{
+    sqlite3* db = nullptr;
+    if( sqlite3_open( "elsword.db", &db ) != SQLITE_OK )
+        return -1;
+    long long ed = -1;
+    sqlite3_stmt* st = nullptr;
+    if( sqlite3_prepare_v2( db, "SELECT ed FROM units WHERE nick=?", -1,
+                            &st, nullptr ) == SQLITE_OK )
+    {
+        sqlite3_bind_text( st, 1, nick, -1, SQLITE_TRANSIENT );
+        if( sqlite3_step( st ) == SQLITE_ROW )
+            ed = sqlite3_column_int64( st, 0 );
+        sqlite3_finalize( st );
+    }
+    sqlite3_close( db );
+    return ed;
+}
+
+// Full village-entry preamble (connect -> FIELD_MAP).  Returns fd, or -1.
+static int P5_EnterField( const char* account, const char* pw, const char* nick,
+                          SpiType& spi, int64_t& uid )
+{
+    uid = 0;
+    int fd = TcpConnect( g_host, g_port );
+    if( fd < 0 )
+        return -1;
+    spi = 0;
+    bool ok = DoHandshake( fd, spi );
+    KEGS_CONNECT_ACK cc;
+    ok = ok && DoConnect( fd, spi, VERSION, cc ) && cc.m_iOK == 0;
+    KEGS_VERIFY_ACCOUNT_ACK vac;
+    ok = ok && DoVerify( fd, spi, account, pw, vac ) && vac.m_iOK == 0;
+    if( !ok )
+    {
+        ::close( fd );
+        return -1;
+    }
+
+    KEvent ev;
+    ok = SendSimple( fd, spi, EGS_STATE_CHANGE_SERVER_SELECT_REQ ) &&
+         RecvUntil( fd, spi, EGS_STATE_CHANGE_SERVER_SELECT_ACK );
+    {
+        KEGS_SELECT_SERVER_SET_REQ sreq;
+        sreq.m_ServerSetID = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_SELECT_SERVER_SET_REQ, sreq );
+        ok = ok && SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_SELECT_SERVER_SET_ACK );
+    }
+    ok = ok && SendSimple( fd, spi, EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ ) &&
+         RecvUntil( fd, spi, EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK, &ev );
+    if( ok )
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK ack;
+        ks.Get( ack );
+        ks.EndReading();
+        if( !ack.m_vecUnitInfo.empty() )
+            uid = ack.m_vecUnitInfo[0].m_nUnitUID;
+    }
+    if( uid == 0 )
+    {
+        KEGS_CREATE_UNIT_REQ creq;
+        // ASCII-only nicks: widen byte-by-byte (plain `= const char*` under
+        // -fpermissive silently stores garbage -- the unit2 nick bug)
+        for( const char* p = nick; *p != '\0'; ++p )
+            creq.m_wstrNickName.push_back( (wchar_t)(unsigned char)*p );
+        creq.m_iClass = 2;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_UNIT_REQ, creq );
+        ok = ok && SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CREATE_UNIT_ACK, &ev );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_CREATE_UNIT_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            uid = ack.m_kUnitInfo.m_nUnitUID;
+        }
+    }
+    if( uid > 0 )
+    {
+        KEGS_SELECT_UNIT_REQ sreq;
+        sreq.m_iUnitUID = uid;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_SELECT_UNIT_REQ, sreq );
+        ok = ok && SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_SELECT_UNIT_ACK );
+    }
+    if( ok )
+    {
+        KEGS_STATE_CHANGE_FIELD_REQ req;
+        req.m_iMapID = 1;
+        req.m_bUseWarpItem = false;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_FIELD_REQ, req );
+        ok = ok && SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_STATE_CHANGE_FIELD_ACK );
+    }
+    if( ok )
+    {
+        KEGS_FIELD_LOADING_COMPLETE_REQ lreq;
+        memset( &lreq, 0, sizeof( lreq ) );
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_FIELD_LOADING_COMPLETE_REQ, lreq );
+        ok = ok && SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_FIELD_LOADING_COMPLETE_ACK );
+    }
+    if( !ok || uid == 0 )
+    {
+        ::close( fd );
+        return -1;
+    }
+    return fd;
+}
+
+template <typename T>
+static bool P5_Send( int fd, SpiType spi, unsigned short id, const T& pkt )
+{
+    KEvent q;
+    q.SetData( PI_GS_USER, nullptr, id, pkt );
+    return SendEvent( fd, spi, q );
+}
+
+static void Test_P5_PartyTradePvp()
+{
+    printf( "[P5] party lifecycle + trade (ED) + pvp room list\n" );
+
+    // level 3 (march_exptable: lv3 starts at 1900 exp -- PVP list gate)
+    // and starting ED for the trade sub-test
+    P5_SqlExec( "UPDATE units SET exp=1900, ed=1000 WHERE nick='Villager1';" );
+    P5_SqlExec( "UPDATE units SET exp=1900, ed=500 WHERE nick='Villager2';" );
+
+    // ---------------- P5a: party invite -> join -> start -> room handoff ----
+    {
+        SpiType spiA = 0, spiB = 0;
+        int64_t uidA = 0, uidB = 0;
+        int fdA = P5_EnterField( "phase2user", "s3cret!", "Villager1",
+                                 spiA, uidA );
+        int fdB = P5_EnterField( "phase5userB", "b-secret!", "Villager2",
+                                 spiB, uidB );
+        CHECK( fdA >= 0 && fdB >= 0, "P5a both sessions in field" );
+        CHECK( uidA > 0 && uidB > 0 && uidA != uidB, "P5a unit uids" );
+
+        if( fdA >= 0 && fdB >= 0 )
+        {
+            KEvent ev;
+            uint64_t partyUID = 0;
+
+            // --- invite (A creates the party on first invite) ---
+            {
+                KEGS_INVITE_PARTY_REQ req;
+                req.m_iReceiverUID = uidB;
+                req.m_wstrNickName = L"Villager2";
+                req.m_iServerGroupID = 1;
+                req.m_kCreatePartyInfo.m_cPartyType =
+                    KPartyInfo::PT_DUNGEON_PARTY;
+                req.m_kCreatePartyInfo.m_iDungeonID = 30040;
+                req.m_kCreatePartyInfo.m_DifficultyLevel = 0;
+                req.m_kCreatePartyInfo.m_cGetItemType = 1;
+                req.m_kCreatePartyInfo.m_cDungeonMode = 0;
+                CHECK( P5_Send( fdA, spiA, EGS_INVITE_PARTY_REQ, req ),
+                       "P5a send INVITE_PARTY" );
+                bool okA = RecvUntil( fdA, spiA, EGS_INVITE_PARTY_ACK, &ev );
+                int ackOK = -1;
+                if( okA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_INVITE_PARTY_ACK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    ackOK = ack.m_iOK;
+                }
+                CHECK( okA && ackOK == 0, "P5a INVITE_PARTY_ACK iOK==0" );
+
+                bool okB = RecvUntil( fdB, spiB, EGS_INVITE_PARTY_NOT, &ev );
+                int64_t hostUID = 0;
+                if( okB )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_INVITE_PARTY_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    partyUID = (uint64_t)notPkt.m_iPartyUID;
+                    hostUID = notPkt.m_iHostUnitUID;
+                }
+                CHECK( okB && partyUID > 0 && hostUID == uidA,
+                       "P5a INVITE_PARTY_NOT host==A" );
+            }
+
+            // --- accept: both sides get JOIN_PARTY_NOT ---
+            {
+                KEGS_INVITE_PARTY_REPLY_NOT req;
+                req.m_iPartyUID = (UidType)partyUID;
+                req.m_iHostUnitUID = uidA;
+                req.m_cReplyReason = KEGS_INVITE_PARTY_REPLY_NOT::RR_ACCEPT;
+                CHECK( P5_Send( fdB, spiB, EGS_INVITE_PARTY_REPLY_NOT, req ),
+                       "P5a send invite accept" );
+                bool okA = RecvUntil( fdA, spiA, EGS_JOIN_PARTY_NOT, &ev );
+                size_t usersA = 0;
+                if( okA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_JOIN_PARTY_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    usersA = notPkt.m_vecPartyUserInfo.size();
+                }
+                CHECK( okA && usersA == 2, "P5a A JOIN_PARTY_NOT 2 users" );
+                bool okB = RecvUntil( fdB, spiB, EGS_JOIN_PARTY_NOT, &ev );
+                size_t usersB = 0;
+                if( okB )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_JOIN_PARTY_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    usersB = notPkt.m_vecPartyUserInfo.size();
+                }
+                CHECK( okB && usersB == 2, "P5a B JOIN_PARTY_NOT 2 users" );
+            }
+
+            // --- host-only error paths ---
+            {
+                KEGS_PARTY_CHANGE_READY_REQ req;
+                req.m_bReady = true;
+                P5_Send( fdA, spiA, EGS_PARTY_CHANGE_READY_REQ, req );
+                bool ok = RecvUntil( fdA, spiA, EGS_PARTY_CHANGE_READY_ACK, &ev );
+                int code = -1;
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KPacketOK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                }
+                CHECK( ok && code == 231, "P5a host READY -> ERR_PARTY_32" );
+
+                KEGS_PARTY_CHANGE_DUNGEON_REQ dreq;
+                dreq.m_iDungeonID = 30041;
+                dreq.m_DifficultyLevel = 0;
+                dreq.m_cDungeonMode = 0;
+                P5_Send( fdB, spiB, EGS_PARTY_CHANGE_DUNGEON_REQ, dreq );
+                ok = RecvUntil( fdB, spiB, EGS_PARTY_CHANGE_DUNGEON_ACK, &ev );
+                code = -1;
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KPacketOK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                }
+                CHECK( ok && code == 225, "P5a guest CHANGE_DUNGEON -> 225" );
+            }
+
+            // --- guest ready toggle (NOT to both) ---
+            {
+                KEGS_PARTY_CHANGE_READY_REQ req;
+                req.m_bReady = true;
+                P5_Send( fdB, spiB, EGS_PARTY_CHANGE_READY_REQ, req );
+                bool okB = RecvUntil( fdB, spiB, EGS_PARTY_CHANGE_READY_NOT, &ev );
+                bool okA = RecvUntil( fdA, spiA, EGS_PARTY_CHANGE_READY_NOT, &ev );
+                CHECK( okA && okB, "P5a READY NOT to both" );
+            }
+
+            // --- host changes the dungeon (ACK + NOT both sides) ---
+            {
+                KEGS_PARTY_CHANGE_DUNGEON_REQ req;
+                req.m_iDungeonID = 30040;
+                req.m_DifficultyLevel = 0;
+                req.m_cDungeonMode = 0;
+                P5_Send( fdA, spiA, EGS_PARTY_CHANGE_DUNGEON_REQ, req );
+                bool okA1 = RecvUntil( fdA, spiA, EGS_PARTY_CHANGE_DUNGEON_ACK, &ev );
+                bool okA2 = RecvUntil( fdA, spiA, EGS_PARTY_CHANGE_DUNGEON_NOT, &ev );
+                bool okB = RecvUntil( fdB, spiB, EGS_PARTY_CHANGE_DUNGEON_NOT, &ev );
+                CHECK( okA1 && okA2 && okB, "P5a CHANGE_DUNGEON ACK+NOT" );
+            }
+
+            // --- host op: GET_ITEM_TYPE (char payload) ---
+            {
+                char v = 2;
+                P5_Send( fdA, spiA, EGS_PARTY_CHANGE_GET_ITEM_TYPE_REQ, v );
+                bool okA1 = RecvUntil( fdA, spiA,
+                                       EGS_PARTY_CHANGE_GET_ITEM_TYPE_ACK, &ev );
+                bool okA2 = RecvUntil( fdA, spiA,
+                                       EGS_PARTY_CHANGE_GET_ITEM_TYPE_NOT, &ev );
+                bool okB = RecvUntil( fdB, spiB,
+                                      EGS_PARTY_CHANGE_GET_ITEM_TYPE_NOT, &ev );
+                CHECK( okA1 && okA2 && okB, "P5a GET_ITEM_TYPE ACK+NOT" );
+            }
+
+            // --- quick start: ACK + opinion poll, both accept, room opens ---
+            {
+                KEGS_QUICK_START_DUNGEON_GAME_REQ req;
+                req.m_iDungeonID = 30040;
+                req.m_DifficultyLevel = 0;
+                req.m_cGetItemType = 1;
+                req.m_cDungeonMode = 0;
+                P5_Send( fdA, spiA, EGS_QUICK_START_DUNGEON_GAME_REQ, req );
+                bool okAck = RecvUntil( fdA, spiA,
+                                        EGS_QUICK_START_DUNGEON_GAME_ACK, &ev );
+                int code = -1;
+                if( okAck )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_QUICK_START_DUNGEON_GAME_ACK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                }
+                CHECK( okAck && code == 0, "P5a QUICK_START_ACK iOK==0" );
+
+                bool okOA = RecvUntil( fdA, spiA,
+ EGS_PARTY_GAME_START_OPINION_CHECK_NOT, &ev );
+                bool okOB = RecvUntil( fdB, spiB,
+                                      EGS_PARTY_GAME_START_OPINION_CHECK_NOT, &ev );
+                int dungeon = 0;
+                if( okOA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_PARTY_GAME_START_OPINION_CHECK_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    dungeon = notPkt.m_iDungeonID;
+                }
+                CHECK( okOA && okOB && dungeon == 30040,
+                       "P5a OPINION_CHECK_NOT dungeon=30040" );
+
+                KEGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT rep;
+                rep.m_bAccept = true;
+                rep.m_iReason = 0;
+                P5_Send( fdA, spiA,
+                         EGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT, rep );
+                P5_Send( fdB, spiB,
+                         EGS_PARTY_GAME_START_OPINION_CHECK_REPLY_NOT, rep );
+
+                bool okGA = RecvUntil( fdA, spiA, EGS_PARTY_GAME_START_NOT, &ev );
+                size_t slotsA = 0;
+                int stateA = -1, dungeonA = 0;
+                if( okGA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_PARTY_GAME_START_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    slotsA = notPkt.m_vecSlot.size();
+                    stateA = (int)notPkt.m_RoomInfo.m_RoomState;
+                    dungeonA = notPkt.m_RoomInfo.m_iDungeonID;
+                }
+                CHECK( okGA && slotsA == 2 && stateA == 3 && dungeonA == 30040,
+                       "P5a GAME_START_NOT 2 slots WAIT dungeon=30040" );
+                bool okGB = RecvUntil( fdB, spiB, EGS_PARTY_GAME_START_NOT, &ev );
+                CHECK( okGB, "P5a B GAME_START_NOT" );
+            }
+
+            // --- handoff into the Phase-4 room chain (host starts) ---
+            {
+                KEGS_STATE_CHANGE_GAME_START_REQ req{};
+                req.m_sWorldID = 63;
+                req.m_iDungeonID = 30040;
+                P5_Send( fdA, spiA, EGS_STATE_CHANGE_GAME_START_REQ, req );
+                bool okA1 = RecvUntil( fdA, spiA,
+                                       EGS_STATE_CHANGE_GAME_START_ACK, &ev );
+                bool okA2 = RecvUntil( fdA, spiA,
+                                       EGS_STATE_CHANGE_GAME_START_NOT, &ev );
+                bool okB = RecvUntil( fdB, spiB,
+                                      EGS_STATE_CHANGE_GAME_START_NOT, &ev );
+                size_t slots = 0;
+                if( okA2 )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_STATE_CHANGE_GAME_START_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    slots = notPkt.m_vecSlot.size();
+                }
+                CHECK( okA1 && okA2 && okB && slots == 2,
+                       "P5a GAME_START ACK+NOT (2 slots)" );
+
+                KEGS_GAME_LOADING_REQ lreq;
+                lreq.m_iLoadingProgress = 100;
+                lreq.m_iUnitLevel = 3;
+                P5_Send( fdA, spiA, EGS_GAME_LOADING_REQ, lreq );
+                P5_Send( fdB, spiB, EGS_GAME_LOADING_REQ, lreq );
+                bool okPA = RecvUntil( fdA, spiA, EGS_PLAY_START_NOT, &ev );
+                bool okPB = RecvUntil( fdB, spiB, EGS_PLAY_START_NOT, &ev );
+                CHECK( okPA && okPB, "P5a PLAY_START after 2x loading" );
+            }
+
+            // disconnect: room + party teardown happens server-side
+            ::close( fdA );
+            ::close( fdB );
+        }
+        else
+        {
+            if( fdA >= 0 ) ::close( fdA );
+            if( fdB >= 0 ) ::close( fdB );
+        }
+    }
+
+    // ---------------- P5b: personal trade with real ED transfer -------------
+    {
+        // re-seed (P5a may have run against the same rows)
+        P5_SqlExec( "UPDATE units SET ed=1000 WHERE nick='Villager1';" );
+        P5_SqlExec( "UPDATE units SET ed=500 WHERE nick='Villager2';" );
+
+        SpiType spiA = 0, spiB = 0;
+        int64_t uidA = 0, uidB = 0;
+        int fdA = P5_EnterField( "phase2user", "s3cret!", "Villager1",
+                                 spiA, uidA );
+        int fdB = P5_EnterField( "phase5userB", "b-secret!", "Villager2",
+                                 spiB, uidB );
+        CHECK( fdA >= 0 && fdB >= 0, "P5b both sessions in field" );
+
+        if( fdA >= 0 && fdB >= 0 )
+        {
+            KEvent ev;
+            uint64_t tradeUID = 0;
+
+            // --- request / accept ---
+            {
+                KEGS_REQUEST_TRADE_REQ req;
+                req.m_iUnitUID = uidB;
+                P5_Send( fdA, spiA, EGS_REQUEST_TRADE_REQ, req );
+                bool okA = RecvUntil( fdA, spiA, EGS_REQUEST_TRADE_ACK, &ev );
+                int code = -1;
+                if( okA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_REQUEST_TRADE_ACK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                }
+                CHECK( okA && code == 0, "P5b REQUEST_TRADE_ACK iOK==0" );
+                bool okB = RecvUntil( fdB, spiB, EGS_REQUEST_TRADE_NOT, &ev );
+                CHECK( okB, "P5b B REQUEST_TRADE_NOT" );
+
+                KEGS_REQUEST_TRADE_REPLY_NOT rep;
+                rep.m_iReceiverUID = uidA;   // inviter uid (client echo)
+                rep.m_bAccept = true;
+                P5_Send( fdB, spiB, EGS_REQUEST_TRADE_REPLY_NOT, rep );
+                bool okC1 = RecvUntil( fdA, spiA, EGS_CREATE_TRADE_NOT, &ev );
+                if( okC1 )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_CREATE_TRADE_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    tradeUID = (uint64_t)notPkt.m_iTradeUID;
+                }
+                bool okC2 = RecvUntil( fdB, spiB, EGS_CREATE_TRADE_NOT, &ev );
+                bool okI1 = RecvUntil( fdA, spiA, EGS_TRADE_USER_INFO_NOT, &ev );
+                bool okI2 = RecvUntil( fdB, spiB, EGS_TRADE_USER_INFO_NOT, &ev );
+                CHECK( okC1 && okC2 && okI1 && okI2 && tradeUID > 0,
+                       "P5b CREATE_TRADE + USER_INFO both sides" );
+            }
+
+            // --- ED offers (A: 1000->offer100, B: 500->offer50) ---
+            {
+                KEGS_UPDATE_TRADE_ED_REQ req;
+                req.m_iED = 100;
+                P5_Send( fdA, spiA, EGS_UPDATE_TRADE_ED_REQ, req );
+                bool okA1 = RecvUntil( fdA, spiA, EGS_UPDATE_TRADE_ED_ACK, &ev );
+                bool okA2 = RecvUntil( fdA, spiA, EGS_UPDATE_TRADE_ED_NOT, &ev );
+                bool okB = RecvUntil( fdB, spiB, EGS_UPDATE_TRADE_ED_NOT, &ev );
+                CHECK( okA1 && okA2 && okB, "P5b A ED offer 100" );
+
+                req.m_iED = 50;
+                P5_Send( fdB, spiB, EGS_UPDATE_TRADE_ED_REQ, req );
+                bool okB1 = RecvUntil( fdB, spiB, EGS_UPDATE_TRADE_ED_ACK, &ev );
+                bool okB2 = RecvUntil( fdB, spiB, EGS_UPDATE_TRADE_ED_NOT, &ev );
+                bool okA = RecvUntil( fdA, spiA, EGS_UPDATE_TRADE_ED_NOT, &ev );
+                CHECK( okB1 && okB2 && okA, "P5b B ED offer 50" );
+
+                // over-balance offer must be refused with ERR_TRADE_06
+                req.m_iED = 99999;
+                P5_Send( fdA, spiA, EGS_UPDATE_TRADE_ED_REQ, req );
+                bool ok = RecvUntil( fdA, spiA, EGS_UPDATE_TRADE_ED_ACK, &ev );
+                int code = -1;
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KPacketOK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                }
+                CHECK( ok && code == 263, "P5b ED overflow -> ERR_TRADE_06" );
+            }
+
+            // --- offer + approve on both sides -> COMPLETE with new ED ---
+            {
+                CHECK( SendSimple( fdA, spiA, EGS_OFFER_TRADE_REQ ),
+                       "P5b A OFFER" );
+                bool okA1 = RecvUntil( fdA, spiA, EGS_OFFER_TRADE_ACK, &ev );
+                bool okA2 = RecvUntil( fdA, spiA, EGS_OFFER_TRADE_NOT, &ev );
+                bool okB = RecvUntil( fdB, spiB, EGS_OFFER_TRADE_NOT, &ev );
+                CHECK( okA1 && okA2 && okB, "P5b A OFFER ACK+NOT" );
+
+                CHECK( SendSimple( fdB, spiB, EGS_OFFER_TRADE_REQ ),
+                       "P5b B OFFER" );
+                bool okB1 = RecvUntil( fdB, spiB, EGS_OFFER_TRADE_ACK, &ev );
+                bool okB2 = RecvUntil( fdB, spiB, EGS_OFFER_TRADE_NOT, &ev );
+                bool okA = RecvUntil( fdA, spiA, EGS_OFFER_TRADE_NOT, &ev );
+                CHECK( okB1 && okB2 && okA, "P5b B OFFER ACK+NOT" );
+
+                CHECK( SendSimple( fdA, spiA, EGS_APPROVE_TRADE_REQ ),
+                       "P5b A APPROVE" );
+                bool okAp1 = RecvUntil( fdA, spiA, EGS_APPROVE_TRADE_ACK, &ev );
+                bool okAp2 = RecvUntil( fdA, spiA, EGS_APPROVE_TRADE_NOT, &ev );
+                bool okApB = RecvUntil( fdB, spiB, EGS_APPROVE_TRADE_NOT, &ev );
+                CHECK( okAp1 && okAp2 && okApB, "P5b A APPROVE ACK+NOT" );
+
+                CHECK( SendSimple( fdB, spiB, EGS_APPROVE_TRADE_REQ ),
+                       "P5b B APPROVE" );
+                bool okBp1 = RecvUntil( fdB, spiB, EGS_APPROVE_TRADE_ACK, &ev );
+                bool okBp2 = RecvUntil( fdB, spiB, EGS_APPROVE_TRADE_NOT, &ev );
+                bool okCA = RecvUntil( fdA, spiA, EGS_TRADE_COMPLETE_NOT, &ev );
+                int edA = -1;
+                if( okCA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_TRADE_COMPLETE_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    edA = notPkt.m_iED;
+                }
+                bool okCB = RecvUntil( fdB, spiB, EGS_TRADE_COMPLETE_NOT, &ev );
+                int edB = -1;
+                if( okCB )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_TRADE_COMPLETE_NOT notPkt;
+                    ks.Get( notPkt );
+                    ks.EndReading();
+                    edB = notPkt.m_iED;
+                }
+                CHECK( okB1 && okB2 && okCA && okCB,
+                       "P5b B APPROVE + COMPLETE both" );
+                CHECK( edA == 950, "P5b A new ED == 1000-100+50 == 950" );
+                CHECK( edB == 550, "P5b B new ED == 500-50+100 == 550" );
+            }
+
+            ::close( fdA );
+            ::close( fdB );
+
+            // persisted to sqlite?
+            CHECK( P5_SqlED( "Villager1" ) == 950, "P5b sqlite Villager1 ed=950" );
+            CHECK( P5_SqlED( "Villager2" ) == 550, "P5b sqlite Villager2 ed=550" );
+        }
+        else
+        {
+            if( fdA >= 0 ) ::close( fdA );
+            if( fdB >= 0 ) ::close( fdB );
+        }
+    }
+
+    // ---------------- P5c: RT_PVP create + room list + pvp invite -----------
+    {
+        // Villager2 only exists after P5a created it -> (re)seed the level-3
+        // gate now that both unit rows are present
+        P5_SqlExec( "UPDATE units SET exp=1900 WHERE nick='Villager1';" );
+        P5_SqlExec( "UPDATE units SET exp=1900 WHERE nick='Villager2';" );
+
+        SpiType spi1 = 0, spi2 = 0;
+        int64_t uid1 = 0, uid2 = 0;
+        int fd1 = P5_EnterField( "phase2user", "s3cret!", "Villager1",
+                                 spi1, uid1 );
+        int fd2 = P5_EnterField( "phase5userB", "b-secret!", "Villager2",
+                                 spi2, uid2 );
+        CHECK( fd1 >= 0 && fd2 >= 0, "P5c both sessions in field" );
+
+        if( fd1 >= 0 && fd2 >= 0 )
+        {
+            KEvent ev;
+            uint64_t roomUID = 0;
+
+            // --- CREATE_ROOM RT_PVP (real path, Phase 5) ---
+            {
+                KEGS_CREATE_ROOM_REQ req;
+                req.m_bObserver = false;
+                req.m_RoomInfo.m_RoomType = 0;              // RT_PVP
+                req.m_RoomInfo.m_RoomName = L"duel";
+                req.m_RoomInfo.m_iPVPChannelClass =
+                    KPVPChannelInfo::PCC_PLAY;              // skips win-kill
+                req.m_RoomInfo.m_PVPGameType = 1;
+                req.m_RoomInfo.m_WinKillNum = 5;
+                req.m_RoomInfo.m_fPlayTime = 180.0f;
+                req.m_RoomInfo.m_MaxSlot = 4;
+                CHECK( P5_Send( fd1, spi1, EGS_CREATE_ROOM_REQ, req ),
+                       "P5c send CREATE_ROOM RT_PVP" );
+                bool ok = RecvUntil( fd1, spi1, EGS_CREATE_ROOM_ACK, &ev );
+                int code = -1;
+                size_t slots = 0;
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_CREATE_ROOM_ACK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                    slots = ack.m_vecSlot.size();
+                    roomUID = (uint64_t)ack.m_RoomInfo.m_RoomUID;
+                }
+                CHECK( ok && code == 0 && slots == 1 && roomUID > 0,
+                       "P5c CREATE_ROOM RT_PVP iOK==0" );
+            }
+
+            // --- ROOM_LIST pages the new room in ---
+            {
+                KEGS_ROOM_LIST_REQ req;
+                req.m_nViewPage = 1;
+                req.m_cPVPGameType = 0;
+                P5_Send( fd2, spi2, EGS_ROOM_LIST_REQ, req );
+                bool ok = RecvUntil( fd2, spi2, EGS_ROOM_LIST_ACK, &ev );
+                bool found = false;
+                unsigned total = 0;
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_ROOM_LIST_ACK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    total = ack.m_nTotalPage;
+                    for( const auto& r : ack.m_vRoomInfo )
+                        if( (uint64_t)r.m_RoomUID == roomUID )
+                            found = true;
+                }
+                CHECK( ok && found && total >= 1,
+                       "P5c ROOM_LIST contains the pvp room" );
+            }
+
+            // --- pvp channel list (level >= 3 seeded) + channel switch ---
+            {
+                CHECK( SendSimple( fd2, spi2, EGS_OPEN_PVP_ROOM_LIST_REQ ),
+                       "P5c send OPEN_PVP_ROOM_LIST" );
+                bool ok = RecvUntil( fd2, spi2, EGS_OPEN_PVP_ROOM_LIST_ACK, &ev );
+                int code = -1;
+                size_t chans = 0;
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_OPEN_PVP_ROOM_LIST_ACK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                    chans = ack.m_vecChannel.size();
+                }
+                CHECK( ok && code == 0 && chans >= 1,
+                       "P5c OPEN_PVP_ROOM_LIST channels" );
+
+                unsigned int ch = 3;
+                P5_Send( fd2, spi2, EGS_CHANGE_PVP_ROOM_LIST_REQ, ch );
+                ok = RecvUntil( fd2, spi2, EGS_CHANGE_PVP_ROOM_LIST_ACK, &ev );
+                CHECK( ok, "P5c CHANGE_PVP_ROOM_LIST ACK" );
+            }
+
+            // --- room owner invites the field player ---
+            {
+                KEGS_INVITE_PVP_ROOM_REQ req;
+                req.m_iUnitUID = uid2;
+                P5_Send( fd1, spi1, EGS_INVITE_PVP_ROOM_REQ, req );
+                bool okA = RecvUntil( fd1, spi1, EGS_INVITE_PVP_ROOM_ACK, &ev );
+                int code = -1;
+                std::wstring nick;
+                if( okA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_INVITE_PVP_ROOM_ACK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                    nick = ack.m_wstrNickName;
+                }
+                CHECK( okA && code == 0 && nick == L"Villager2",
+                       "P5c INVITE_PVP_ROOM_ACK nick" );
+                bool okB = RecvUntil( fd2, spi2, EGS_INVITE_PVP_ROOM_NOT, &ev );
+                CHECK( okB, "P5c B INVITE_PVP_ROOM_NOT" );
+            }
+
+            ::close( fd1 );
+            ::close( fd2 );
+        }
+        else
+        {
+            if( fd1 >= 0 ) ::close( fd1 );
+            if( fd2 >= 0 ) ::close( fd2 );
+        }
+    }
+}
+
 int main( int argc, char** argv )
 {
     const char* host = g_host;
@@ -1296,10 +2040,13 @@ int main( int argc, char** argv )
     // Phase 4
     Test_P4_DungeonRun();
 
+    // Phase 5
+    Test_P5_PartyTradePvp();
+
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

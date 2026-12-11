@@ -68,6 +68,9 @@ public:
     // MaxScore/MaxTotalRank kept as running maxima -- gup_* SP semantics).
     bool RecordDungeonClear( int64_t unitUid, int gameMode,
                              int maxScore, int maxRank );
+
+    // Phase 5: personal-trade ED settlement (units.ed transfer).
+    bool SetUnitED( int64_t unitUid, int64_t owner, int64_t ed );
     int CountDungeonClear( int64_t unitUid );
 
     bool LoadStatTable( const std::string& luaPath );

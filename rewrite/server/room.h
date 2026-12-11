@@ -108,7 +108,7 @@ public:
 
     // ---- FSM transitions (mirror ERM_ handler effects) --------------------
     // ERM_OPEN_DUNGEON_ROOM: INIT -> WAIT after creator enters.
-    void Opened() { m_state = RS_WAIT; }
+    void Opened() { m_state = RS_WAIT; m_info.m_RoomState = (char)RS_WAIT; }
     // ERM_STATE_CHANGE_GAME_START (S_WAIT + host + all ready): WAIT -> LOAD.
     // Returns false when the gate fails (caller answers ERR_ROOM_10).
     bool StartGame();
@@ -120,7 +120,7 @@ public:
     // ERM_END_GAME (S_PLAY + host): PLAY -> RESULT (KRoom::EndPlay).
     void EndPlay( int winTeam );
     // KRoom::EndGame: RESULT -> WAIT (used after the result screen).
-    void EndGameToWait() { m_state = RS_WAIT; }
+    void EndGameToWait() { m_state = RS_WAIT; m_info.m_RoomState = (char)RS_WAIT; }
 
     // ---- loading progress (GSUserRoomCommon SetLoadingProgress) -----------
     // Returns: 0 = still loading, 1 = progress updated (NOT to broadcast),
@@ -170,6 +170,8 @@ public:
     Room*    Find( uint64_t uid );
     void     Destroy( uint64_t uid );
     size_t   Count();
+    // Phase 5: EGS_ROOM_LIST_REQ paging (KRoomListManager snapshot).
+    std::vector<Room*> Snapshot();
 
 private:
     RoomManager() = default;

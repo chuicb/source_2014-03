@@ -353,6 +353,17 @@ bool UnitDB::RecordDungeonClear( int64_t unitUid, int gameMode,
     return Exec( sql );
 }
 
+bool UnitDB::SetUnitED( int64_t unitUid, int64_t owner, int64_t ed )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || ed < 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "UPDATE units SET ed=%lld WHERE unit_uid=%lld AND owner_uid=%lld;",
+              (long long)ed, (long long)unitUid, (long long)owner );
+    return Exec( sql );
+}
+
 int UnitDB::CountDungeonClear( int64_t unitUid )
 {
     std::lock_guard<std::recursive_mutex> lock( m_mutex );

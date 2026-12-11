@@ -1062,6 +1062,18 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 
 **Phase 4 偏離記錄**（詳見 `rewrite/PORTING.md` Phase 4 章）：STAGE_LOAD 的 NPC 清單為空（伺服器無地牢腳本，客戶端自併）、傷害/EXP 結算佔位（`PLAY_INFO_NOT` 收下不計、結算零值、dungeon_clear score/rank=0）、`game_mode` 暫存 DungeonIDAndDiff（GDungeonCode 對應 TODO）、KILLALLNPC 恆真、INTRUDE/SECRET/RESURRECT 等未達流程的必答包未實作、無大廳/房間列表（A1 單人目標）。
 
+### 已完成：Phase 5 Center/Global 程序內化——隊伍 / 交易 / PvP（`rewrite/server/`，2026-12-11）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| `server/wire5.*`（85 個線路結構） | ✅ 編譯+實測 | `tools/gen_phase5.py` 產生隊伍（INVITE/JOIN/LEAVE/READY/OPINION/GAME_START/LOADING）、交易（REQUEST/CREATE/UPDATE_ED/OFFER/APPROVE/COMPLETE/BREAK）、房間列表/PvP 大廳（ROOM_LIST、OPEN/CHANGE_PVP_ROOM_LIST、INVITE_PVP_ROOM）線路；NetError 全數以 g++ 探針驗真（`ERR_PARTY_03=209`、`ERR_CHANGE_PARTY_MIN_LEVEL_CHECK_FAILE=887` 等） |
+| `server/party.*` + `server/trade.*` | ✅ | `PartyManager`（邀請→加入→房主/準備/地牢選擇→遊戲開始的狀態與閘：房主 225、成員≥2 1021、全員 FIELD_MAP 223）+ `TradeManager`（請求→建立→ED 報價/審批→雙方 APPROVE 時 `SetUnitED` 結算 `ed−Aoff+Boff`，溢位 263、拒絕 276、斷線 DoBreakTrade） |
+| `server/session.*`（25 個 Phase-5 handler） | ✅ | 程序內模擬 Center/Global 轉發（A1 單伺服器決策）：隊伍廣播、`OPINION_CHECK_NOT`→全員回覆→RT_DUNGEON 建房接 P4 鏈、`LEAVE_PARTY_NOT`、ROOM_LIST 分頁（kPageNum=12）、OPEN_PVP 頻道 ACK、INVITE_PVP 雙向 |
+| 併發修正（雙工作階段實測浮現） | ✅ | ① `Session::SendEvent` 加 `m_sendMutex`——兩個 session 執行緒同時廣播會把整幀交錯寫進同一 socket（對端 `auth failed`、丟 PLAY_START）；② testclient 重組器改 per-fd（共用 `g_reasm` 污染雙連線）；③ `Room::Opened()/EndGameToWait()` 同步 `m_info.m_RoomState`（wire 狀態停在 RS_INIT）；④ 交易 pending 檢查改在接收方（`m_tradeReqFrom` 存於被邀請者） |
+| `rewrite/testclient/` Phase 5 | ✅ **47/47 PASS（合計 134/136，0 FAIL）** | `Test_P5_PartyTradePvp()` 三段：P5a 隊伍全生命週期（邀請→加入→READY/地牢選擇→OPINION→GAME_START→雙 loading→PLAY_START→交接 P4 一局）、P5b 交易（ED 1000/500→950/550 + sqlite 驗證）、P5c PvP（建 RT_PVP 房→ROOM_LIST→OPEN_PVP 頻道→INVITE_PVP 雙向）；fresh-DB 全套 136/136 |
+
+**Phase 5 偏離記錄**（詳見 `rewrite/PORTING.md` Phase 5 章）：無真實 Center/Global 程序（轉發程序內）、ROOM_LIST 僅列活著的 RT_PVP 房（原始 RLT_* 靜態列表未抽取）、隊伍地牢最低等級檢查略過（887 已記錄未使用）、PCC_PLAY 跳過勝殺/時間驗證、物品交換僅解析不搬倉（ED 結算為測試範圍）。
+
 
 
 ### 下一步（方案 A1 路線圖）
@@ -1070,6 +1082,6 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 2. **Phase 2 ✅（2026-12-11）**：認證鏈完成——`EGS_VERIFY_ACCOUNT_REQ/ACK` TWHK 線路 + SQLite 帳庫（`P_MUser_SEL_Auth` 語意）+ FSM/重複登入/注入防護，18/18 子測試 PASS；**偏離記錄**：獨立伺服器首登自動建帳（原 TWHK 由 Nexon 帳號方供應）、GS↔LoginServer 內部 hop 改為程序內呼叫（僅客戶端線路需相容）；待補：ChannelServer 頻道列表
 3. **Phase 3 ✅（2026-12-11）**：進村鏈完成——`STATE_CHANGE_SERVER_SELECT → CURRENT_TIME → SELECT_SERVER_SET → MY_UNIT → CREATE/SELECT_UNIT(NOT_1..5) → STATE_CHANGE_FIELD → FIELD_LOADING_COMPLETE → S_FIELD_MAP` + UDP PORT_CHECK 回音；39/39 子測試 PASS；**偏離記錄**：狀態閘/暱稱位元/地圖檢查/程序內 join/空物品負載（見 `rewrite/PORTING.md`）；待補：頻道列表 FIELD_MAP 變體、場上同步、以原 x2.exe 實測對拍
 4. **Phase 4 ✅（2026-12-11）**：地牢一局遊完成——Room FSM（WAIT/LOAD/PLAY/RESULT）+ 進度表路由（30040 sub0→sub1→stage1→CT_GAME）+ 佔位傷害結算（`PLAY_INFO_NOT` 收下不計）+ SQLite schema 第一批（`accounts/units/dungeon_clear`，`dbo.GDungeonClear` 欄位原樣，END_GAME 寫入）；87/87 子測試 PASS；**偏離記錄**：空 NPC 清單/零值結算/未達流程必答包未實作（見 `rewrite/PORTING.md`）；待補：GDungeonCode 對應、原 x2.exe 對拍
-5. **Phase 5**：Center/Global（隊伍/PvP/交易）→ 評估啟動 Client 重寫
+5. **Phase 5 ✅（2026-12-11）**：Center/Global 程序內化完成——隊伍（邀請/加入/離開/房主/準備/地牢選擇/OPINION/GAME_START 接 P4 鏈）+ 個人交易（ED 結算含 sqlite 驗證）+ PvP 大廳（房間列表/開房/頻道/邀請）；47/47 子測試 PASS（全套 134–136、0 FAIL）；**偏離記錄**：無真實 Center/Global、RT_PVP 房列表外缺席、最低等級檢查略過（見 `rewrite/PORTING.md`）；**併發修正**：SendEvent 鎖、per-fd 重組器、Room wire 狀態同步、交易 pending 接收方檢查；下一步：**評估啟動 Client 重寫**
 
 *報告完成日期：2026-12-11。所有統計值可由本 repo 重跑腳本復現；驗證 #1–#15 的原始操作記錄見對話歷史。*
