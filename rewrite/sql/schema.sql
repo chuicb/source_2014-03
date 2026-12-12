@@ -52,8 +52,11 @@ CREATE INDEX IF NOT EXISTS idx_units_owner ON units(owner_uid);
 -- [MaxScore] int NOT NULL
 -- [MaxTotalRank] tinyint NOT NULL
 -- [RegDate] smalldatetime NOT NULL
--- game_mode currently stores DungeonIDAndDiff() (30040+difficulty);
--- mapping to dbo.GDungeonCode codes is TODO.
+-- game_mode stores GameMode per original GDungeonClear semantics: base
+-- dungeon id + DL_* digit (id%10; DL_NORMAL=0/1/2) and a clear registers
+-- every lower difficulty as its own row (GSUserDungeon.cpp fall-through).
+-- dbo.GDungeonCode turned out to be only a Code->Name dictionary, so there
+-- is no separate code mapping to implement.
 CREATE TABLE IF NOT EXISTS dungeon_clear (
     unit_uid       INTEGER NOT NULL,
     game_mode      INTEGER NOT NULL,

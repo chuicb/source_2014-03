@@ -319,8 +319,16 @@ ranking …) — migrate per phase as their handlers land.
    data has zeroed `KDungeonUnitResultInfo`, `mapHaveExp=false`, EXP/ED not
    granted (rides on `PLAY_INFO_NOT`, accepted and ignored; stats land in
    the dungeon log in the original). dungeon_clear score/rank stored as 0.
-3. **`game_mode` in dungeon_clear stores `DungeonIDAndDiff()`** — mapping
-   to `dbo.GDungeonCode` codes is TODO (no Code list extracted yet).
+3. **`game_mode` follows original `GDungeonClear.GameMode` semantics**
+   (recon 2026-12-11): base dungeon id + DL_* digit (`id % 10`,
+   DL_NORMAL=0/DL_HARD=1/DL_EXPERT=2, `X2Dungeon.h:26`); a WIN records
+   every difficulty ≤ the cleared one as its own row (the deliberate
+   fall-through switch in `GSUserDungeon.cpp:933/966/996`), tutorial
+   ids (39000-39999) record raw. `dbo.GDungeonCode` turned out to be
+   only a `{Code, Name}` dictionary — no mapping needed. The
+   `GetRequireDungeonID` predecessor gate is **not** enforced (dungeon
+   data lives in client KOMs; deviation from `GSUserDungeon.cpp:901`).
+   Score/rank remain 0 until result scoring lands (deviation #2).
 4. **KILLALLNPC is a tautology** (`bResult=true`) — no server-side NPC
    validation; `NPC_CREATE` uids are allocated but never simulated.
 5. **CREATE_TUTORIAL accepts only IsSinglePlayDungeon ids** (30040/30041/

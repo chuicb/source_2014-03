@@ -2524,21 +2524,47 @@ void Session::HandleEndGame( KEvent& ev )
     room->EndPlay( req.m_iWinTeam );         // PLAY -> RESULT
 
     // Phase 4 SQLite schema: persist the run (GDungeonClear row per unit).
-    // gameMode = DungeonIDAndDiff (GDungeonCode mapping is a TODO);
-    // score/rank are placeholders until the result scoring is implemented.
-    if( m_unitDB )
+    // Original GSUserDungeon.cpp:886-1010 semantics for GameMode:
+    //  - only on a WIN (m_bDungeonClear == true; our END_GAME_REQ only
+    //    carries m_iWinTeam, clear <=> RED wins -- same flag as m_bIsWin);
+    //  - GameMode = base dungeon id + DL_* digit (difficulty = id % 10,
+    //    DL_NORMAL=0 / DL_HARD=1 / DL_EXPERT=2, X2Dungeon.h:26);
+    //  - clearing a difficulty ALSO registers every lower difficulty
+    //    (the switch at GSUserDungeon.cpp:933/966/996 deliberately falls
+    //    through with no breaks: expert -> rows base+2, base+1, base+0);
+    //  - tutorial dungeons (39000-39999) record the raw id only;
+    //  - the GetRequireDungeonID predecessor gate is skipped -- dungeon
+    //    data lives in the client KOMs (PORTING.md deviation).
+    // score/rank remain placeholders until result scoring is implemented;
+    // the upsert keeps running maxima like the original SPs.
+    if( m_unitDB && req.m_iWinTeam == TN_RED_V )
     {
+        const int gameMode = room->DungeonIDAndDiff();
+        const bool tutorial = ( gameMode >= 39000 && gameMode <= 39999 );
+        const int difficulty = tutorial ? 0 : ( gameMode % 10 );
+        const int base = tutorial ? gameMode : ( gameMode - difficulty );
+        int rows = 0;
         for( const KRoomSlotInfo& s : room->SlotWireList() )
         {
             if( s.m_kRoomUserInfo.m_nUnitUID <= 0 ) continue;
-            m_unitDB->RecordDungeonClear(
-                s.m_kRoomUserInfo.m_nUnitUID,
-                room->DungeonIDAndDiff(),
-                0 /*maxScore placeholder*/,
-                0 /*maxTotalRank placeholder: unranked*/ );
+            for( int d = 0; d <= difficulty; ++d )
+            {
+                m_unitDB->RecordDungeonClear(
+                    s.m_kRoomUserInfo.m_nUnitUID, base + d,
+                    0 /*maxScore placeholder*/,
+                    0 /*maxTotalRank placeholder: unranked*/ );
+                ++rows;
+            }
         }
-        fprintf( stderr, "[sess %llu] dungeon_clear recorded (%d rows)\n",
-                 (unsigned long long)m_id, room->Occupied() );
+        fprintf( stderr,
+                 "[sess %llu] dungeon_clear recorded (%d rows, gameMode=%d base=%d diff=%d%s)\n",
+                 (unsigned long long)m_id, rows, gameMode, base, difficulty,
+                 tutorial ? " tutorial" : "" );
+    }
+    else if( m_unitDB )
+    {
+        fprintf( stderr, "[sess %llu] dungeon_clear skipped (loss, winTeam=%d)\n",
+                 (unsigned long long)m_id, req.m_iWinTeam );
     }
 
     // Room.cpp:683 EndPlay -> ERM_END_GAME_NOT
