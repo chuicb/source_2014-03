@@ -1084,6 +1084,14 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 
 
 
+### 已完成：A1 線路真值——原 x2.exe 版本字串（2026-12-11）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| CONNECT 版本對拍素材 | ✅ | 從素材倉庫抓 `data/x2.exe`（14,793,728 B, PE/MZ）掃字串；證據鏈：原 server `GSUserFunction.cpp:4305` 比對 `GetMainVersion()` ← 部署 INI `[Version] Service Version`；原 client `X2Main.cpp:6940 SetClientVersion_LUA` ← `Config_HK_SERVICE.lua`（HK 版字串池實證）；`KVersionCounter/KVC_Imp.cpp:157` 同一趟蓋章兩邊（`g_pMain:SetClientVersion_LUA(` + `Main Version =`）→ 兩值構造上相等 |
+| 真值 = `V4.0313.3` | ✅ | `KncWX2Server/GameServer/config/TW/config_gs.ini`（HK 用 TW 目錄）`V4.MMDD.R` = 2014-03-13 build；JP `V4.0312.3`、CN/US `V4.0226.x`、EU `V4.0219.12` 佐證格式；舊 `YYYYMMDD_x`（2007）是工具範例非線路值 |
+| 全線改正 | ✅ | 修正前全線猜值 `20140313`（原版客戶端會吃 `iOK=3 ERR_CONNECT_00`）→ `server/main.cpp` 預設 `--version`、`testclient`、`entry.ts PROTOCOL_VERSION`、`e2e.ts` 全改 `V4.0313.3`；重建後全套回歸綠（golden、e2e TCP+WS、e2e:p5 TCP+WS、testclient Phase1–5、build）；證據鏈全文見 `rewrite/PORTING.md` §A1 |
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）

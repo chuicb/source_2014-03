@@ -77,7 +77,9 @@ this; a header-only definition breaks the multi-TU link.
 
 ### Integration test (both green)
 
-1. `build/rewrite_server --port 9410 --version 20140313 --udp-port 9411 --channel 3`
+1. `build/rewrite_server --port 9410 --version V4.0313.3 --udp-port 9411 --channel 3`
+   (version default in `main.cpp` is the A1 wire truth — TW/HK
+   `config_gs.ini` Service Version, see §A1 version note)
 2. `build/rewrite_testclient` → handshake (SPI + SA), client `Insert` regenerates
    its SPI (keys shared — mirrors `X2ServerProtocol/Socket/Session.cpp:523`), server
    decrypts by session SPI (embedded SPI ignored, as `Session.cpp:347` does),
@@ -442,3 +444,43 @@ Run recipe: server from **repo root**
 `./rewrite/build/rewrite_server --db rewrite/elsword.db --udp-port 9411`
 (the echo test hardcodes UDP 9411), testclient from `rewrite/`
 `./build/rewrite_testclient` (EXIT 0 = all green).
+
+## A1 wire truth — original x2.exe version string (2026-12-11)
+
+The CONNECT gate compares `KEGS_CONNECT_REQ.m_wstrVersion` against the
+server's main version (`GSUserFunction.cpp:4305` → `KBaseServer::GetMainVersion()`,
+which under `SERV_GAME_SERVER_VERSION_DETAIL` reads the deployment INI
+`[Version] Internal/OpenTest/Service Version`, keys in
+`BaseServer.cpp:598-600`). The client side sends whatever
+`g_pMain:SetClientVersion_LUA(...)` put in `m_ClientVersion`
+(`X2Lib/X2Main.cpp:6940`; loaded from `Config_HK_SERVICE.lua` for the HK
+service build — `GetWstrBasicConfigFile`, X2Main.cpp:2139+). The
+`KVersionCounter` tool stamps **both** files with the same value in one
+pass (`KVC_Imp.cpp:157`: tag `g_pMain:SetClientVersion_LUA(` for the client
+config, `Main Version =` for `config_gs.ini`), so the strings match by
+construction.
+
+Ground truth for our baseline (repo `kaze170/Els_HK_2014-03-13`, HK uses
+the TW config folder):
+
+| region ini (`KncWX2Server/GameServer/config/*/config_gs.ini`) | Service Version |
+|---|---|
+| **TW (HK)** | **`V4.0313.3`** ← V4.MMDD.R = 2014-03-13 build |
+| JP | `V4.0312.3` |
+| CN / US | `V4.0226.4` / `V4.0226.5` |
+| EU | `V4.0219.12` |
+
+Before this discovery the whole stack used the guessed literal `20140313`
+(derived from the snapshot date) — the original client would have been
+rejected with `iOK=3 ERR_CONNECT_00`. Corrected everywhere:
+`server/main.cpp` (default `--version`), `testclient.cpp` `VERSION`,
+client `proto/entry.ts` `PROTOCOL_VERSION`, `e2e.ts` `VERSION`. The old
+`YYYYMMDD_x` format seen in `KncTools/KVersionCounter/Config.lua` is the
+2007-era example shipped with the tool, not the 2014 wire value.
+
+Client binary: fetched from the material repo
+(`kaze170/Els_HK_2014-03-13` `data/x2.exe`, 14,793,728 B, PE/MZ) — scanned
+for version strings; the exe's wide-string pool confirms the HK build
+(`Config_HK_SERVICE.lua`, `SetClientVersion_LUA`, `Static_Client_Version`
+UI control) but the value itself lives in the KOM-packed Config lua, which
+is consistent with the INI ground truth above via the KVC lockstep.

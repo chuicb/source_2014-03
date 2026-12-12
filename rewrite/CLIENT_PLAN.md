@@ -148,3 +148,10 @@ run) — the protocol and state machine are the contract; art is data.
   (the live DB). From the repo root it creates a stray empty `elsword.db`
   and every sqlite check fails with `no such table: units` (observed
   2026-12-11; stray file removed).
+- A1 version wire truth (2026-12-11): the stack previously guessed the
+  CONNECT version literal `20140313` from the snapshot date; the original
+  x2.exe actually sends `V4.0313.3` (TW/HK `config_gs.ini` Service Version,
+  lockstep-stamped with the client `Config_HK_SERVICE.lua` by
+  KVersionCounter — full evidence chain in PORTING.md §A1). Corrected in
+  `server/main.cpp`, `testclient`, `entry.ts`, `e2e.ts`; full battery green
+  on the wire-truth value.

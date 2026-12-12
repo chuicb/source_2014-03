@@ -40,7 +40,11 @@ int main( int argc, char** argv )
     int port = 9410;
     int udpPort = 0;
     int channel = 1;
-    std::string version = "20140313";
+    // A1 wire truth: KncWX2Server/GameServer/config/TW/config_gs.ini
+    // [Version] Service Version = V4.0313.3 (HK uses config/TW/); the
+    // original client sends it from Config_HK_SERVICE.lua SetClientVersion_LUA
+    // (KVersionCounter stamps both sides with the same value).
+    std::string version = "V4.0313.3";
     std::string dbPath = "elsword.db";
     bool autoCreate = true;
     std::string serverAddr = "127.0.0.1";

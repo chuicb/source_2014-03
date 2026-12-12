@@ -22,7 +22,8 @@ import {
   writeKEGS_STATE_CHANGE_FIELD_REQ,
 } from "./wire.js";
 
-export const PROTOCOL_VERSION = "20140313";
+// A1 wire truth: TW/HK GameServer config_gs.ini Service Version (V4.MMDD.R)
+export const PROTOCOL_VERSION = "V4.0313.3";
 
 export function payloadOf(build: (w: Writer) => void): { data: Uint8Array; compressed: boolean } {
   const w = new Writer();

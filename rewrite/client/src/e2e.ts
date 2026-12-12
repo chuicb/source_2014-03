@@ -74,7 +74,7 @@ import {
 
 const HOST = process.env.GS_HOST ?? "127.0.0.1";
 const PORT = Number(process.env.GS_PORT ?? 9410);
-const VERSION = "20140313";
+const VERSION = "V4.0313.3"; // wire truth: config_gs.ini Service Version (A1)
 
 let failures = 0;
 function check(name: string, ok: boolean, detail = ""): void {
