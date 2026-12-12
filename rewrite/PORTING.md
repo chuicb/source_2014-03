@@ -1276,3 +1276,92 @@ e2e:p5 / e2e:field / build 全綠。
 `./build/rewrite_testclient` → **324 PASS / 0 FAIL**（P10 段 32 checks）；
 `a1_audit` 27/0；`npx tsc --noEmit` 0；golden / art7/7 / e2e / e2e:p5 /
 e2e:field / build 全綠。
+
+## Phase 11 — 裝備 stat 加成（GetEquippedStat / CalcCommonItemStat，2026-12-12）
+
+原版 stat鏈：`GetRoomUserInfo`（GSUserFunction.cpp:11547）依房型分派
+`CalculatePvpUnitStat`(:12033) / `CalculateDungeonUnitStat`(:12136) → 內部呼叫
+`m_kInventory.GetEquippedStat`（Inventory.cpp:2198）→ 每件 E_EQUIP 裝備走
+`CXSLCharacterStatTable::CalcCommonItemStat`（XSLCharacterStatTable.cpp:246，
+A/B/C 三表公式）或 flat `m_Stat` 路徑。本章 port 此核心並接到所有 KStat 填充點。
+
+### 真值（recon）
+
+- **CharacterStatTable.lua**（A/B/C 三表）：從 **kaze170/Els_HK_2014-03-13
+  `data/data036.kom`** 抓出（`gh api contents` + `kom.py` 解 Algorithm=2：
+  `keyc_decode`（XORCRC，seed=檔名）→ zlib → 內層為 KOG patched LuaJIT bytecode
+  magic `1b4b4c81`，改 `1b4c4a01` 後以 lupa/luajit20 執行 dump）→ 明文重建為
+  **`rewrite/tools/data/CharacterStatTable.src.lua`**（committed，gen 輸入）。
+  列結構 = TDT 序（TDT_TYPE=1..TDT_HP=6）：`{enum, atkP, defP, atkM, defM, hp}`。
+  EQIP 5 列（WEAPON_HAND/BODY/LEG/HAND/FOOT）、CHARACTER 9 UT、SECOND_CLASS
+  23 二轉（= 全部二轉，故「class 在表中」⇔ IsSecondChangeJob）。
+- **公式**（XSLCharacterStatTable.cpp:329/:348，float 原樣、ROUND=floor(x+0.5)）：
+  `CalcAtkDefStat(A,B,C,D=UseLevel,E=RelLV)`：cal1=A+A*(D+E-1)*0.15；cal2=B*0.8；
+  cal3=B*(D+E-1)*0.0225；result=floor(C*(cal1-cal2-cal3)+0.5)。
+  `CalcHPStat`：cal1=A+A*(D-1)*0.15；cal2=B；cal3=B*(D-1)*0.15；
+  cal4=(E/10)*(cal1-cal2-cal3)；result=floor(C*cal4+0.5)。
+  A=GetAData（二轉 class 表否則 type 表）、B=type 表、C=EP 表；RelLV =
+  sockets(0, defer) + templet `m_Stat_Relation_Level` bytes。
+- **GetEquippedStat 順序**（Inventory.cpp:2215-2460）：E_EQUIP 0..20 迴圈 →
+  skips：PT_ENDURANCE&&endurance<=0、enchant<0、templet null、level<UseLevel →
+  setID 收集（defer）→ IsCommonItem（= rel 任一非0，XSLItemManager.cpp:322）？
+  CalcCommonItemStat（+sockets rel defer）: flat `m_Stat` int 截斷 →
+  template socket option（defer）→ enchant rate（enchant恒0→1）→ item/random
+  socket options（defer）→ set bonus（defer）。
+- **Item.lua** 新欄位：`m_Stat = {partial floats}`（37311 件）與
+  `m_Stat_Relation_Level = {partial bytes}`（單行/多行兩格式）→ gen 抽取。
+- **PVP resize**（CalculatePvpUnitStat）：PCC_PLAY+default：每 stats =
+  `(int)lv1 + (int)((base-lv1)*0.1f)`；equip atk/def ×0.1（HP 不縮）、skill/guild
+  ×0.1（=0）；HP 終式 = `(int)(lv1.hp*2.7f) + (int)((equipHP+base.hp-lv1.hp)*0.6f)`
+  （base HP 賦值行在原版被註解掉）。PCC_FREE/TOURNAMENT：只 lv1（HP ×4.5、
+  無 equip）。PCC_NONE：僅 log。
+- **填充點（原版）**：KUnitInfo.m_kStat（SELECT_UNIT :4742）＝**僅 base**
+  （不加 equip，本實作維持不變）；KRoomUserInfo 全站 = GetRoomUserInfo 分派。
+
+### 實作
+
+- **gen_phase9**：`--char-stat-lua` 解析三表（enum 值走既有 flag-resolved
+  ep/ut/uc enum）→ emit `CharStatRow` + `StatTableRow_{eqip,character,second}[]`
+  + `FindEqipStat/FindUnitTypeStat/FindClassStat`；ItemTemplet +12 欄
+  （statHP/AtkP/AtkM/DefP/DefM、rel×5、isCommon）→ Items[] 26 欄；wanted 加
+  10040201（P11 golden）。regen ✓ 1365 templets（606 common）。
+- **session**：`CalcAtkDefStatP11/CalcHPStatP11/CalcCommonItemStatP11`
+  （anon ns，公式 float 原樣）；`Session::GetEquippedAddStat`（E_EQUIP 列 +
+  skip 規則 + flat/common 分支）；`Session::FillRoomUserStat(out, roomType,
+  channelClass)`（PVP resize / dungeon plain 分派）→ 接5 站：PVP create
+  （RT_PVP+req channel）、tutorial create（RT_DUNGEON，原 :2184 明示）、
+  JOIN_ROOM（依 room type）、party-open（RT_DUNGEON）、ROOM NOT（Phase10
+  站，依 room type+channel）。
+- testclient **P11**（19 checks）：wipe+exp3900→lv4、debug-buy 63000/10040201/
+  2004000、tutorial room、以「equip NOT − unequip NOT」全量 delta 斷言：
+  ring HP+1200（flat）、common weapon **AtkP+393 / AtkM+535**（CalcAtkDefStat
+  golden，A==B 首轉 → HP delta 0）、flat weapon AtkP+209/AtkM+285、
+  unequip 還原 base。
+
+### 偏離記錄（Phase 11 D）
+
+- **D11-1** sockets 全套（item/random/template `GetSocketOptionStat`、%
+  option 系統、`kAddStatRelLevel`）＝0 傳入（templet 自帶 RelLV 仍套用）。
+- **D11-2** set bonus（m_SetID → GetSetItem/GetEquippedSetItemCount）未做
+  （m_SetID 未解析）。
+- **D11-3** enchant-rate 表（GetEnchantRate）未搬：enchant 恆0→rate=1
+  （identity）；非0 enchant 不可達。
+- **D11-4** title / pet / skill / guild stat 貢獻＝0（各系統未實作）；
+  dungeon path = base + equip only。
+- **D11-5** PVP resize 已實作（PLAY/default、FREE/TOURNAMENT lv1-only）但
+  **無 golden 測試**（P5c 只覆蓋 fill 不斷言值）；dungeon path 有 golden。
+  Multiply* 原始 header 不在樹內 → 以 `(int)((float)v*f)` trunc 假設（D11-5b）。
+- **D11-6** `CHAR_LEVEL_UP` stat refresh NOT（:8393）未發；等級變更於下次
+  fill 生效。
+- **D11-7** `GetEquippedStatOnlyGMWeapon`（GM weapon）、Valentine ring 的
+  dungeon-ID gate、bIsDungeon socket 區分（sockets defer 連帶）未做。
+- **D11-8** CharacterStatTable = **HK 2014-03-13** client（kaze data036）；
+  TW 同期值假設一致（未驗）。KUnitInfo（SELECT_UNIT）維持 base-only＝原版。
+- **D11-9** original LIF/CHECK 失敗路徑（A/B/C 表缺列）→ 我們跳過該件裝備
+  （log-free continue）。
+
+### Phase 11 test results (all green)
+
+`./build/rewrite_testclient` → **346 PASS / 0 FAIL**（P10 32 + P11 19）；
+`a1_audit` 27/0；`npx tsc --noEmit` 0；golden / art7/7 / e2e / e2e:p5 /
+e2e:field / build 全綠。

@@ -2993,6 +2993,167 @@ static void Test_P10_Equip()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 11: equipped-item stat bonuses (KInventory::GetEquippedStat +
+// CXSLCharacterStatTable::CalcCommonItemStat). Every ROOM NOT carries the
+// FULL stat block, so the equip contribution is the exact delta between an
+// equipped and an unequipped NOT -- no need to know the character's base.
+// Goldens: ring 63000 = flat HP+1200; common weapon 10040201 (rel 7/4/4,
+// EP_WEAPON_HAND, UT_ARME first job -> A == B) = AtkP+393 / AtkM+535 via
+// CalcAtkDefStat/CalcHPStat; flat weapon 2004000 = AtkP+209 / AtkM+285.
+static void Test_P11_Stat()
+{
+    printf( "\n[P11] equipped stat bonuses (flat + common item paths)\n" );
+    // fresh inventory so leftover P10 rows cannot skew the deltas
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid = "
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    P5_SqlExec( "UPDATE units SET exp=3900 WHERE nick='Villager1';" );
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P11 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P11 field + unit uid" );
+
+    int ringC = -1, ringS = -1, cwC = -1, cwS = -1, fwC = -1, fwS = -1;
+    {
+        KEGS_BUY_ED_ITEM_REQ req;
+        req.m_bDebug = true;
+        req.m_sPeriod = 0;
+        req.m_mapItem[63000] = 1;       // ring: flat m_Stat HP 1200
+        req.m_mapItem[10040201] = 1;    // common weapon (rel 7/4/4)
+        req.m_mapItem[2004000] = 1;     // flat weapon atk 209 / 285
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P11 debug BUY ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_BUY_ED_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && ack.m_vecInventorySlotInfo.size() == 3,
+                   "P11 BUY vec==3 (debug)" );
+            for( const auto& it : ack.m_vecInventorySlotInfo )
+            {
+                const int iid = it.m_kItemInfo.m_iItemID;
+                if( iid == 63000 ) {
+                    ringC = it.m_cSlotCategory; ringS = it.m_sSlotID;
+                } else if( iid == 10040201 ) {
+                    cwC = it.m_cSlotCategory; cwS = it.m_sSlotID;
+                } else if( iid == 2004000 ) {
+                    fwC = it.m_cSlotCategory; fwS = it.m_sSlotID;
+                }
+            }
+            CHECK( ringS >= 0 && cwS >= 0 && fwS >= 0,
+                   "P11 BUY slots assigned" );
+        }
+    }
+    if( !ok ) { ::close( fd ); return; }
+
+    auto changeSlot = [&]( int fc, int fs, int tc, int ts ) -> bool {
+        KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ req;
+        req.m_cFromSlotType = (char)fc;
+        req.m_iFromSlotID = fs;
+        req.m_cToSlotType = (char)tc;
+        req.m_iToSlotID = ts;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, req );
+        return SendEvent( fd, spi, q ) &&
+               RecvEvent( fd, spi, ev ) &&
+               ev.m_usEventID == EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK;
+    };
+    auto roomStat = [&]( KStat& out ) -> bool {
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT )
+            return false;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT n;
+        ks.Get( n );
+        ks.EndReading();
+        out = n.m_kGameStat;
+        return true;
+    };
+
+    // ---- tutorial room (RT_DUNGEON) ----
+    {
+        KEGS_CREATE_TUTORIAL_ROOM_REQ creq{};
+        creq.m_RoomInfo.m_RoomType = 1;
+        creq.m_RoomInfo.m_iDungeonID = 30040;
+        creq.m_RoomInfo.m_DifficultyLevel = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, creq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CREATE_TUTORIAL_ROOM_ACK, &ev );
+        CHECK( ok, "P11 CREATE_TUTORIAL ACK" );
+    }
+    if( !ok ) { ::close( fd ); return; }
+
+    KStat sRingOn, sBase, sCwOn, sCwOff, sFwOn, sFwOff;
+
+    // ring: flat HP +1200, no atk/def
+    ok = changeSlot( ringC, ringS, 9, 17 ) && roomStat( sRingOn );
+    CHECK( ok, "P11 ring equip NOT" );
+    ok = changeSlot( 9, 17, ringC, ringS ) && roomStat( sBase );
+    CHECK( ok, "P11 ring unequip NOT (base)" );
+    CHECK( sRingOn.m_iBaseHP - sBase.m_iBaseHP == 1200,
+           "P11 ring flat m_Stat: HP +1200" );
+    CHECK( sRingOn.m_iAtkPhysic == sBase.m_iAtkPhysic &&
+           sRingOn.m_iAtkMagic == sBase.m_iAtkMagic &&
+           sRingOn.m_iDefPhysic == sBase.m_iDefPhysic &&
+           sRingOn.m_iDefMagic == sBase.m_iDefMagic,
+           "P11 ring contributes no atk/def" );
+
+    // common weapon: CalcCommonItemStat golden (A==B first job)
+    ok = changeSlot( cwC, cwS, 9, 9 ) && roomStat( sCwOn );
+    CHECK( ok, "P11 common weapon equip NOT" );
+    CHECK( sCwOn.m_iAtkPhysic - sBase.m_iAtkPhysic == 393,
+           "P11 common weapon AtkP +393 (CalcAtkDefStat golden)" );
+    CHECK( sCwOn.m_iAtkMagic - sBase.m_iAtkMagic == 535,
+           "P11 common weapon AtkM +535 (CalcAtkDefStat golden)" );
+    CHECK( sCwOn.m_iBaseHP == sBase.m_iBaseHP &&
+           sCwOn.m_iDefPhysic == sBase.m_iDefPhysic &&
+           sCwOn.m_iDefMagic == sBase.m_iDefMagic,
+           "P11 common weapon HP/def deltas 0 (rel 0 + C=0 slots)" );
+    ok = changeSlot( 9, 9, cwC, cwS ) && roomStat( sCwOff );
+    CHECK( ok && sCwOff.m_iBaseHP == sBase.m_iBaseHP &&
+           sCwOff.m_iAtkPhysic == sBase.m_iAtkPhysic &&
+           sCwOff.m_iAtkMagic == sBase.m_iAtkMagic &&
+           sCwOff.m_iDefPhysic == sBase.m_iDefPhysic &&
+           sCwOff.m_iDefMagic == sBase.m_iDefMagic,
+           "P11 common weapon unequip restores base" );
+
+    // flat weapon
+    ok = changeSlot( fwC, fwS, 9, 9 ) && roomStat( sFwOn );
+    CHECK( ok, "P11 flat weapon equip NOT" );
+    CHECK( sFwOn.m_iAtkPhysic - sBase.m_iAtkPhysic == 209 &&
+           sFwOn.m_iAtkMagic - sBase.m_iAtkMagic == 285 &&
+           sFwOn.m_iBaseHP == sBase.m_iBaseHP &&
+           sFwOn.m_iDefPhysic == sBase.m_iDefPhysic &&
+           sFwOn.m_iDefMagic == sBase.m_iDefMagic,
+           "P11 flat weapon m_Stat: AtkP +209 / AtkM +285" );
+    ok = changeSlot( 9, 9, fwC, fwS ) && roomStat( sFwOff );
+    CHECK( ok && sFwOff.m_iAtkPhysic == sBase.m_iAtkPhysic &&
+           sFwOff.m_iAtkMagic == sBase.m_iAtkMagic,
+           "P11 flat weapon unequip restores base" );
+
+    KEGS_LEAVE_ROOM_REQ lreq{};
+    KEvent q2;
+    q2.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+    ok = SendEvent( fd, spi, q2 ) &&
+         RecvUntil( fd, spi, EGS_LEAVE_ROOM_ACK, &ev );
+    CHECK( ok, "P11 LEAVE_ROOM ACK" );
+
+    ::close( fd );
+    printf( "[P11] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -3184,13 +3345,16 @@ int main( int argc, char** argv )
     // Phase 10 (after P5: shares its account/unit; exp pre-set to 3900)
     Test_P10_Equip();
 
+    // Phase 11 (fresh inventory + room NOT stat deltas)
+    Test_P11_Stat();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

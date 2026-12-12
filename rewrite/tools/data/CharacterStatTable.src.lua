@@ -1,0 +1,60 @@
+-- CharacterStatTable.lua (HK client 2014-03-13) -- plaintext reconstruction.
+--
+-- Provenance: kaze170/Els_HK_2014-03-13 data/data036.kom, entry
+-- "CharacterStatTable.lua" (Algorithm=2 = XORCRC keyc_decode + zlib, inner
+-- payload = KOG-patched LuaJIT bytecode magic 1b4b4c81, executed with the
+-- magic patched to 1b4c4a01 under lupa/luajit20; tables dumped verbatim and
+-- re-serialized below).  Row layout is positional and matches
+-- XSLCharacterStatTable.h TABLE_DATA_TYPE (TDT_TYPE=1 .. TDT_HP=6):
+--   { <enum>, ATK_PHYSIC, DEF_PHYSIC, ATK_MAGIC, DEF_MAGIC, HP }
+-- Column order therefore: atkP, defP, atkM, defM, hp.
+--
+-- Only 5 EQIP rows exist in the 2014-03 client (the 2013 common-item system
+-- covers weapon/defence slots only); CHARACTER has 9 unit types, SECOND_CLASS
+-- has all 23 second-job classes.
+
+EQIP_POSITION_RELATIVE_STAT_TABLE = {
+  { EQIP_POSITION.EP_WEAPON_HAND,   1,    0,    1,    0,    0.1 },
+  { EQIP_POSITION.EP_DEFENCE_BODY,  0.03, 0.3,  0,    0.25, 0.35 },
+  { EQIP_POSITION.EP_DEFENCE_LEG,   0,    0.25, 0.05, 0.3,  0.3 },
+  { EQIP_POSITION.EP_DEFENCE_HAND,  0.05, 0.2,  0,    0.25, 0.1 },
+  { EQIP_POSITION.EP_DEFENCE_FOOT,  0,    0.25, 0.03, 0.2,  0.15 },
+}
+
+CHARACTER_RELATIVE_STAT_TABLE = {
+  { UNIT_TYPE.UT_ELSWORD, 450, 100, 370, 83, 11250 },
+  { UNIT_TYPE.UT_ARME,    360, 85,  490, 108, 9500 },
+  { UNIT_TYPE.UT_LIRE,    390, 93,  420, 105, 10000 },
+  { UNIT_TYPE.UT_RAVEN,   430, 103, 380, 83, 11250 },
+  { UNIT_TYPE.UT_EVE,     380, 108, 470, 75, 10500 },
+  { UNIT_TYPE.UT_CHUNG,   440, 108, 380, 88, 10000 },
+  { UNIT_TYPE.UT_ARA,     440, 103, 370, 90, 10500 },
+  { UNIT_TYPE.UT_ELESIS,  450, 100, 370, 83, 11250 },
+  { UNIT_TYPE.UT_ADD,     380, 88,  480, 103, 9500 },
+}
+
+SECOND_CLASS_RELATIVE_STAT_TABLE = {
+  { UNIT_CLASS.UC_ELSWORD_LORD_KNIGHT,    500, 112, 400, 90, 12250 },
+  { UNIT_CLASS.UC_ELSWORD_RUNE_SLAYER,    490, 110, 430, 92, 11750 },
+  { UNIT_CLASS.UC_ELSWORD_INFINITY_SWORD, 510, 102, 410, 97, 12000 },
+  { UNIT_CLASS.UC_ELESIS_GRAND_MASTER,    500, 112, 400, 90, 12250 },
+  { UNIT_CLASS.UC_ELESIS_BLAZING_HEART,   490, 110, 430, 92, 11750 },
+  { UNIT_CLASS.UC_ARME_ELEMENTAL_MASTER,  390, 92,  530, 117, 11000 },
+  { UNIT_CLASS.UC_ARME_VOID_PRINCESS,     400, 95,  540, 115, 10500 },
+  { UNIT_CLASS.UC_ARME_DIMENSION_WITCH,   430, 97,  500, 110, 11000 },
+  { UNIT_CLASS.UC_LIRE_WIND_SNEAKER,      430, 100, 460, 115, 11250 },
+  { UNIT_CLASS.UC_LIRE_GRAND_ARCHER,      420, 100, 480, 115, 11000 },
+  { UNIT_CLASS.UC_LIRE_NIGHT_WATCHER,     440, 105, 470, 110, 10750 },
+  { UNIT_CLASS.UC_RAVEN_BLADE_MASTER,     480, 112, 410, 90, 12500 },
+  { UNIT_CLASS.UC_RAVEN_RECKLESS_FIST,    470, 110, 430, 92, 12250 },
+  { UNIT_CLASS.UC_RAVEN_VETERAN_COMMANDER,460, 112, 430, 95, 12000 },
+  { UNIT_CLASS.UC_EVE_CODE_NEMESIS,       420, 115, 510, 85, 11750 },
+  { UNIT_CLASS.UC_EVE_CODE_EMPRESS,       440, 115, 480, 85, 12000 },
+  { UNIT_CLASS.UC_EVE_BATTLE_SERAPH,      410, 115, 520, 87, 11500 },
+  { UNIT_CLASS.UC_CHUNG_IRON_PALADIN,     500, 117, 400, 92, 11500 },
+  { UNIT_CLASS.UC_CHUNG_DEADLY_CHASER,    470, 112, 440, 97, 11250 },
+  { UNIT_CLASS.UC_CHUNG_TACTICAL_TROOPER, 460, 110, 440, 100, 11500 },
+  { UNIT_CLASS.UC_ARA_SAKRA_DEVANAM,      480, 115, 400, 97, 11750 },
+  { UNIT_CLASS.UC_ARA_YAMA_RAJA,          460, 110, 420, 105, 11500 },
+  { UNIT_CLASS.UC_ADD_LUNATIC_PSYKER,     400, 92,  530, 115, 11000 },
+}

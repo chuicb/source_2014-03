@@ -109,6 +109,10 @@ private:
     void HandleChangeInventorySlotItem( KEvent& ev );   // GSUserInventory.cpp:760
     void SendUpdateChangeEquippedItem(                  // GSUserFunction.cpp:9370
         const std::vector<KInventoryItemInfo>& vec );
+    // Phase 11: equipped-item stat bonuses (GetEquippedStat /
+    // CalcCommonItemStat) feeding every KRoomUserInfo / ROOM NOT stat fill.
+    bool GetEquippedAddStat( UnitDB::StatRow& add );
+    void FillRoomUserStat( KStat& out, int roomType, int pvpChannelClass );
     void HandleStateChangeField( KEvent& ev );          // GSUserField.cpp:42
     void HandleFieldLoadingComplete( KEvent& ev );      // GSUserField.cpp:395
 

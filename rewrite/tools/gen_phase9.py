@@ -276,6 +276,33 @@ def parse_item_templets(item_lua, wanted):
             return bool(mm) and mm.group(1).lower() == "true"
         period = gsym("m_PeriodType", "PT_INFINITY")
         itype = gsym("m_ItemType", "IT_NONE")
+        # Phase 11: flat m_Stat (5 floats, partial keys -> 0) and
+        # m_Stat_Relation_Level (5 bytes, partial -> 0; any non-zero makes
+        # the templet a "common item" -- XSLItemManager.cpp:322-328).
+        stat = {k: 0.0 for k in
+                ("hp", "atkP", "atkM", "defP", "defM")}
+        sm = re.search(r"m_Stat\s*=\s*\{([^}]*)\}", block)
+        if sm:
+            for key, dst in (("m_fBaseHP", "hp"), ("m_fAtkPhysic", "atkP"),
+                             ("m_fAtkMagic", "atkM"),
+                             ("m_fDefPhysic", "defP"),
+                             ("m_fDefMagic", "defM")):
+                mm = re.search(rf"{key}\s*=\s*(-?\d+(?:\.\d+)?)",
+                               sm.group(1))
+                if mm:
+                    stat[dst] = float(mm.group(1))
+        rel = {k: 0 for k in ("hp", "atkP", "atkM", "defP", "defM")}
+        rm = re.search(r"m_Stat_Relation_Level\s*=\s*\{([^}]*)\}", block,
+                       re.S)
+        if rm:
+            for key, dst in (("m_byBaseHPRelLV", "hp"),
+                             ("m_byAtkPhysicRelLV", "atkP"),
+                             ("m_byAtkMagicRelLV", "atkM"),
+                             ("m_byDefPhysicRelLV", "defP"),
+                             ("m_byDefMagicRelLV", "defM")):
+                mm = re.search(rf"{key}\s*=\s*(\d+)", rm.group(1))
+                if mm:
+                    rel[dst] = int(mm.group(1))
         out[iid] = {
             "price": gi("m_Price", 0),
             "quantity": gi("m_Quantity", 0),
@@ -291,7 +318,47 @@ def parse_item_templets(item_lua, wanted):
             "fashion": gb("m_bFashion"),
             "noEquip": gb("m_bNoEquip"),
             "pcBang": gb("m_bIsPcBang"),
+            # Phase 11: stat data for GetEquippedStat
+            "stat": stat,
+            "rel": rel,
+            "isCommon": any(rel.values()),
         }
+    return out
+
+
+def parse_char_stat_table(path, ep_enum, ut_enum, uc_enum):
+    """CharacterStatTable.lua -> three {key: (atkP,defP,atkM,defM,hp)} maps.
+
+    Rows are positional (TDT_TYPE=1 .. TDT_HP=6):
+    { ENUM_NS.SYMBOL, atkP, defP, atkM, defM, hp }.
+    """
+    text = read(path)
+    out = {}
+    for tname, enum_map, ns in (
+            ("EQIP_POSITION_RELATIVE_STAT_TABLE", ep_enum,
+             "EQIP_POSITION"),
+            ("CHARACTER_RELATIVE_STAT_TABLE", ut_enum, "UNIT_TYPE"),
+            ("SECOND_CLASS_RELATIVE_STAT_TABLE", uc_enum,
+             "UNIT_CLASS")):
+        m = re.search(re.escape(tname) + r"\s*=\s*\{(.*?)\n\}", text, re.S)
+        if not m:
+            sys.exit(f"char stat table {tname} not found in {path}")
+        rows = {}
+        for rm in re.finditer(
+                r"\{\s*([A-Za-z_]\w*)\.([A-Za-z_]\w*)\s*,([^}]*)\}", m.group(1),
+                re.S):
+            rns, sym, rest = rm.group(1), rm.group(2), rm.group(3)
+            if rns != ns:
+                sys.exit(f"{tname}: bad namespace {rns}.{sym}")
+            if sym not in enum_map:
+                sys.exit(f"{tname}: unknown symbol {ns}.{sym}")
+            nums = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", rest)]
+            if len(nums) != 5:
+                sys.exit(f"{tname}: row {sym} has {len(nums)} values")
+            rows[enum_map[sym]] = tuple(nums)
+        if not rows:
+            sys.exit(f"{tname}: no rows parsed")
+        out[tname] = rows
     return out
 
 
@@ -317,11 +384,16 @@ def main():
                     help="client Item.lua (rage123450/hk Debug/Data/Item.lua)")
     ap.add_argument("--shop-lua", default="/tmp/ShopItem.lua",
                     help="ClientScript/Major/ShopItem.lua")
+    ap.add_argument("--char-stat-lua",
+                    default=os.path.join(
+                        REPO, "rewrite/tools/data/CharacterStatTable.src.lua"),
+                    help="CharacterStatTable.lua (HK 2014-03-13 plaintext)")
     ap.add_argument("--out",
                     default=os.path.join(REPO, "rewrite/server/phase9_data.h"))
     args = ap.parse_args()
 
-    for p in (args.drop_table, args.static_table, args.item_lua, args.shop_lua):
+    for p in (args.drop_table, args.static_table, args.item_lua,
+              args.shop_lua, args.char_stat_lua):
         if not os.path.exists(p):
             sys.exit(f"missing input: {p}")
 
@@ -338,6 +410,9 @@ def main():
     for _d, items in statics:
         wanted.update(i for i, _ in items)
     wanted.update((127000, 127010, 127020))  # EDI_BRONZE/SILVER/GOLD_ED
+    # Phase 11 test fixtures (P11 stat deltas): common weapon for UT_ARME
+    # (UseLevel 4, rel 7/4/4 -> CalcCommonItemStat golden) + flat weapon.
+    wanted.update((10040201,))
     templets = parse_item_templets(args.item_lua, wanted)
 
     missing = wanted - set(templets)
@@ -364,12 +439,17 @@ def main():
     usecond_enum = parse_enum("KncWX2Server/Common/X2Data/XSLItem.h",
                               "USE_CONDITION")
     down_pairs, base_pairs, type_pairs = parse_class_maps()
+    # Phase 11: CXSLCharacterStatTable data (HK 2014-03-13 client).
+    char_stat = parse_char_stat_table(args.char_stat_lua,
+                                      ep_enum, ut_enum, uc_enum)
 
     L = []
     L.append("// AUTO-GENERATED by rewrite/tools/gen_phase9.py -- do not edit.")
     L.append("// Phase 9 drop pipeline + item templets + NPC-shop catalog.")
     L.append("// Phase 10: equip fields on ItemTemplet + inventory/equip enums")
     L.append("// + BaseSlotSize + CXSLUnit class-grade maps (TWHK flags).")
+    L.append("// Phase 11: ItemTemplet stat/StatRelationLevel fields +")
+    L.append("// CXSLCharacterStatTable (A/B/C) for GetEquippedStat.")
     L.append("// Sources: ServerResource/TW/DropTable.lua + StaticDropTable.lua")
     L.append("// (KDropTable lua API), client Item.lua templet subset,")
     L.append("// ClientScript/Major/ShopItem.lua (server npc-sell set = SALE_ITEM")
@@ -418,6 +498,18 @@ def main():
     L.append("    bool fashion;       // m_bFashion")
     L.append("    bool noEquip;       // m_bNoEquip")
     L.append("    bool pcBang;        // m_bIsPcBang (ST_PC_BANG gate)")
+    # Phase 11: stat payloads for KInventory::GetEquippedStat
+    L.append("    float statHP;       // m_Stat.m_fBaseHP (flat path)")
+    L.append("    float statAtkP;     // m_Stat.m_fAtkPhysic")
+    L.append("    float statAtkM;     // m_Stat.m_fAtkMagic")
+    L.append("    float statDefP;     // m_Stat.m_fDefPhysic")
+    L.append("    float statDefM;     // m_Stat.m_fDefMagic")
+    L.append("    uint8_t relHP;      // m_Stat_Relation_Level bytes")
+    L.append("    uint8_t relAtkP;")
+    L.append("    uint8_t relAtkM;")
+    L.append("    uint8_t relDefP;")
+    L.append("    uint8_t relDefM;")
+    L.append("    bool isCommon;      // any rel != 0 (XSLItemManager:322)")
     L.append("};")
     L.append("")
 
@@ -505,6 +597,48 @@ def main():
     emit_class_map("UnitClassBaseGrade", base_pairs, "uc")
     emit_class_map("UnitClassToUnitType", type_pairs, "ut")
 
+    # ---- Phase 11: CXSLCharacterStatTable (CharacterStatTable.lua) ----
+    L.append("// CXSLCharacterStatTable KCharStatData -- HK client"
+             " 2014-03-13 CharacterStatTable.lua")
+    L.append("// (tools/data/CharacterStatTable.src.lua); columns follow"
+             " TDT order minus the enum:")
+    L.append("// atkP, defP, atkM, defM, hp.")
+    L.append("struct CharStatRow {")
+    L.append("    float atkP, defP, atkM, defM, hp;")
+    L.append("};")
+    L.append("")
+    for tname, title in (
+            ("EQIP_POSITION_RELATIVE_STAT_TABLE",
+             "EQIP_POSITION_RELATIVE_STAT_TABLE (per-equip-position C)"),
+            ("CHARACTER_RELATIVE_STAT_TABLE",
+             "CHARACTER_RELATIVE_STAT_TABLE (per-unit-type B)"),
+            ("SECOND_CLASS_RELATIVE_STAT_TABLE",
+             "SECOND_CLASS_RELATIVE_STAT_TABLE (per-2nd-job A)")):
+        L.append(f"// {title}.")
+        L.append(f"struct StatTableRow_{tname.split('_')[0].lower()} "
+                 "{ int key; CharStatRow v; };")
+        rows = char_stat[tname]
+        L.append(f"inline const StatTableRow_{tname.split('_')[0].lower()} "
+                 f"{tname}[] = {{")
+        for key in sorted(rows):
+            a, d, am, dm, hp = rows[key]
+            L.append(f"    {{ {key}, {{ {a:g}, {d:g}, {am:g}, {dm:g},"
+                     f" {hp:g} }} }},")
+        L.append("};")
+        L.append("")
+
+    def emit_stat_finder(fn, tname):
+        rowt = f"StatTableRow_{tname.split('_')[0].lower()}"
+        L.append(f"inline const CharStatRow* {fn}(int key) {{")
+        L.append(f"    for (const {rowt}& r : {tname})")
+        L.append("        if (r.key == key) return &r.v;")
+        L.append("    return nullptr;")
+        L.append("}")
+        L.append("")
+    emit_stat_finder("FindEqipStat", "EQIP_POSITION_RELATIVE_STAT_TABLE")
+    emit_stat_finder("FindUnitTypeStat", "CHARACTER_RELATIVE_STAT_TABLE")
+    emit_stat_finder("FindClassStat", "SECOND_CLASS_RELATIVE_STAT_TABLE")
+
     # ---- weighted item lists (flat storage, pointers into it)
     flat_items = []   # list of Weighted dicts per owner
     def emit_weighted(name, pairs):
@@ -574,11 +708,16 @@ def main():
             if sym not in table:
                 sys.exit(f"item {iid}: unknown {key} symbol {sym!r}")
         fl = lambda b: "true" if b else "false"
+        s, r = t["stat"], t["rel"]
         L.append(
             f"    {{ {iid}, {t['price']}, {t['quantity']}, {t['endurance']},"
             f" {p}, {it}, {t['useLevel']}, {uc}, {ut}, {ucl}, {ep},"
             f" {fl(t['fashion'])}, {fl(t['noEquip'])},"
-            f" {fl(t['pcBang'])} }},")
+            f" {fl(t['pcBang'])},"
+            f" {s['hp']:g}, {s['atkP']:g}, {s['atkM']:g},"
+            f" {s['defP']:g}, {s['defM']:g},"
+            f" {r['hp']}, {r['atkP']}, {r['atkM']}, {r['defP']},"
+            f" {r['defM']}, {fl(t['isCommon'])} }},")
     L.append("};")
     L.append("")
 

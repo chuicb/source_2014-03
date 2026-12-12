@@ -1,6 +1,7 @@
 #include "session.h"
 
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <sys/socket.h>
@@ -3403,6 +3404,9 @@ void Session::HandleCreateRoom( KEvent& ev )
         ui.m_wstrIP = PeerIp();
         ui.m_usPort = 0;
         ui.m_ucLevel = (unsigned char)m_charLevel;
+        // Phase 11: CalculatePvpUnitStat dispatch (GSUserFunction.cpp:11671).
+        FillRoomUserStat( ui.m_kGameStat, 0 /* RT_PVP */,
+                          req.m_RoomInfo.m_iPVPChannelClass );
 
         const int slot = room->Enter( m_id, m_charUID, ui );
         if( slot < 0 )
@@ -3514,18 +3518,9 @@ void Session::HandleCreateTutorialRoom( KEvent& ev )
     ui.m_wstrIP = PeerIp();
     ui.m_usPort = 0;
     ui.m_ucLevel = (unsigned char)m_charLevel;
-    if( m_unitDB )
-    {
-        UnitDB::StatRow st;
-        if( m_unitDB->GetUnitStat( m_charClass, m_charLevel, st ) )
-        {
-            ui.m_kGameStat.m_iBaseHP = st.hp;
-            ui.m_kGameStat.m_iAtkPhysic = st.atkP;
-            ui.m_kGameStat.m_iAtkMagic = st.atkM;
-            ui.m_kGameStat.m_iDefPhysic = st.defP;
-            ui.m_kGameStat.m_iDefMagic = st.defM;
-        }
-    }
+    // Phase 11: GetRoomUserInfo stat fill -- single-open dungeon passes
+    // RT_DUNGEON explicitly (GSUserFunction.cpp:2184).
+    FillRoomUserStat( ui.m_kGameStat, 1 /* RT_DUNGEON */, 0 );
 
     const int slot = room->Enter( m_id, m_charUID, ui );
     if( slot < 0 )
@@ -3611,6 +3606,9 @@ void Session::HandleJoinRoom( KEvent& ev )
     ui.m_wstrNickName = m_charName;
     ui.m_wstrIP = PeerIp();
     ui.m_ucLevel = (unsigned char)m_charLevel;
+    // Phase 11: GetRoomUserInfo stat fill by the joined room's type.
+    FillRoomUserStat( ui.m_kGameStat, room->Info().m_RoomType,
+                      room->Info().m_iPVPChannelClass );
 
     const int slot = room->Enter( m_id, m_charUID, ui );
     if( slot < 0 )
@@ -5713,18 +5711,10 @@ void Session::SendUpdateChangeEquippedItem(
                 KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT::CEPT_CHANGE_EQUIP;
             n.m_UnitUID = m_charUID;
             n.m_vecInventorySlotInfo = equip;
-            if ( m_unitDB != nullptr )
-            {
-                UnitDB::StatRow st;
-                if ( m_unitDB->GetUnitStat( m_charClass, m_charLevel, st ) )
-                {
-                    n.m_kGameStat.m_iBaseHP = st.hp;
-                    n.m_kGameStat.m_iAtkPhysic = st.atkP;
-                    n.m_kGameStat.m_iAtkMagic = st.atkM;
-                    n.m_kGameStat.m_iDefPhysic = st.defP;
-                    n.m_kGameStat.m_iDefMagic = st.defM;
-                }
-            }
+            // Phase 11: base + equipped (CalculateDungeon/PvpUnitStat
+            // dispatch through FillRoomUserStat).
+            FillRoomUserStat( n.m_kGameStat, roomType,
+                              room->Info().m_iPVPChannelClass );
             n.m_iEquippedTitleID = 0;
             BroadcastToRoom( room, EGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT, n );
             fprintf( stderr, "[sess %llu] EQUIPPED_ROOM_NOT type=%d\n",
@@ -5733,6 +5723,203 @@ void Session::SendUpdateChangeEquippedItem(
         // RT_SQUARE / others: original logs "이상한 방 타입" and sends
         // nothing -- no square/trade rooms exist in the rewrite.
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 11: equipped-item stat bonuses -- KInventory::GetEquippedStat
+// (Inventory.cpp:2198) + CXSLCharacterStatTable::CalcCommonItemStat
+// (XSLCharacterStatTable.cpp:246), consumed through the GetRoomUserInfo
+// stat fills (GSUserFunction.cpp:11547 -> CalculatePvp/DungeonUnitStat).
+// Deferred with the rewrite (PORTING Phase 11 D-notes): item/random/template
+// socket options, set bonuses, enchant-rate table (enchant is always 0 ->
+// identity), title/pet/skill/guild stat (all absent) and the level-up
+// stat-refresh NOT.
+namespace {
+
+// XSLCharacterStatTable.cpp:329/:348 -- formula-exact float ports
+// (ROUND = floor(x + 0.5)).
+int CalcAtkDefStatP11( float fSecondJobStat, float fUnitTypeStat,
+                       float fEquipPosStat, float fUseLevel,
+                       float fItemAddLv )
+{
+    float fCal1 = fSecondJobStat +
+                  fSecondJobStat * ( fUseLevel + fItemAddLv - 1.f ) * 0.15f;
+    float fCal2 = fUnitTypeStat * 0.8f;
+    float fCal3 = fUnitTypeStat * ( fUseLevel + fItemAddLv - 1.f ) * 0.0225f;
+    float fCal4 = fEquipPosStat * ( fCal1 - fCal2 - fCal3 );
+    return static_cast<int>( ::floorf( fCal4 + 0.5f ) );
+}
+
+int CalcHPStatP11( float fSecondJobStat, float fUnitTypeStat,
+                   float fEquipPosStat, float fUseLevel, float fItemAddLv )
+{
+    float fCal1 = fSecondJobStat +
+                  fSecondJobStat * ( fUseLevel - 1.f ) * 0.15f;
+    float fCal2 = fUnitTypeStat;
+    float fCal3 = fUnitTypeStat * ( fUseLevel - 1.f ) * 0.15f;
+    float fCal4 = ( fItemAddLv / 10.f ) * ( fCal1 - fCal2 - fCal3 );
+    float fCal5 = fEquipPosStat * fCal4;
+    return static_cast<int>( ::floorf( fCal5 + 0.5f ) );
+}
+
+// CXSLCharacterStatTable::CalcCommonItemStat (XSLCharacterStatTable.cpp:246):
+// A = 2nd-job class row when the class is in SECOND_CLASS (GetAData ==
+// IsSecondChangeJob) else the unit-type row; B = unit-type row; C =
+// equip-position row. Socket-added RelLevel is 0 (sockets deferred) --
+// the templet's own m_Stat_Relation_Level bytes are folded in here.
+bool CalcCommonItemStatP11( const Phase9::ItemTemplet& t, int unitType,
+                            int unitClass, UnitDB::StatRow& out )
+{
+    const Phase9::CharStatRow* b = Phase9::FindUnitTypeStat( unitType );
+    const Phase9::CharStatRow* a = Phase9::FindClassStat( unitClass );
+    if ( a == nullptr )
+        a = b;   // first job: GetAData falls back to the type row
+    const Phase9::CharStatRow* c = Phase9::FindEqipStat( t.eqipPosition );
+    if ( a == nullptr || b == nullptr || c == nullptr )
+        return false;   // original LIF-fails + skips; we drop the item
+    const float d = static_cast<float>( t.useLevel );
+    out.hp   = CalcHPStatP11( a->hp, b->hp, c->hp, d,
+                              static_cast<float>( t.relHP ) );
+    out.atkP = CalcAtkDefStatP11( a->atkP, b->atkP, c->atkP, d,
+                                  static_cast<float>( t.relAtkP ) );
+    out.atkM = CalcAtkDefStatP11( a->atkM, b->atkM, c->atkM, d,
+                                  static_cast<float>( t.relAtkM ) );
+    out.defP = CalcAtkDefStatP11( a->defP, b->defP, c->defP, d,
+                                  static_cast<float>( t.relDefP ) );
+    out.defM = CalcAtkDefStatP11( a->defM, b->defM, c->defM, d,
+                                  static_cast<float>( t.relDefM ) );
+    return true;
+}
+
+}   // namespace
+
+// KInventory::GetEquippedStat (Inventory.cpp:2198) over this unit's
+// ST_E_EQUIP rows: skip rules (endurance / broken / level gate), flat
+// m_Stat path vs common-item CalcCommonItemStat path, enchant rate = 1
+// (enchant always 0 in the rewrite). Sockets/sets deferred.
+bool Session::GetEquippedAddStat( UnitDB::StatRow& add )
+{
+    add = UnitDB::StatRow{};
+    if ( m_unitDB == nullptr )
+        return false;
+    std::vector<UnitDB::ItemRow> rows;
+    if ( !m_unitDB->GetUnitItems( m_charUID, rows ) )
+        return false;
+    const int unitType = Phase9::UnitClassToUnitType( m_charClass );
+    for ( const UnitDB::ItemRow& row : rows )
+    {
+        if ( row.slotCategory != Phase9::ST_E_EQUIP )
+            continue;
+        if ( row.slotId < 0 ||
+             row.slotId >= Phase9::BaseSlotSize( Phase9::ST_E_EQUIP ) )
+            continue;
+        const Phase9::ItemTemplet* t = Phase9::FindItem( row.itemId );
+        if ( t == nullptr )
+            continue;
+        // PT_ENDURANCE rows with no durability give no stat
+        // (Inventory.cpp:2241 -- m_cUsageType == PT_ENDURANCE).
+        if ( t->periodType == 1 && row.endurance <= 0 )
+            continue;
+        if ( row.enchant < 0 )             // unusable item
+            continue;
+        if ( m_charLevel < t->useLevel )   // level gate (:2266)
+            continue;
+        UnitDB::StatRow item{};
+        if ( t->isCommon )
+        {
+            if ( !CalcCommonItemStatP11( *t, unitType, m_charClass, item ) )
+                continue;
+        }
+        else
+        {
+            item.hp   = static_cast<int>( t->statHP );
+            item.atkP = static_cast<int>( t->statAtkP );
+            item.atkM = static_cast<int>( t->statAtkM );
+            item.defP = static_cast<int>( t->statDefP );
+            item.defM = static_cast<int>( t->statDefM );
+        }
+        // enchant rate: GetEnchantRate(enchant) -- level 0 is the identity
+        // and non-zero enchant levels are unreachable (D-note).
+        add.hp   += item.hp;
+        add.atkP += item.atkP;
+        add.atkM += item.atkM;
+        add.defP += item.defP;
+        add.defM += item.defM;
+    }
+    return true;
+}
+
+// GetRoomUserInfo stat fill (GSUserFunction.cpp:11547 dispatch):
+//  - RT_PVP: CalculatePvpUnitStat (:12033) -- PCC_PLAY/default resizes the
+//    level gap x0.1 + equips x0.1 (HP NOT resized, final 2.7/0.6 formula);
+//    PCC_FREE/TOURNAMENT send level-1 stats only (HP x4.5, no equip).
+//  - everything else: CalculateDungeonUnitStat plain path (:12136) =
+//    base(GetUnitStat) + equipped add (skill/guild/title/pet are 0 here).
+void Session::FillRoomUserStat( KStat& out, int roomType,
+                                int pvpChannelClass )
+{
+    out.Init();
+    if ( m_unitDB == nullptr )
+        return;
+    UnitDB::StatRow base{};
+    m_unitDB->GetUnitStat( m_charClass, m_charLevel, base );
+
+    if ( roomType == 0 /* RT_PVP */ )
+    {
+        UnitDB::StatRow lv1{};
+        m_unitDB->GetUnitStat( m_charClass, 1, lv1 );
+        if ( pvpChannelClass == KPVPChannelInfo::PCC_FREE ||
+             pvpChannelClass == KPVPChannelInfo::PCC_TOURNAMENT )
+        {
+            out.m_iBaseHP    = static_cast<int>(
+                static_cast<float>( lv1.hp ) * 4.5f );
+            out.m_iAtkPhysic = lv1.atkP;
+            out.m_iAtkMagic  = lv1.atkM;
+            out.m_iDefPhysic = lv1.defP;
+            out.m_iDefMagic  = lv1.defM;
+            return;
+        }
+        UnitDB::StatRow eq{};
+        GetEquippedAddStat( eq );
+        // (int)(lv1) + (int)((base - lv1) * 0.1f) per stat -- the
+        // original subtracts in int first, then resizes.
+        out.m_iAtkPhysic = lv1.atkP + static_cast<int>(
+            static_cast<float>( base.atkP - lv1.atkP ) * 0.1f );
+        out.m_iAtkMagic  = lv1.atkM + static_cast<int>(
+            static_cast<float>( base.atkM - lv1.atkM ) * 0.1f );
+        out.m_iDefPhysic = lv1.defP + static_cast<int>(
+            static_cast<float>( base.defP - lv1.defP ) * 0.1f );
+        out.m_iDefMagic  = lv1.defM + static_cast<int>(
+            static_cast<float>( base.defM - lv1.defM ) * 0.1f );
+        // skill (0) + guild (0) x0.1 already zero; equips: atk/def x0.1,
+        // HP added raw (MultiplyAttPhysic x4 skips HP in the original).
+        out.m_iAtkPhysic += static_cast<int>(
+            static_cast<float>( eq.atkP ) * 0.1f );
+        out.m_iAtkMagic  += static_cast<int>(
+            static_cast<float>( eq.atkM ) * 0.1f );
+        out.m_iDefPhysic += static_cast<int>(
+            static_cast<float>( eq.defP ) * 0.1f );
+        out.m_iDefMagic  += static_cast<int>(
+            static_cast<float>( eq.defM ) * 0.1f );
+        out.m_iBaseHP    += eq.hp;
+        // Final HP (GSUserFunction.cpp:12104): the base-HP assignment is
+        // commented out in the original, so only equip HP flows in here.
+        const int iTotalCalcBaseHP = out.m_iBaseHP + base.hp;
+        out.m_iBaseHP = static_cast<int>(
+            static_cast<float>( lv1.hp ) * 2.7f ) +
+            static_cast<int>(
+                ( static_cast<float>( iTotalCalcBaseHP ) -
+                  static_cast<float>( lv1.hp ) ) * 0.6f );
+        return;
+    }
+
+    UnitDB::StatRow eq{};
+    GetEquippedAddStat( eq );
+    out.m_iBaseHP    = base.hp + eq.hp;
+    out.m_iAtkPhysic = base.atkP + eq.atkP;
+    out.m_iAtkMagic  = base.atkM + eq.atkM;
+    out.m_iDefPhysic = base.defP + eq.defP;
+    out.m_iDefMagic  = base.defM + eq.defM;
 }
 
 // EGS_CHANGE_DUNGEON_DIFFICULTY_REQ (typedef int, room UI, host only) ->
@@ -6511,18 +6698,8 @@ void Session::HandlePartyOpinionReply( KEvent& ev )
         ui.m_wstrIP          = s->PeerIp();
         ui.m_usPort          = 0;
         ui.m_ucLevel         = (unsigned char)s->m_charLevel;
-        if( s->m_unitDB != nullptr )
-        {
-            UnitDB::StatRow st;
-            if( s->m_unitDB->GetUnitStat( s->m_charClass, s->m_charLevel, st ) )
-            {
-                ui.m_kGameStat.m_iBaseHP     = st.hp;
-                ui.m_kGameStat.m_iAtkPhysic  = st.atkP;
-                ui.m_kGameStat.m_iAtkMagic   = st.atkM;
-                ui.m_kGameStat.m_iDefPhysic  = st.defP;
-                ui.m_kGameStat.m_iDefMagic   = st.defM;
-            }
-        }
+        // Phase 11: party-open dungeon room stat fill (RT_DUNGEON).
+        s->FillRoomUserStat( ui.m_kGameStat, 1 /* RT_DUNGEON */, 0 );
         const int slot = room->Enter( s->m_id, s->m_charUID, ui );
         if( slot < 0 )
         {
