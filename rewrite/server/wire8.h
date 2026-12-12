@@ -519,6 +519,18 @@ struct KEGS_OPEN_RANDOM_ITEM_ACK
 };
 SERIALIZE_DEFINE_TAG( KEGS_OPEN_RANDOM_ITEM_ACK, eTAG_USERCLASS );
 
+// Phase 13: EGS_REPAIR_ITEM_REQ (ClientPacket.h:3686) -- the list of
+// item uids to repair. The trailing m_iItemUID field exists in the
+// decl but the exe serializer never writes it (x2.exe.c:596239/596245,
+// single-field PutInto/GetFrom), so it stays off the wire; the original
+// handler ignores it too.
+struct KEGS_REPAIR_ITEM_REQ
+{
+    std::vector< UidType > m_vecItemUID;
+    UidType                m_iItemUID;   // decl-only, not serialized
+};
+SERIALIZE_DEFINE_TAG( KEGS_REPAIR_ITEM_REQ, eTAG_USERCLASS );
+
 struct KEGS_REPAIR_ITEM_ACK
 {
     int                               m_iOK;
@@ -527,6 +539,15 @@ struct KEGS_REPAIR_ITEM_ACK
     std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
 };
 SERIALIZE_DEFINE_TAG( KEGS_REPAIR_ITEM_ACK, eTAG_USERCLASS );
+
+// Phase 13: EGS_DELETE_ITEM_REQ (ClientPacket.h:2280) -- uid + stack
+// quantity (non-stack items must send 1; DiscardItem otherwise rejects).
+struct KEGS_DELETE_ITEM_REQ
+{
+    UidType m_iItemUID;
+    int     m_iQuantity;
+};
+SERIALIZE_DEFINE_TAG( KEGS_DELETE_ITEM_REQ, eTAG_USERCLASS );
 
 struct KEGS_DELETE_ITEM_ACK
 {
@@ -699,6 +720,20 @@ struct KEGS_REG_SKILL_NOTE_MEMO_ACK
     std::vector< int >         m_vecSkillNote;
 };
 SERIALIZE_DEFINE_TAG( KEGS_REG_SKILL_NOTE_MEMO_ACK, eTAG_USERCLASS );
+
+// Phase 13: EGS_ENCHANT_ITEM_REQ (ClientPacket.h:4331, TWHK flags:
+// SERV_ENCHANT_PLUS_ITEM + SERV_DESTROY_GUARD_ITEM on -> both aux bools).
+struct KEGS_ENCHANT_ITEM_REQ
+{
+    UidType m_iItemUID;
+    bool    m_bIsRareEnchantStone;
+    bool    m_bIsNewEnchant;
+    bool    m_bIsSupportMaterial;
+    bool    m_bIsEnchantPlus;
+    bool    m_bIsDestroyGuard;
+    bool    m_bDebug;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ENCHANT_ITEM_REQ, eTAG_USERCLASS );
 
 struct KEGS_ENCHANT_ITEM_ACK
 {

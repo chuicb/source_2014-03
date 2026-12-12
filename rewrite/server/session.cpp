@@ -16,6 +16,7 @@
 #include "stage_npc.h" // Phase 4c: stage NPC_GROUP lists (deviation #1)
 #include "phase9_data.h" // Phase 9: drop tables + item templets (gen_phase9)
 #include "phase12_data.h" // Phase 12: socket data + roll tables (gen_phase12)
+#include "phase13_data.h" // Phase 13: enchant tables (gen_phase13)
 #include "party.h"
 #include "trade.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
@@ -940,22 +941,8 @@ bool Session::TryA1StubAck( const KEvent& ev )
         SendEvent( out );
         return true;
     }
-    case EGS_REPAIR_ITEM_REQ:
-    {
-        KEGS_REPAIR_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_REPAIR_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
-    case EGS_DELETE_ITEM_REQ:
-    {
-        KEGS_DELETE_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_DELETE_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
+    // Phase 13: EGS_DELETE_ITEM_REQ / EGS_REPAIR_ITEM_REQ moved from these
+    // stubs to real Dispatch handlers (HandleDeleteItem / HandleRepairItem).
     case EGS_GET_TEMP_ITEM_REQ:
     {
         KEGS_GET_TEMP_ITEM_ACK ack{};
@@ -1139,14 +1126,8 @@ bool Session::TryA1StubAck( const KEvent& ev )
         SendEvent( out );
         return true;
     }
-    case EGS_ENCHANT_ITEM_REQ:   // enchant
-    {
-        KEGS_ENCHANT_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_ENCHANT_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
+    // Phase 13: EGS_ENCHANT_ITEM_REQ moved from this stub to the real
+    // Dispatch handler (HandleEnchantItem).
     case EGS_IDENTIFY_ITEM_REQ:   // identify
     {
         KEGS_IDENTIFY_ITEM_ACK ack{};
@@ -1564,6 +1545,16 @@ void Session::Dispatch( KEvent& ev )
         break;
     case EGS_SOCKET_ITEM_REQ:               // GSUserInventory.cpp:3523
         HandleSocketItem( ev );
+        break;
+    // Phase 13: item lifecycle (GSUserInventory.cpp)
+    case EGS_DELETE_ITEM_REQ:               // GSUserInventory.cpp:1145
+        HandleDeleteItem( ev );
+        break;
+    case EGS_REPAIR_ITEM_REQ:               // GSUserInventory.cpp:1476
+        HandleRepairItem( ev );
+        break;
+    case EGS_ENCHANT_ITEM_REQ:              // GSUserInventory.cpp:3115
+        HandleEnchantItem( ev );
         break;
     case EGS_STATE_CHANGE_FIELD_REQ:         // GSUserField:42
         HandleStateChangeField( ev );
@@ -6415,6 +6406,752 @@ void Session::HandleSocketItem( KEvent& ev )
              req.m_mapSocketInfo.size(), total, (long long)urow.ed,
              (long long)newED,
              target->sockets.empty() ? -1 : target->sockets[0] );
+}
+
+// ---- Phase 13: item lifecycle (GSUserInventory.cpp / Inventory.cpp) ----
+
+// KInventory::GetInventoryItemInfoContainingThisItem(id, vec, true)
+// (Inventory.cpp:11826, SERV_PERIOD_ITEM_MANUFACTURE_EXCHANGE_FIX ON ->
+// the 4-arg overload with bOnlyInfinite=false): rows with this itemId in
+// the user-inventory categories only (ST_EQUIP..ST_AVARTA; bank /
+// E_EQUIP / PC_BANG excluded), uid order; a PT_QUANTITY templet sorts
+// the result ascending by stack so the smallest stack burns first.
+namespace {
+
+UnitDB::ItemRow* FindConsumableP13( std::vector<UnitDB::ItemRow>& rows,
+                                    int itemId )
+{
+    UnitDB::ItemRow* best = nullptr;
+    for( UnitDB::ItemRow& r : rows )
+    {
+        if( r.itemId != itemId )
+            continue;
+        if( r.slotCategory < Phase9::ST_EQUIP ||
+            r.slotCategory > Phase9::ST_AVARTA )
+            continue;
+        if( best == nullptr )
+        {
+            best = &r;
+            continue;
+        }
+        // PT_QUANTITY (uniform per item id) -> smallest stack first,
+        // otherwise the first row in uid order.
+        if( r.periodType == 2 /* PT_QUANTITY */ &&
+            r.quantity < best->quantity )
+            best = &r;
+    }
+    return best;
+}
+
+}  // namespace
+
+// GetRepairItemDiscount (Inventory.cpp:8383): sum m_fRepairPriceSale of
+// every socket option on equipped items (templet built-ins + instance
+// sockets), skip broken (enchant<0) and level-gated items, clamp to 1.
+// Title discount (SERV_TITLE_REPAIR_DISCOUNT) is GetRepairTitleDiscount
+// of the equipped title id -- titles are unmodelled (0 -> no discount,
+// D-note); the global-server / defence-dungeon buff bonuses have no buff
+// model either (0, D-note).
+double RepairDiscountP13( const std::vector<UnitDB::ItemRow>& rows,
+                          int level )
+{
+    double d = 0.0;
+    for( const UnitDB::ItemRow& r : rows )
+    {
+        if( r.slotCategory != Phase9::ST_E_EQUIP )
+            continue;
+        if( r.enchant < 0 )          // broken items give no discount
+            continue;
+        const Phase9::ItemTemplet* t = Phase9::FindItem( r.itemId );
+        if( t == nullptr || level < t->useLevel )
+            continue;
+        auto addOpt = [&]( int optId ) {
+            const Phase12::SocketDataRow* sd = Phase12::FindSocketData( optId );
+            if( sd != nullptr && sd->repairPriceSale > 0.0f )
+                d += sd->repairPriceSale;
+        };
+        for( int i = 0; i < t->nSockOpt; ++i )
+            addOpt( Phase9::kSockOptPool[t->sockOptOff + i] );
+        for( int sid : r.sockets )
+            if( sid > 0 )
+                addOpt( sid );
+    }
+    if( d > 1.0 )
+        d = 1.0;
+    return d;
+}
+
+// CXSLEnchantItemManager::GetEnchantResult / GetEventEnchantResult
+// (XSLEnchantItemManager.cpp:195/1039): table pick is rare > plus >
+// normal (event tables only via the IsEnchantEvent time window, which
+// the TW GameSysValTable never opens -- event=false, D-note); the
+// lottery returns the ERR_ENCHANT_RESULT_00..04 id (387..391) or -1
+// (CASE_BLANK / level outside the table). The source clamps a blank
+// roll to RESULT_01 (no change); a level outside the table fails the
+// whole call with ERR_ENCHANT_ITEM_06 (372) -- e.g. a rare stone above
+// target level 9, the rare table only covers levels 1..9.
+int EnchantRollP13( int targetLevel, bool rare, bool plus )
+{
+    const Phase13::ProbRow* tbl = Phase13::kProb;
+    int n = 20;
+    if( rare )
+    {
+        tbl = Phase13::kProbRare;
+        n = 9;
+    }
+    else if( plus )
+    {
+        tbl = Phase13::kProbPlus;
+        n = 20;
+    }
+    if( targetLevel < 1 || targetLevel > n )
+        return -2;   // map miss -> ERR_ENCHANT_ITEM_06 upstream
+    Lot l;
+    for( int i = 0; i < 5; ++i )
+        LotAdd( l, 387 + i, tbl[targetLevel].w[i] );  // ascending ids
+    const int id = LotDecide( l );
+    return id < 0 ? 388 : id;   // CASE_BLANK -> forced RESULT_01
+}
+
+// GSUserInventory.cpp:1145 EGS_DELETE_ITEM_REQ -> KInventory::DiscardItem
+// (Inventory.cpp:4945). The inventory-lock gate has no lock model
+// (D12-5) and passes; bDebug needs UAL_GM and clients never set it, so
+// the SPT_NONE/IT_QUEST guard below always applies (SERV_DELETE_PERIOD_
+// ITEM OFF -> the IT_QUEST branch; period>0 items have no gate at all).
+void Session::HandleDeleteItem( KEvent& ev )
+{
+    if( !CheckState( "DELETE_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_DELETE_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] DELETE_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, const KInventoryItemInfo& info ) {
+        KEGS_DELETE_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_kInventoryItemInfo = info;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_DELETE_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, KInventoryItemInfo{} );
+        return;
+    }
+    UnitDB::ItemRow* target = nullptr;
+    for( UnitDB::ItemRow& r : rows )
+        if( r.itemUid == req.m_iItemUID )
+            target = &r;
+    if( target == nullptr )
+    {
+        reply( 97, KInventoryItemInfo{} );   // ERR_ITEM_04
+        return;
+    }
+    const Phase9::ItemTemplet* t = Phase9::FindItem( target->itemId );
+    if( t == nullptr )
+    {
+        reply( 97, KInventoryItemInfo{} );   // ERR_ITEM_04
+        return;
+    }
+    // :4977 SERV_PC_BANG_PRE IsDBUpdateItem gate -- PC-bang items are
+    // unmodelled and always pass (D-note).
+
+    // :4994 bDebug == false path.
+    if( t->priceType == 0 /* SPT_NONE */ &&
+        t->itemType == Phase12::IT_QUEST )
+    {
+        reply( 789, KInventoryItemInfo{} );  // ERR_ITEM_17
+        return;
+    }
+    // :5021 m_sPeriod > 0 gate lives under SERV_DELETE_PERIOD_ITEM (OFF)
+    // -> skipped, matching the flag truth.
+
+    bool persist = true;
+    KInventoryItemInfo info{};
+    if( target->periodType == 2 /* PT_QUANTITY */ )
+    {
+        if( req.m_iQuantity <= 0 )
+        {
+            reply( 746, KInventoryItemInfo{} );  // ERR_ITEM_15
+            return;
+        }
+        if( req.m_iQuantity > target->quantity )
+        {
+            reply( 97, KInventoryItemInfo{} );   // ERR_ITEM_04
+            return;
+        }
+        if( req.m_iQuantity == target->quantity )
+        {
+            persist = m_unitDB->DeleteUnitItem( m_charUID, target->itemUid );
+            info = InvSlotEmpty( target->slotCategory, target->slotId );
+        }
+        else
+        {
+            target->quantity -= req.m_iQuantity;
+            persist = m_unitDB->SetItemQuantity( m_charUID, target->itemUid,
+                                                 target->quantity );
+            info = InvSlotFromRow( *target );
+        }
+    }
+    else
+    {
+        if( req.m_iQuantity != 1 )
+        {
+            reply( 97, KInventoryItemInfo{} );   // ERR_ITEM_04
+            return;
+        }
+        persist = m_unitDB->DeleteUnitItem( m_charUID, target->itemUid );
+        info = InvSlotEmpty( target->slotCategory, target->slotId );
+    }
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] DELETE_ITEM persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, KInventoryItemInfo{} );
+        return;
+    }
+    reply( 0, info );
+    fprintf( stderr, "[sess %llu] DELETE_ITEM ok uid=%lld item=%d qty=%d\n",
+             (unsigned long long)m_id, (long long)req.m_iItemUID,
+             target->itemId, req.m_iQuantity );
+}
+
+// GSUserInventory.cpp:1476 EGS_REPAIR_ITEM_REQ -> GetZeroOfEndurance-
+// byEquippedItem (Inventory.cpp:8495, only feeds the room NOT) +
+// RepairItem (Inventory.cpp:8347): every uid must be a PT_ENDURANCE
+// row, cost = sum (int)(m_RepairED * (templet endurance - current)) *
+// (1 - discount), ED checked before any mutation, endurance restored to
+// the templet max. The trailing m_iItemUID field is ignored by the
+// original handler too. After a successful repair in a PVP/dungeon
+// room the original also pushes ERM_SET_UNIT_INFO_NOT to the CN room
+// (room relay unmodelled, D-note) and re-sends the repaired rows to
+// THIS client as EGS_REPAIR_ITEM_NOT (== KEGS_CHANGE_EQUIPPED_ITEM_
+// IN_ROOM_NOT) for the equipped-zero set.
+void Session::HandleRepairItem( KEvent& ev )
+{
+    if( !CheckState( "REPAIR_ITEM", { GS_S_ROOM, GS_S_FIELD_MAP } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_REPAIR_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] REPAIR_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, int ed, int ap,
+                      const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_REPAIR_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_iED = ed;
+        ack.m_iAPoint = ap;
+        ack.m_vecInventorySlotInfo = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_REPAIR_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    // :1489 inventory-lock gate (unmodelled, D12-5) -> passes.
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, 0, 0, {} );
+        return;
+    }
+    auto findRow = [&]( int64_t uid ) -> UnitDB::ItemRow* {
+        for( UnitDB::ItemRow& r : rows )
+            if( r.itemUid == uid )
+                return &r;
+        return nullptr;
+    };
+
+    // GetZeroOfEndurancebyEquippedItem: equipped rows at endurance 0
+    // (feeds the NOT only -- not a failure gate).
+    std::vector<int64_t> zeroEquipped;
+    for( int64_t uid : req.m_vecItemUID )
+    {
+        UnitDB::ItemRow* r = findRow( uid );
+        if( r != nullptr && r->slotCategory == Phase9::ST_E_EQUIP &&
+            r->endurance <= 0 )
+            zeroEquipped.push_back( uid );
+    }
+
+    // RepairItem pass (Inventory.cpp:8347-8470).
+    UnitDB::UnitRow urow{};
+    if( !m_unitDB->GetUnit( m_charUID, m_loggedInUid, urow ) )
+    {
+        reply( 1, 0, 0, {} );
+        return;
+    }
+    int totalED = 0;
+    for( int64_t uid : req.m_vecItemUID )
+    {
+        UnitDB::ItemRow* r = findRow( uid );
+        if( r == nullptr )
+        {
+            reply( 100, (int)urow.ed, 0, {} );  // ERR_ITEM_07
+            return;
+        }
+        const Phase9::ItemTemplet* t = Phase9::FindItem( r->itemId );
+        if( t == nullptr || t->periodType != 1 /* PT_ENDURANCE */ )
+        {
+            reply( 100, (int)urow.ed, 0, {} );  // ERR_ITEM_07
+            return;
+        }
+        const int restore = t->endurance - r->endurance;   // >= 0 (clamped)
+        totalED += (int)( t->repairED * (restore > 0 ? restore : 0) );
+    }
+    totalED = (int)( totalED * ( 1.0 - RepairDiscountP13( rows, m_charLevel ) ) );
+    if( totalED < 0 )
+        totalED = 0;
+    if( urow.ed < totalED )
+    {
+        reply( 100, (int)urow.ed, 0, {} );      // ERR_ITEM_07 (ED check)
+        return;
+    }
+
+    // Restore every row (IncreaseEndurance loop, Inventory.cpp:8450).
+    std::vector<KInventoryItemInfo> updated;
+    bool persist = true;
+    for( int64_t uid : req.m_vecItemUID )
+    {
+        UnitDB::ItemRow* r = findRow( uid );
+        const Phase9::ItemTemplet* t = Phase9::FindItem( r->itemId );
+        const int restore = t->endurance - r->endurance;
+        if( restore > 0 )
+        {
+            r->endurance = t->endurance;
+            persist = m_unitDB->SetItemEndurance( m_charUID, r->itemUid,
+                                                  r->endurance ) && persist;
+        }
+        updated.push_back( InvSlotFromRow( *r ) );
+    }
+    const int64_t newED = urow.ed - totalED;    // m_iED -= iED (monitor OFF)
+    persist = m_unitDB->SetUnitED( m_charUID, m_loggedInUid, newED ) &&
+              persist;
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] REPAIR_ITEM persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, (int)urow.ed, 0, {} );
+        return;
+    }
+
+    reply( 0, (int)newED, 0 /* iVP always 0 -> APoint untouched */, updated );
+
+    // :1565 room NOT: only PVP / dungeon rooms, and only for the rows
+    // that were equipped-and-broken (bIsNot && vecZeroItemUID).
+    Room* room = GetRoom();
+    if( room != nullptr && !zeroEquipped.empty() &&
+        ( room->Info().m_RoomType == 0 /* RT_PVP */ ||
+          room->Info().m_RoomType == 1 /* RT_DUNGEON */ ) )
+    {
+        KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT kNot{};
+        kNot.m_cChangeEquippedPacketType = 0;  // CEPT_NONE (ctor default)
+        kNot.m_UnitUID = m_charUID;
+        for( int64_t uid : zeroEquipped )
+            for( const KInventoryItemInfo& info : updated )
+                if( info.m_iItemUID == uid )
+                {
+                    kNot.m_vecInventorySlotInfo.push_back( info );
+                    break;
+                }
+        // m_kGameStat / m_iEquippedTitleID: GetRoomUserInfo fill is
+        // unmodelled for this NOT (zeroed, D-note).
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_REPAIR_ITEM_NOT, kNot );
+        SendEvent( o );
+    }
+    fprintf( stderr, "[sess %llu] REPAIR_ITEM ok n=%zu cost=%d ed=%lld->%lld\n",
+             (unsigned long long)m_id, req.m_vecItemUID.size(), totalED,
+             (long long)urow.ed, (long long)newED );
+}
+
+// GSUserInventory.cpp:3115 EGS_ENCHANT_ITEM_REQ -> KInventory::
+// EnchantItem (Inventory.cpp:12289) + handler ED fee / ACK. Order:
+// trade gate -> cheat reject (m_bDebug needs UAL_GM, always rejected
+// here, D-note) -> lock (unmodelled) -> row via GetEnchantLevel (a
+// missing row fails here with ERR_ENCHANT_ITEM_03, before EnchantItem's
+// own ERR_ENCHANT_ITEM_00 check) -> core gates -> ED fee -> stone ->
+// roll -> aux consumes (support converts down/init to no-change, guard
+// converts break to no-change) -> level apply -> stone consume -> ACK.
+// Persistence: the original skips the DBE round-trip when the result is
+// NO_CHANGE (the qty changes stay buffered for the next flush); we
+// always persist the same final state immediately (D-note).
+void Session::HandleEnchantItem( KEvent& ev )
+{
+    if( !CheckState( "ENCHANT_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_ENCHANT_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] ENCHANT_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, int ed, int result, int64_t uid, int itemId,
+                      const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_ENCHANT_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_iED = ed;
+        ack.m_iEnchantResult = result;
+        ack.m_iEnchantedItemUID = uid;
+        ack.m_iEnchantedItemID = itemId;
+        ack.m_vecInventorySlotInfo = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_ENCHANT_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    UnitDB::UnitRow urow{};
+    auto replyErr = [&]( int code ) {
+        int ed = 0;
+        if( m_unitDB != nullptr &&
+            m_unitDB->GetUnit( m_charUID, m_loggedInUid, urow ) )
+            ed = (int)urow.ed;
+        reply( code, ed, 0, req.m_iItemUID, 0, {} );
+    };
+
+    // :3121 trade / personal-shop gate -> ERR_ITEM_14.
+    if( m_tradeUID != 0 )
+    {
+        replyErr( 652 );
+        return;
+    }
+    // :3134 m_bDebug needs UAL_GM; no auth levels are modelled, so the
+    // cheat path is always rejected (D-note) -> ERR_VERIFY_12.
+    if( req.m_bDebug )
+    {
+        replyErr( 16 );
+        return;
+    }
+    // :3166 inventory-lock gate (unmodelled, D12-5) -> passes.
+
+    // :3177 GetEnchantLevel pre-check: missing row -> ERR_ENCHANT_ITEM_03.
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        replyErr( 1 );
+        return;
+    }
+    UnitDB::ItemRow* target = nullptr;
+    for( UnitDB::ItemRow& r : rows )
+        if( r.itemUid == req.m_iItemUID )
+            target = &r;
+    if( target == nullptr )
+    {
+        replyErr( 369 );                    // ERR_ENCHANT_ITEM_03
+        return;
+    }
+    if( !m_unitDB->GetUnit( m_charUID, m_loggedInUid, urow ) )
+    {
+        replyErr( 1 );
+        return;
+    }
+    auto findRow = [&]( int64_t uid ) -> UnitDB::ItemRow* {
+        for( UnitDB::ItemRow& r : rows )
+            if( r.itemUid == uid )
+                return &r;
+        return nullptr;
+    };
+    // Aux consume helper: first user-inventory row of itemId (Contaning-
+    // ThisItem semantics), returns nullptr when absent.
+    auto consumeAux = [&]( int itemId ) -> UnitDB::ItemRow* {
+        UnitDB::ItemRow* s = FindConsumableP13( rows, itemId );
+        return s;
+    };
+
+    int level = target->enchant;
+    const Phase9::ItemTemplet* t = Phase9::FindItem( target->itemId );
+    // EnchantItem core gates (Inventory.cpp:12334-12416).
+    if( t == nullptr )
+    {
+        replyErr( 367 );                    // ERR_ENCHANT_ITEM_01
+        return;
+    }
+    if( target->slotCategory == Phase9::ST_BANK )
+    {
+        replyErr( 570 );                    // ERR_BANK_02
+        return;
+    }
+    // sealed items (ERR_ENCHANT_ITEM_14) and the PC-bang gate
+    // (ERR_PC_BANG_00): seal state / pc-bang items unmodelled -> pass
+    // (D-notes).
+    if( !t->canEnchant )
+    {
+        replyErr( 369 );                    // ERR_ENCHANT_ITEM_03
+        return;
+    }
+    if( level < 0 )
+    {
+        replyErr( 378 );                    // ERR_ENCHANT_ITEM_12 (broken)
+        return;
+    }
+    // SERV_ENCHANT_LIMIT OFF -> no hard level cap; IsEnchantEvent is
+    // false (GameSysValTable event window commented out) -> normal
+    // support limit.
+    if( req.m_bIsSupportMaterial && level >= Phase13::kSupportLimit )
+    {
+        replyErr( 377 );                    // ERR_ENCHANT_ITEM_11
+        return;
+    }
+    if( level < 0 || level >= 20 /* MAX_ENCHANT_LEVEL */ )
+    {
+        replyErr( 370 );                    // ERR_ENCHANT_ITEM_04
+        return;
+    }
+    // ED fee (Inventory.cpp:12443): weapon 5% of price, defence 1%.
+    int cost = 0;
+    if( t->itemType == Phase12::IT_WEAPON )
+        cost = (int)( t->price * 0.1 * 0.5 );
+    else if( t->itemType == Phase12::IT_DEFENCE )
+        cost = (int)( t->price * 0.1 * 0.1 );
+    else
+    {
+        replyErr( 368 );                    // ERR_ENCHANT_ITEM_02
+        return;
+    }
+    if( urow.ed < cost )
+    {
+        replyErr( 373 );                    // ERR_ENCHANT_ITEM_07
+        return;
+    }
+
+    // Stone resolution (Inventory.cpp:12586-12770).
+    int stoneId = 0;
+    if( req.m_bIsNewEnchant )
+    {
+        // Event stone list (AddEventEnchantStoneInfo) is empty in the TW
+        // table -> always the level-range stone; id <= 0 -> ERR_06.
+        stoneId = Phase13::StoneForLevel( t->useLevel, t->itemType );
+        if( stoneId <= 0 )
+        {
+            replyErr( 372 );                // ERR_ENCHANT_ITEM_06
+            return;
+        }
+    }
+    else
+    {
+        if( t->itemType == Phase12::IT_WEAPON )
+            stoneId = req.m_bIsRareEnchantStone
+                ? Phase13::kOldRareWeaponStone
+                : Phase13::kOldWeaponStone;
+        else if( t->itemType == Phase12::IT_DEFENCE )
+            stoneId = req.m_bIsRareEnchantStone
+                ? Phase13::kOldRareArmorStone
+                : Phase13::kOldArmorStone;
+        else
+        {
+            replyErr( 368 );                // ERR_ENCHANT_ITEM_02
+            return;
+        }
+    }
+    UnitDB::ItemRow* stone = FindConsumableP13( rows, stoneId );
+    if( stone == nullptr )
+    {
+        replyErr( 371 );                    // ERR_ENCHANT_ITEM_05
+        return;
+    }
+    if( target->slotCategory == Phase9::ST_E_EQUIP )
+    {
+        replyErr( 374 );                    // ERR_ENCHANT_ITEM_08
+        return;
+    }
+
+    // Roll (XSLEnchantItemManager::GetEnchantResult, level + 1).
+    const int resultRaw = EnchantRollP13( level + 1,
+                                          req.m_bIsRareEnchantStone,
+                                          req.m_bIsEnchantPlus );
+    if( resultRaw == -2 )
+    {
+        replyErr( 372 );                    // ERR_ENCHANT_ITEM_06
+        return;
+    }
+    int result = resultRaw;                 // 387..391 == RESULT_00..04
+
+    // Aux materials (Inventory.cpp:13006-13210), each consumed first.
+    std::vector<KInventoryItemInfo> vecUpdated;
+    std::vector<UnitDB::ItemRow*> consumed;
+    if( req.m_bIsSupportMaterial )
+    {
+        // MULTI event stones first (empty in TW), then the normal table.
+        int supportId = 0;
+        int ids[16];
+        const int n = Phase13::CollectLv( Phase13::kSupportEvent,
+                                          (int)( sizeof( Phase13::kSupportEvent )
+                                                 / sizeof( Phase13::kSupportEvent[0] ) ),
+                                          t->useLevel, ids, 16 );
+        for( int i = 0; i < n && supportId == 0; ++i )
+            if( consumeAux( ids[i] ) != nullptr )
+                supportId = ids[i];
+        if( supportId == 0 )
+            supportId = Phase13::SupportForLevel( t->useLevel );
+        if( supportId <= 0 )
+        {
+            replyErr( 376 );                // ERR_ENCHANT_ITEM_10
+            return;
+        }
+        UnitDB::ItemRow* s = consumeAux( supportId );
+        if( s == nullptr )
+        {
+            replyErr( 375 );                // ERR_ENCHANT_ITEM_09
+            return;
+        }
+        --s->quantity;
+        consumed.push_back( s );   // persist partial decrements too
+        vecUpdated.push_back( s->quantity > 0
+            ? InvSlotFromRow( *s )
+            : InvSlotEmpty( s->slotCategory, s->slotId ) );
+        // support material converts down/init results to no-change.
+        if( result == 389 || result == 390 )   // DOWN1 / DOWN_TO_0
+            result = 388;
+    }
+    if( req.m_bIsEnchantPlus )
+    {
+        const int plusId = Phase13::FirstInLvRange(
+            Phase13::kEnchantPlus,
+            (int)( sizeof( Phase13::kEnchantPlus )
+                   / sizeof( Phase13::kEnchantPlus[0] ) ),
+            t->useLevel );
+        if( plusId <= 0 )
+        {
+            replyErr( 376 );
+            return;
+        }
+        UnitDB::ItemRow* s = consumeAux( plusId );
+        if( s == nullptr )
+        {
+            replyErr( 375 );
+            return;
+        }
+        --s->quantity;
+        consumed.push_back( s );   // persist partial decrements too
+        vecUpdated.push_back( s->quantity > 0
+            ? InvSlotFromRow( *s )
+            : InvSlotEmpty( s->slotCategory, s->slotId ) );
+    }
+    if( req.m_bIsDestroyGuard )
+    {
+        const int guardId = Phase13::FirstInLvRange(
+            Phase13::kDestroyGuard,
+            (int)( sizeof( Phase13::kDestroyGuard )
+                   / sizeof( Phase13::kDestroyGuard[0] ) ),
+            t->useLevel );
+        if( guardId <= 0 )
+        {
+            replyErr( 376 );
+            return;
+        }
+        UnitDB::ItemRow* s = consumeAux( guardId );
+        if( s == nullptr )
+        {
+            replyErr( 375 );
+            return;
+        }
+        --s->quantity;
+        consumed.push_back( s );   // persist partial decrements too
+        vecUpdated.push_back( s->quantity > 0
+            ? InvSlotFromRow( *s )
+            : InvSlotEmpty( s->slotCategory, s->slotId ) );
+        if( result == 391 )                  // BREAK -> no-change
+            result = 388;
+    }
+
+    // Apply the result (Inventory.cpp:13224-13281). DecreaseEnchant-
+    // Level clamps at -(MAX) via min(MAX + current, requested), so the
+    // break case (2x level) lands at -level = a broken item.
+    switch( result )
+    {
+    case 387:                                // success: +1
+        target->enchant = level + 1;
+        break;
+    case 388:                                // no change
+        break;
+    case 389:                                // down 1
+        target->enchant = level - 1;
+        break;
+    case 390:                                // init to 0
+        target->enchant = 0;
+        break;
+    case 391:                                // break: -2 * level
+        target->enchant = level - 2 * level;
+        break;
+    default:
+        replyErr( 1 );
+        return;
+    }
+
+    // Stone consume (always, Inventory.cpp:13295).
+    --stone->quantity;
+    consumed.push_back( stone );   // persist partial decrements too
+    vecUpdated.push_back( stone->quantity > 0
+        ? InvSlotFromRow( *stone )
+        : InvSlotEmpty( stone->slotCategory, stone->slotId ) );
+
+    // Persist everything (original DBE_ENCHANT_ITEM_REQ + qty flush).
+    bool persist = m_unitDB->SetItemEnchant( m_charUID, target->itemUid,
+                                             target->enchant );
+    for( UnitDB::ItemRow* s : consumed )
+    {
+        if( s->quantity <= 0 )
+            persist = m_unitDB->DeleteUnitItem( m_charUID, s->itemUid ) &&
+                      persist;
+        else
+            persist = m_unitDB->SetItemQuantity( m_charUID, s->itemUid,
+                                                 s->quantity ) && persist;
+    }
+    const int64_t newED = urow.ed - cost;    // m_iED -= iED (monitor OFF)
+    persist = m_unitDB->SetUnitED( m_charUID, m_loggedInUid, newED ) &&
+              persist;
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] ENCHANT_ITEM persist failed\n",
+                 (unsigned long long)m_id );
+        replyErr( 1 );
+        return;
+    }
+
+    // ACK vec order (EnchantItem): aux rows, target row, stone row.
+    // vecUpdated currently holds [aux..., stone] (the target was never
+    // pushed) -> splice the target's new slot in before the stone.
+    std::vector<KInventoryItemInfo> ackVec;
+    const size_t nAux = vecUpdated.size() - 1;
+    for( size_t i = 0; i < nAux; ++i )
+        ackVec.push_back( vecUpdated[i] );
+    ackVec.push_back( InvSlotFromRow( *target ) );
+    ackVec.push_back( vecUpdated.back() );   // stone
+
+    reply( 0, (int)newED, result, req.m_iItemUID, target->itemId, ackVec );
+    fprintf( stderr,
+             "[sess %llu] ENCHANT_ITEM ok uid=%lld item=%d lv=%d->%d"
+             " res=%d cost=%d ed=%lld->%lld stone=%d\n",
+             (unsigned long long)m_id, (long long)req.m_iItemUID,
+             target->itemId, level, target->enchant, result, cost,
+             (long long)urow.ed, (long long)newED, stoneId );
 }
 
 // EGS_CHANGE_DUNGEON_DIFFICULTY_REQ (typedef int, room UI, host only) ->

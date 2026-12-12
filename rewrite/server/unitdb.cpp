@@ -596,6 +596,31 @@ bool UnitDB::SetItemSocket( int64_t unitUid, int64_t itemUid,
     return Exec( sql.c_str() );
 }
 
+bool UnitDB::SetItemEnchant( int64_t unitUid, int64_t itemUid, int enchant )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "UPDATE unit_items SET enchant_level=%d"
+              " WHERE unit_uid=%lld AND item_uid=%lld;",
+              enchant, (long long)unitUid, (long long)itemUid );
+    return Exec( sql );
+}
+
+bool UnitDB::SetItemEndurance( int64_t unitUid, int64_t itemUid,
+                               int endurance )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "UPDATE unit_items SET endurance=%d"
+              " WHERE unit_uid=%lld AND item_uid=%lld;",
+              endurance, (long long)unitUid, (long long)itemUid );
+    return Exec( sql );
+}
+
 bool UnitDB::SetUnitED( int64_t unitUid, int64_t owner, int64_t ed )
 {
     std::lock_guard<std::recursive_mutex> lock( m_mutex );

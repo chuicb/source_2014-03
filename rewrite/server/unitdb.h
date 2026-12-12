@@ -117,6 +117,10 @@ public:
     // DBE_SOCKET_ITEM_REQ m_vecSocketInfo).
     bool SetItemSocket( int64_t unitUid, int64_t itemUid,
                         const std::vector<int>& sockets );
+    // Phase 13: enchant level (DBE_ENCHANT_ITEM_REQ m_iLevelAfterEnchant)
+    // and endurance restore (DBE_REPAIR_ITEM_REQ per-item update).
+    bool SetItemEnchant( int64_t unitUid, int64_t itemUid, int enchant );
+    bool SetItemEndurance( int64_t unitUid, int64_t itemUid, int endurance );
 
     // DBE_MY_UNIT_AND_INVENTORY_INFO_LIST: all units of an account.
     bool GetUnits( int64_t owner, std::vector<UnitRow>& out );

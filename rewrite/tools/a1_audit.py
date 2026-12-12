@@ -49,6 +49,10 @@ A1_STRUCTS = [
     'KEGS_SELECT_UNIT_REQ', 'KEGS_SELECT_UNIT_ACK',
     # Phase 12: socket insert (ClientPacket.h:4363/4369, cpp:6247)
     'KEGS_SOCKET_ITEM_REQ', 'KEGS_SOCKET_ITEM_ACK',
+    # Phase 13: item lifecycle (ClientPacket.h:4331/2280/3686)
+    'KEGS_ENCHANT_ITEM_REQ', 'KEGS_ENCHANT_ITEM_ACK',
+    'KEGS_DELETE_ITEM_REQ', 'KEGS_DELETE_ITEM_ACK',
+    'KEGS_REPAIR_ITEM_REQ', 'KEGS_REPAIR_ITEM_ACK',
 ]
 
 # Manually triaged mismatches (2026-12-11 full-surface run). Every entry

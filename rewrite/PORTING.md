@@ -1467,3 +1467,145 @@ insert 後 equip delta 以 `phase12_data.h` 自算（rolled opt）；
 `item_socket` SQL round-trip。`a1_audit` **29/0**（wire8 納入 DECLS、
 +KEGS_SOCKET_ITEM_REQ/ACK 對 x2.exe decompile）；`tsc --noEmit` 0、
 golden、art 7/7、e2e、e2e:p5、e2e:field、build 全綠。
+
+
+
+## Phase 13 — item lifecycle：EGS_ENCHANT / EGS_DELETE / EGS_REPAIR（寫），2026-12-12
+
+原版三鏈分佈：**ENCHANT**＝GSUserInventory.cpp:3115 handler（gate、ED 扣、
+ACK）→ Inventory.cpp:12289 `EnchantItem`（gate→ED→石→roll→aux→apply→
+石耗）；**DELETE**＝GSUserInventory.cpp:1145 → Inventory.cpp:4945
+`DiscardItem`；**REPAIR**＝GSUserInventory.cpp:1476 → Inventory.cpp:8347
+`RepairItem`＋`GetRepairItemDiscount`＋`GetZeroOfEndurancebyEquippedItem`
+（僅餵 NOT）。三支原為 TryA1StubAck 空 ACK stub（Phase 13 起改 Dispatch
+真 handler，stub 已刪）。
+
+### 真值（recon）
+
+- **EnchantTable.lua**（KncWX2Server/ServerResource/TW，strip `--[[..]]`
+  ＋行註解）→ **`tools/gen_phase13.py` → `server/phase13_data.h`**：
+  `kProb[21]`（normal 權重 5 維）、`kProbRare[10]`（rare 表僅 lv1–9）、
+  `kProbPlus[21]`、`kProbEvent[21]`、`kSupportLimit=10`、`kStoneInfo[18]`
+  （useLevel 區間→石 id）、`kSupport[9]`/`kSupportEvent[50]`、
+  `kRestore[17]`/`kRestoreEvent[40]`、`kEnchantPlus[9]`（75000300–08）、
+  `kDestroyGuard[9]`（75000310–18）＋ helpers
+  `StoneForLevel/FirstInLvRange/SupportForLevel/CollectLv`。
+- **XSLEnchantItemManager**（:195/:1039）：table pick＝rare>plus>normal；
+  lottery＝`KLottery::Decision` 升冪 case 序（我方 `Lot/LotAdd/LotDecide`
+  同序）→ 回傳 `ERR_ENCHANT_RESULT_00..04`＝NetError **387–391**；
+  level 不在表 → `map.find` fail → 整 call false → **ERR_ENCHANT_ITEM_06
+  (372)**（rare 石 target lv≥10 必 372）；Decision blank → clamp **01**。
+  `IsEnchantEvent`＝GameSysValTable 事件列被註解 → 恆 false →
+  `kProbEvent` runtime 不走（event 恆 0）。
+- **EnchantItem gate 序**（Inventory.cpp:12334–12473＋handler:3115）：
+  trade/pshop **652** → m_bDebug&&!GM **16** → lock（D12-5 pass）→
+  `GetEnchantLevel` 前置（row 缺→**369**，先於 EnchantItem 的 366）→
+  templet 缺 **367** → bank **570** → sealed **586**(pass) → pcBang
+  **690**(pass) → canEnchant=false **369** → enchant<0 **378** →
+  support limit＝IsEnchantEvent?event:normal → 超 `kSupportLimit` **377**
+  → lv<0||≥20 **370** → ED＝weapon `(int)(price*.1*.5)`／defence
+  `(int)(price*.1*.1)`、他類 **368**、不足 **373** → 石（MULTI ON：
+  `kSupportEvent` 向量按 useLevel 庫存優先→否則 `StoneForLevel`、≤0
+  **372**；else bIsRare?Rare:Normal 四石）→ 缺石 **371** → E_EQUIP
+  **374** → roll(level+1) → aux（support/plus/guard 各查
+  `FirstInLvRange`/`CollectLv`＋庫存：≤0→**376**、缺→**375**、各耗1）
+  → apply（00→+1、01→不動、02→−1、03→0、04→`−2*level` clamp 可負
+  =破損）→ 石恒耗1 → ED 扣（monitor OFF：`m_iED-=iED`）→
+  `result==01` 早 ACK（不落 DBE，qty 留 buffer＝D13-5）否則 persist
+  → ACK{iOK=0, ED, result, uid, itemID, vec}。**ACK vec 順序＝
+  [support?][plus?][guard?][target][stone]**。support 可把 02/03 轉 01；
+  guard 可把 04 轉 01。
+- **DiscardItem**（:4945）：row/templet 缺→**97**；pcBang pass；bDebug
+  拒；`priceType==SPT_NONE && IT_QUEST`→**789**（DELETE_PERIOD_ITEM
+  OFF → IT_QUEST 分支；period>0 無 gate）；PT_QUANTITY：qty≤0→**746**、
+  >持有→**97**、==持有→刪 row（info＝空槽）否則減量（info＝新 row）；
+  非堆疊 qty≠1→**97**、==1→刪 row。handler＝state＋lock(D)，**無 trade
+  gate**。
+- **RepairItem**（:8347）：state(ROOM,FIELD_MAP)+lock(D)；
+  `GetZeroOfEndurancebyEquippedItem`（E_EQUIP 且 end≤0）只餵 NOT 不擋
+  流程；fail（templet 缺/非 PT_ENDURANCE/ED 不足）→**100**；cost＝
+  Σ`(int)(repairED×(10000−end))`、discount＝掃 E_EQUIP 的 templet
+  socket options＋instance sockets `repairPriceSale` 疊加、clamp≤1、
+  `level<useLevel` 跳過（**title discount**＝GetRepairTitleDiscount
+  title id、**buff 加成**＝無 buff model → 恆 0，D13-6）；ED_MONITORING
+  OFF→`m_iED−=iED`→SetUnitED；iVP=0→ACK{iOK,ED,APoint=0,vec}。NOT：
+  roomUID≠0 && type∈{PVP,DUNGEON} && 非空 → `ERM_SET_UNIT_INFO_NOT`
+  （**未模擬→D13-1**）＋ **REPAIR_ITEM_NOT 只發自己**（filter
+  zeroEndurance 對應列；struct＝wire4 `KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT`
+  ctor CEPT_NONE）。
+- **NetError（line−5 驗）**：0、16、97、100、652、746、789、ENCHANT
+  00..12＝**366..378**（05=371,06=372,10=376,11=377,12=378）、RESULT
+  00..04＝**387..391**、BANK_02=570、PC_BANG_00=690。
+- **flags（active_flags_tw.txt）**：ON＝ENCHANT_PLUS、
+  SUPPORT_MATERIAL_LIMIT、SUPPORT_MATERIAL_ENCHANT_EVENT、
+  EVENT_ENCHANT_STONE_MULTI、EVENT_SUPPORT_MATERIAL_MULTI、
+  DESTROY_GUARD_ITEM、TITLE_REPAIR_DISCOUNT、INVENTORY_LOCK、PC_BANG_PRE、
+  PVP_NEW_SYSTEM；OFF＝DELETE_PERIOD_ITEM、ENCHANT_LIMIT、
+  ENCHANT_PLUS_EVENT、MULTIPLE_BLESSED、EVENT_RESTORE_*、ED_MONITORING、
+  ENCHANT_ABUSER_LOG。
+- **數據 sidecar**：`tools/data/OptionItemRepair.src.tsv`（44 筆
+  repairPriceSale＝0.005/0.05/0.1/0.2）→ gen_phase12 `--repair-data` →
+  `phase12_data.h`；`gen_phase9` +3 欄（canEnchant/priceType/repairED，
+  10040201=(t,0,2.4)、30165=(f,0,0)、SPT_NONE=0/CASH=1）。
+
+### 實作（本 Phase）
+
+- **wire8**：三 REQ 補齊＋GET/PUT（`ENCHANT{uid,rare,new,support,plus,
+  guard,debug}`、`DELETE{uid,qty}`、`REPAIR{vector<uid>,uid}`）。
+  **exe 真值：REPAIR REQ 序列化僅 `m_vecItemUID`**（x2.exe.c:596239/
+  596245 單欄 PutInto/GetFrom；decl 尾端 m_iItemUID 不上線、handler
+  亦不讀）。三 ACK（Phase 12 已在）維持。
+- **unitdb**：`SetItemEnchant`／`SetItemEndurance`（UPDATE
+  unit_items.enchant_level / endurance）。
+- **session.cpp**：Dispatch +3 case（SOCKET_ITEM 後）＋刪 TryA1StubAck
+  三 stub；anon-ns helpers＝`FindConsumableP13`（ContainingThisItem：
+  user-inv cat 1–7、PT_QUANTITY 取最小堆疊、uid 序）、
+  `RepairDiscountP13`（E_EQUIP＋socket repairPriceSale 疊加、clamp1）、
+  `EnchantRollP13`（table pick＋`LotDecide`→387..391／-2→372／blank→
+  388）；三 handler＝`HandleEnchantItem`/`HandleDeleteItem`/
+  `HandleRepairItem`（＋session.h decl）。ED 每請求讀 DB（無 memory
+  cache）、SQL 中途可見（handlers re-query）。
+- **persist**：Enchant＝SetItemEnchant＋扣過的 aux/stone 列
+  （`quantity<=0`→DeleteUnitItem 否則 SetItemQuantity，**含部分扣減**
+  ——首版只 persist 歸零列、部分扣減掉 DB，已修）＋SetUnitED；
+  Delete＝DeleteUnitItem/SetItemQuantity；Repair＝SetItemEndurance×n＋
+  SetUnitED。
+
+### Phase 13 defer（D13）
+
+- **D13-1** REPAIR 的 `ERM_SET_UNIT_INFO_NOT` room→CN relay 未模擬
+  （我方 REPAIR_ITEM_NOT 的 m_kGameStat/m_iEquippedTitleID 亦零值
+  填充）。
+- **D13-2** `IsEnchantEvent` 事件窗（GameSysValTable 事件列註解）→
+  `kProbEvent` runtime 恆不走；事件窗若開需重接。
+- **D13-3** trade/pshop gate **652** 有碼未測（需活躍 trade session）。
+- **D13-4** IsEnchantAbuser／abuser log NOT／ENCHANT_ABUSER_LOG（flag
+  OFF）。
+- **D13-5** result==01 原版跳過 DBE（qty 留 inventory buffer 由下次
+  flush 帶出）→ 我方一律立即 persist 同最終狀態（偏離，狀態等價）。
+- **D13-6** title repair discount（title 未 model）＋ global/defence
+  dungeon buff 加成（無 buff model）→ discount 僅 socket 面。
+- **D13-7** sealed（IsSealedItem→586）／pcBang（→690） gate 恆 pass
+  （對應 Phase 14 SEAL/UNSEAL 與 pcBang 島）。
+- **D13-8** UAL_GM cheat 正測不可達（m_bDebug 恆拒 16）；
+  inventory-lock guard（D12-5 維持）pass。
+- **D13-9** restore scroll（kRestore/kRestoreEvent、RESTORE_SCROLL_*
+  flags）→ Phase 14 RESTORE_EVALUATE 一併。
+
+### Phase 13 test results (all green)
+
+`./build/rewrite_testclient` → **450 PASS / 0 FAIL**（P13 +73）。
+`Test_P13_Lifecycle`：正＝10040201 lv0 normal roll（fee 1680＝
+`(int)(33600*.1*.5)`、石 100→99、result 分支 lv1/lv0、ED/SQL persist）
+＋ lv2 rare roll（SQL 插 152000121、fee 同、石 10→9、lv 3/2 分支）；
+negative＝16／369(canEnchant)／370(SQL lv20)／373(SQL ed=100)／
+371(刪石)／374(SQL E_EQUIP 列)／375(support 缺，且 ED/lv/石全不變)；
+DELETE＝整堆 100→刪列、partial 50−20=30、0→746、31>30→97、非堆疊
+2→97、缺 uid→97、quest 90070→789；REPAIR＝end4000→cost14400＝
+`(int)(2.4*6000)`（無 socket option→discount 0）、endurance persist
+10000、multi-uid vec==2（已滿列 cost0）、缺 uid→100、量列→100；
+tutorial room 內 E_EQUIP end0 修復 → ACK＋**REPAIR_ITEM_NOT** 列還原
+10000。`a1_audit --all` **35/0**（+ENCHANT/DELETE/REPAIR REQ/ACK 對
+x2.exe；REPAIR REQ 依 exe 單欄）。client：`tsc --noEmit` 0、golden、
+art 7/7、e2e（Tier E stub 測試改真語意：ENCHANT uid0→369、
+DELETE uid0→97、REPAIR 空列→0）、e2e:p5、e2e:field、build 全綠。

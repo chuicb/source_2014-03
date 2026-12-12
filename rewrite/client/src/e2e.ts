@@ -482,15 +482,45 @@ async function main(): Promise<void> {
   const buyVec = buyR.i32();
   check("ACK EGS_BUY_ED_ITEM (empty map) iOK==0, empty vec",
     buyOK === 0 && buyVec === 0, `iOK=${buyOK} vec=${buyVec}`);
-  // Tier E: crafting / social stubs
-  client.sendEvent(ID.EGS_ENCHANT_ITEM_REQ);
+  // Phase 13: the real ENCHANT handler parses the request -- uid 0 has
+  // no inventory row -> ERR_ENCHANT_ITEM_03 (369), empty slot vec.
+  client.sendEvent(ID.EGS_ENCHANT_ITEM_REQ, payloadOf((w) => {
+    w.i64(0);       // m_iItemUID (no such row)
+    w.bool(false);  // m_bIsRareEnchantStone
+    w.bool(false);  // m_bIsNewEnchant
+    w.bool(false);  // m_bIsSupportMaterial
+    w.bool(false);  // m_bIsEnchantPlus
+    w.bool(false);  // m_bIsDestroyGuard
+    w.bool(false);  // m_bDebug
+  }));
   const enchR = new Reader(
     (await client.recvUntil(ID.EGS_ENCHANT_ITEM_ACK)).payload.data);
-  const enchOK = enchR.i32(); enchR.i32(); enchR.i32();
-  enchR.i64(); enchR.i32();
+  const enchOK = enchR.i32(); const enchED = enchR.i32();
+  const enchRes = enchR.i32(); enchR.i64(); enchR.i32();
   const enchVec = enchR.i32();
-  check("stub ACK EGS_ENCHANT_ITEM (Tier E) iOK==0, empty vec",
-    enchOK === 0 && enchVec === 0, `iOK=${enchOK} vec=${enchVec}`);
+  check("ACK EGS_ENCHANT_ITEM uid0 -> iOK==369, empty vec",
+    enchOK === 369 && enchED >= 0 && enchRes === 0 && enchVec === 0,
+    `iOK=${enchOK} ed=${enchED} res=${enchRes} vec=${enchVec}`);
+  // Phase 13: DELETE / REPAIR wire round-trip (missing uid -> 97 / 100)
+  client.sendEvent(ID.EGS_DELETE_ITEM_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iItemUID (no such row)
+    w.i32(1);   // m_iQuantity
+  }));
+  const delR = new Reader(
+    (await client.recvUntil(ID.EGS_DELETE_ITEM_ACK)).payload.data);
+  const delOK = delR.i32();   // iOK first; the info vec stays unread
+  check("ACK EGS_DELETE_ITEM uid0 -> iOK==97",
+    delOK === 97, `iOK=${delOK}`);
+  client.sendEvent(ID.EGS_REPAIR_ITEM_REQ, payloadOf((w) => {
+    w.i32(0);   // empty uid vector
+    // m_iItemUID is decl-only: the exe serializer never writes it
+  }));
+  const repR = new Reader(
+    (await client.recvUntil(ID.EGS_REPAIR_ITEM_ACK)).payload.data);
+  const repOK = repR.i32(); repR.i32(); repR.i32();
+  const repVec = repR.i32();
+  check("ACK EGS_REPAIR_ITEM empty list -> iOK==0, empty vec",
+    repOK === 0 && repVec === 0, `iOK=${repOK} vec=${repVec}`);
   client.sendEvent(ID.EGS_ACCEPT_FRIEND_REQ);
   const frR = new Reader(
     (await client.recvUntil(ID.EGS_ACCEPT_FRIEND_ACK)).payload.data);

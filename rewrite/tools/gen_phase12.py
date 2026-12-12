@@ -50,6 +50,7 @@ def parse_option_data(path):
                 "incHP": 0.0,
                 "edPer": 0.0,
                 "expPer": 0.0,
+                "repair": 0.0,   # Phase 13: m_fRepairPriceSale (sidecar)
             }
             i = 2
             # TSV order is (AtkP, AtkM, DefP, DefM, HP); emit canonical
@@ -77,6 +78,25 @@ def parse_option_data(path):
                 i += 1
             rows.append(r)
     return rows
+
+
+def parse_repair_data(path):
+    """OptionItemRepair.src.tsv -> {option id: m_fRepairPriceSale}.
+
+    Sidecar extracted from the same data036.kom OptionItemData.lua dump
+    (44 rows carry m_fRepairPriceSale; the main TSV schema predates it).
+    """
+    out = {}
+    if not path or not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("--"):
+                continue
+            p = line.rstrip("\n").split("|")
+            if len(p) == 2 and p[0].isdigit():
+                out[int(p[0])] = float(p[1])
+    return out
 
 
 def parse_socket_table(path):
@@ -145,6 +165,9 @@ def main():
     ap.add_argument("--option-data",
                     default=os.path.join(
                         REPO, "rewrite/tools/data/OptionItemData.src.tsv"))
+    ap.add_argument("--repair-data",
+                    default=os.path.join(
+                        REPO, "rewrite/tools/data/OptionItemRepair.src.tsv"))
     ap.add_argument("--socket-table",
                     default=os.path.join(
                         REPO, "KncWX2Server/ServerResource/TW/SocketItemTable.lua"))
@@ -166,6 +189,9 @@ def main():
     igrade = g9.parse_enum("KncWX2Server/Common/X2Data/XSLItem.h", "ITEM_GRADE")
 
     rows = parse_option_data(args.option_data)
+    repair_map = parse_repair_data(args.repair_data)
+    for r in rows:
+        r["repair"] = repair_map.get(r["id"], 0.0)
     rnd, grp = parse_socket_table(args.socket_table)
 
     # validate type strings against the enum
@@ -256,6 +282,9 @@ def main():
     A("    int8_t  addLevel;     // m_cAddLevel (level-linked multiplier)")
     A("    float   edPer;        // m_fIncreaseEDPercent (unused: ED options)")
     A("    float   expPer;       // m_fIncreaseDCBExpPercent (unused)")
+    # Phase 13: repair discount (GetRepairItemDiscount sums this per
+    # equipped socket option; XSLSocketItem.h:318, sidecar-tsv).
+    A("    float   repairPriceSale; // m_fRepairPriceSale (0 default)")
     A("};")
     A("")
     rows_sorted = sorted(rows, key=lambda r: r["id"])
@@ -268,7 +297,8 @@ def main():
           f" {{ {', '.join(fnum(v) for v in r['rel'])} }},"
           f" {fnum(r['incHP'])},"
           f" {fl('D')}, {fl('P')}, {fl('O')}, {fl('L')},"
-          f" {r['addLevel']}, {fnum(r['edPer'])}, {fnum(r['expPer'])} }},")
+          f" {r['addLevel']}, {fnum(r['edPer'])}, {fnum(r['expPer'])},"
+          f" {fnum(r['repair'])} }},")
     A("};")
     A("")
     A("inline const SocketDataRow* FindSocketData(int32_t id) {")

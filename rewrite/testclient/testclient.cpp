@@ -3538,6 +3538,492 @@ static void Test_P12_Sockets()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 13: item lifecycle -- EGS_ENCHANT_ITEM_REQ / EGS_DELETE_ITEM_REQ /
+// EGS_REPAIR_ITEM_REQ (GSUserInventory.cpp:3115/1145/1476). RNG rolls are
+// branched (accept SUCCESS|NO_CHANGE and assert the matching level), all
+// error codes come from the source order of gates, and persistence is
+// verified through the DB (handlers re-read unit_items per request).
+static long long P13_SqlInt( const char* sql )
+{
+    sqlite3* db = nullptr;
+    if( sqlite3_open( "elsword.db", &db ) != SQLITE_OK )
+        return -1;
+    long long v = -1;
+    sqlite3_stmt* st = nullptr;
+    if( sqlite3_prepare_v2( db, sql, -1, &st, nullptr ) == SQLITE_OK &&
+        sqlite3_step( st ) == SQLITE_ROW )
+        v = sqlite3_column_int64( st, 0 );
+    sqlite3_finalize( st );
+    sqlite3_close( db );
+    return v;
+}
+
+static void Test_P13_Lifecycle()
+{
+    printf( "\n[P13] item lifecycle: enchant / delete / repair\n" );
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid="
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    P5_SqlExec( "UPDATE units SET ed=1000000 WHERE nick='Villager1';" );
+
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P13 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P13 field + unit uid" );
+
+    // SQL shortcuts (handlers re-read the DB every request).
+    auto sqlQty = []( int64_t iuid ) -> long long {
+        char b[160];
+        snprintf( b, sizeof( b ),
+                  "SELECT quantity FROM unit_items WHERE item_uid=%lld;",
+                  (long long)iuid );
+        return P13_SqlInt( b );
+    };
+    auto sqlLv = []( int64_t iuid ) -> long long {
+        char b[160];
+        snprintf( b, sizeof( b ),
+                  "SELECT enchant_level FROM unit_items WHERE item_uid=%lld;",
+                  (long long)iuid );
+        return P13_SqlInt( b );
+    };
+    auto sqlRow = []( int64_t iuid ) -> long long {
+        char b[160];
+        snprintf( b, sizeof( b ),
+                  "SELECT count(*) FROM unit_items WHERE item_uid=%lld;",
+                  (long long)iuid );
+        return P13_SqlInt( b );
+    };
+    auto edNow = []() -> long long {
+        return P13_SqlInt( "SELECT ed FROM units WHERE nick='Villager1';" );
+    };
+
+    // --- fixtures: 2 weapons (enchant + repair), normal stones, a DELETE
+    // stack and a canEnchant=false accessory (debug gate = free).
+    int64_t uidW1 = -1, uidW2 = -1, uidStone = -1, uidStack = -1;
+    int64_t uidNoEnc = -1;
+    {
+        KEGS_BUY_ED_ITEM_REQ buy{};
+        buy.m_bDebug = true;
+        buy.m_sPeriod = 0;
+        // BUY map value = number of stacks; these templets stack at 100.
+        buy.m_mapItem[10040201] = 2;   // weapon x2 (canEnchant, PT_ENDURANCE)
+        buy.m_mapItem[109945] = 1;     // DELETE stack fixture (qty 100)
+        buy.m_mapItem[109950] = 1;     // normal stones (qty 100)
+        buy.m_mapItem[30165] = 1;      // canEnchant=false
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P13 BUY ack" );
+        if( !ok ) { ::close( fd ); return; }
+        KEGS_BUY_ED_ITEM_ACK b;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        ks.Get( b );
+        ks.EndReading();
+        CHECK( b.m_iOK == 0 && b.m_vecInventorySlotInfo.size() == 5,
+               "P13 BUY vec==5" );
+        int wSeen = 0;
+        for( const auto& it : b.m_vecInventorySlotInfo )
+        {
+            switch( it.m_kItemInfo.m_iItemID )
+            {
+            case 10040201:
+                if( wSeen++ == 0 ) uidW1 = it.m_iItemUID;
+                else uidW2 = it.m_iItemUID;
+                break;
+            case 109945: uidStack = it.m_iItemUID; break;
+            case 109950: uidStone = it.m_iItemUID; break;
+            case 30165:  uidNoEnc = it.m_iItemUID; break;
+            default: break;
+            }
+        }
+        CHECK( uidW1 > 0 && uidW2 > 0 && uidStone > 0 && uidStack > 0 &&
+               uidNoEnc > 0, "P13 BUY uids" );
+    }
+
+    // --- request helpers ---
+    auto ench = [&]( int64_t target, bool rare, bool neu, bool sup,
+                     bool plus, bool guard, bool dbg,
+                     KEGS_ENCHANT_ITEM_ACK& out ) -> bool {
+        KEGS_ENCHANT_ITEM_REQ req{};
+        req.m_iItemUID = target;
+        req.m_bIsRareEnchantStone = rare;
+        req.m_bIsNewEnchant = neu;
+        req.m_bIsSupportMaterial = sup;
+        req.m_bIsEnchantPlus = plus;
+        req.m_bIsDestroyGuard = guard;
+        req.m_bDebug = dbg;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_ENCHANT_ITEM_REQ, req );
+        if( !SendEvent( fd, spi, q ) || !RecvEvent( fd, spi, ev ) )
+            return false;
+        if( ev.m_usEventID != EGS_ENCHANT_ITEM_ACK )
+            return false;
+        KSerializer r;
+        r.BeginReading( &ev.m_kbuff );
+        r.Get( out );
+        r.EndReading();
+        return true;
+    };
+    auto enchErr = [&]( int64_t target, bool rare, bool sup, bool dbg,
+                        int expect, const char* what ) {
+        KEGS_ENCHANT_ITEM_ACK a;
+        CHECK( ench( target, rare, false, sup, false, false, dbg, a ),
+               "P13 enchant req delivered" );
+        char b[200];
+        snprintf( b, sizeof( b ), "P13 enchant %s ok %d == %d",
+                  what, a.m_iOK, expect );
+        CHECK( a.m_iOK == expect, b );
+    };
+    auto del = [&]( int64_t target, int qty,
+                    KEGS_DELETE_ITEM_ACK& out ) -> bool {
+        KEGS_DELETE_ITEM_REQ req{};
+        req.m_iItemUID = target;
+        req.m_iQuantity = qty;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_DELETE_ITEM_REQ, req );
+        if( !SendEvent( fd, spi, q ) || !RecvEvent( fd, spi, ev ) )
+            return false;
+        if( ev.m_usEventID != EGS_DELETE_ITEM_ACK )
+            return false;
+        KSerializer r;
+        r.BeginReading( &ev.m_kbuff );
+        r.Get( out );
+        r.EndReading();
+        return true;
+    };
+    auto rep = [&]( const std::vector<int64_t>& uids,
+                    KEGS_REPAIR_ITEM_ACK& out ) -> bool {
+        KEGS_REPAIR_ITEM_REQ req{};
+        req.m_vecItemUID.assign( uids.begin(), uids.end() );
+        req.m_iItemUID = 0;   // decl-only, never serialized (exe truth)
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_REPAIR_ITEM_REQ, req );
+        if( !SendEvent( fd, spi, q ) || !RecvEvent( fd, spi, ev ) )
+            return false;
+        if( ev.m_usEventID != EGS_REPAIR_ITEM_ACK )
+            return false;
+        KSerializer r;
+        r.BeginReading( &ev.m_kbuff );
+        r.Get( out );
+        r.EndReading();
+        return true;
+    };
+    auto vecFind = []( const std::vector<KInventoryItemInfo>& vec,
+                       int64_t iuid, KInventoryItemInfo& out ) -> bool {
+        for( const auto& it : vec )
+            if( it.m_iItemUID == iuid )
+            {
+                out = it;
+                return true;
+            }
+        return false;
+    };
+
+    // ==================== ENCHANT: positive normal roll ====================
+    // weapon lv0, normal stone 109950, cost = (int)(33600 * .1 * .5)
+    // = 1680; result is SUCCESS(+1) 80% or NO_CHANGE 20% -- both consume
+    // the stone and the ED fee.
+    {
+        const long long ed0 = edNow();
+        KEGS_ENCHANT_ITEM_ACK a;
+        ok = ench( uidW1, false, false, false, false, false, false, a );
+        CHECK( ok, "P13 enchant#1 delivered" );
+        CHECK( a.m_iOK == 0, "P13 enchant#1 iOK0" );
+        CHECK( a.m_iED == ed0 - 1680, "P13 enchant#1 fee 1680" );
+        CHECK( a.m_iEnchantResult == 387 || a.m_iEnchantResult == 388,
+               "P13 enchant#1 result SUCCESS|NO_CHANGE" );
+        const long long wantLv =
+            ( a.m_iEnchantResult == 387 ) ? 1 : 0;
+        char bmsg[200];
+        snprintf( bmsg, sizeof( bmsg ), "P13 enchant#1 lv %lld == %lld",
+                  sqlLv( uidW1 ), wantLv );
+        CHECK( sqlLv( uidW1 ) == wantLv, bmsg );
+        snprintf( bmsg, sizeof( bmsg ), "P13 enchant#1 stone %lld == 99",
+                  sqlQty( uidStone ) );
+        CHECK( sqlQty( uidStone ) == 99, bmsg );
+        snprintf( bmsg, sizeof( bmsg ), "P13 enchant#1 ed %lld == %lld",
+                  edNow(), ed0 - 1680 );
+        CHECK( edNow() == ed0 - 1680, bmsg );
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecInventorySlotInfo, uidW1, row ) &&
+               row.m_kItemInfo.m_cEnchantLevel == (char)wantLv,
+               "P13 enchant#1 ACK target row lv" );
+    }
+
+    // ==================== ENCHANT: rare roll at lv2 ======================
+    // rare table covers lv1..9 only; at target lv3 weights are 80/20
+    // (SUCCESS/NO_CHANGE). Rare stone 152000121 is SQL-inserted (not in
+    // the shop templet subset).
+    {
+        char b[200];
+        snprintf( b, sizeof( b ),
+                  "UPDATE unit_items SET enchant_level=2 WHERE item_uid=%lld;",
+                  (long long)uidW1 );
+        P5_SqlExec( b );
+        P5_SqlExec( "INSERT INTO unit_items(unit_uid, item_id, slot_category,"
+                    " slot_id, quantity, endurance, enchant_level, period_type,"
+                    " usage_type) VALUES((SELECT unit_uid FROM units WHERE"
+                    " nick='Villager1'), 152000121, 4, 2, 10, 0, 0, 2, 7);" );
+        const long long rareUid = P13_SqlInt(
+            "SELECT item_uid FROM unit_items WHERE item_id=152000121;" );
+        CHECK( rareUid > 0, "P13 rare stone row" );
+        const long long ed0 = edNow();
+        KEGS_ENCHANT_ITEM_ACK a;
+        ok = ench( uidW1, true, false, false, false, false, false, a );
+        CHECK( ok, "P13 enchant rare delivered" );
+        CHECK( a.m_iOK == 0, "P13 enchant rare iOK0" );
+        CHECK( a.m_iED == ed0 - 1680, "P13 enchant rare fee 1680" );
+        CHECK( a.m_iEnchantResult == 387 || a.m_iEnchantResult == 388,
+               "P13 enchant rare result SUCCESS|NO_CHANGE" );
+        const long long wantLv =
+            ( a.m_iEnchantResult == 387 ) ? 3 : 2;
+        snprintf( b, sizeof( b ), "P13 enchant rare lv %lld == %lld",
+                  sqlLv( uidW1 ), wantLv );
+        CHECK( sqlLv( uidW1 ) == wantLv, b );
+        snprintf( b, sizeof( b ), "P13 enchant rare stone %lld == 9",
+                  sqlQty( rareUid ) );
+        CHECK( sqlQty( rareUid ) == 9, b );
+        // back to lv0 for the negative battery
+        snprintf( b, sizeof( b ),
+                  "UPDATE unit_items SET enchant_level=0 WHERE item_uid=%lld;",
+                  (long long)uidW1 );
+        P5_SqlExec( b );
+    }
+
+    // ==================== ENCHANT: negative gates ========================
+    enchErr( uidW1, false, false, true,  16,  "cheat flag" );      // VER_12
+    enchErr( uidNoEnc, false, false, false, 369, "canEnchant off" );
+    {
+        char b[200];
+        snprintf( b, sizeof( b ),
+                  "UPDATE unit_items SET enchant_level=20 WHERE item_uid=%lld;",
+                  (long long)uidW1 );
+        P5_SqlExec( b );
+        enchErr( uidW1, false, false, false, 370, "lv>=20" );
+        snprintf( b, sizeof( b ),
+                  "UPDATE unit_items SET enchant_level=0 WHERE item_uid=%lld;",
+                  (long long)uidW1 );
+        P5_SqlExec( b );
+    }
+    {
+        P5_SqlExec( "UPDATE units SET ed=100 WHERE nick='Villager1';" );
+        enchErr( uidW1, false, false, false, 373, "ED below fee" );
+        P5_SqlExec( "UPDATE units SET ed=1000000 WHERE nick='Villager1';" );
+    }
+    // stone missing (roll never reached)
+    P5_SqlExec( "DELETE FROM unit_items WHERE item_id=109950;" );
+    enchErr( uidW1, false, false, false, 371, "stone missing" );
+    // stones back (BUY re-adds; slot scan finds a free material slot)
+    {
+        KEGS_BUY_ED_ITEM_REQ buy{};
+        buy.m_bDebug = true;
+        buy.m_sPeriod = 0;
+        buy.m_mapItem[109950] = 1;     // one stack -> qty 100
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P13 stone re-buy ack" );
+        if( !ok ) { ::close( fd ); return; }
+    }
+    const long long stoneUid2 = P13_SqlInt(
+        "SELECT item_uid FROM unit_items WHERE item_id=109950;" );
+    CHECK( stoneUid2 > 0 && sqlQty( stoneUid2 ) == 100,
+           "P13 stone re-buy row" );
+    // equipped target (stone resolve happens BEFORE this gate)
+    P5_SqlExec( "INSERT INTO unit_items(unit_uid, item_id, slot_category,"
+                " slot_id, quantity, endurance, enchant_level, period_type,"
+                " usage_type) VALUES((SELECT unit_uid FROM units WHERE"
+                " nick='Villager1'), 10040201, 9, 9, 1, 10000, 0, 1, 1);" );
+    {
+        const long long eqUid = P13_SqlInt(
+            "SELECT item_uid FROM unit_items WHERE slot_category=9"
+            " AND slot_id=9;" );
+        CHECK( eqUid > 0, "P13 equipped fixture row" );
+        enchErr( eqUid, false, false, false, 374, "E_EQUIP target" );
+        char b[200];
+        snprintf( b, sizeof( b ),
+                  "DELETE FROM unit_items WHERE item_uid=%lld;",
+                  (long long)eqUid );
+        P5_SqlExec( b );
+    }
+    // support material missing (roll runs first, no mutation happens)
+    {
+        const long long ed0 = edNow();
+        const long long lv0 = sqlLv( uidW1 );
+        enchErr( uidW1, false, true, false, 375, "support missing" );
+        CHECK( edNow() == ed0, "P13 support-fail keeps ED" );
+        CHECK( sqlLv( uidW1 ) == lv0, "P13 support-fail keeps lv" );
+        CHECK( sqlQty( stoneUid2 ) == 100, "P13 support-fail keeps stone" );
+    }
+
+    // ==================== DELETE =========================================
+    {
+        KEGS_DELETE_ITEM_ACK a;
+        // full stack (qty == held) -> row deleted
+        ok = del( uidStack, 100, a );   // qty == held (one stack of 100)
+        CHECK( ok && a.m_iOK == 0, "P13 delete full stack" );
+        CHECK( sqlRow( uidStack ) == 0, "P13 delete full stack row gone" );
+        CHECK( a.m_kInventoryItemInfo.m_iItemUID == 0 &&
+               a.m_kInventoryItemInfo.m_cSlotCategory == 4,
+               "P13 delete ACK empty slot (cat4)" );
+    }
+    // partial stack: re-add 50, take 20 -> 30 remain
+    P5_SqlExec( "INSERT INTO unit_items(unit_uid, item_id, slot_category,"
+                " slot_id, quantity, endurance, enchant_level, period_type,"
+                " usage_type) VALUES((SELECT unit_uid FROM units WHERE"
+                " nick='Villager1'), 109945, 4, 5, 50, 0, 0, 2, 7);" );
+    {
+        const long long stUid = P13_SqlInt(
+            "SELECT item_uid FROM unit_items WHERE item_id=109945;" );
+        CHECK( stUid > 0, "P13 partial stack row" );
+        KEGS_DELETE_ITEM_ACK a;
+        ok = del( stUid, 20, a );
+        CHECK( ok && a.m_iOK == 0, "P13 delete partial" );
+        CHECK( sqlQty( stUid ) == 30, "P13 delete partial 50->30" );
+        CHECK( a.m_kInventoryItemInfo.m_kItemInfo.m_iQuantity == 30,
+               "P13 delete ACK qty 30" );
+        // qty 0 -> ERR_ITEM_15 (746), no mutation
+        ok = del( stUid, 0, a );
+        CHECK( ok && a.m_iOK == 746, "P13 delete qty0 -> 746" );
+        CHECK( sqlQty( stUid ) == 30, "P13 delete qty0 keeps 30" );
+        // qty > held -> ERR_ITEM_04 (97)
+        ok = del( stUid, 31, a );
+        CHECK( ok && a.m_iOK == 97, "P13 delete qty>held -> 97" );
+        CHECK( sqlQty( stUid ) == 30, "P13 delete over keeps 30" );
+        // non-stack with qty != 1 -> 97 (weapon is PT_ENDURANCE)
+        ok = del( uidW1, 2, a );
+        CHECK( ok && a.m_iOK == 97, "P13 delete non-stack qty2 -> 97" );
+        CHECK( sqlRow( uidW1 ) == 1, "P13 delete weapon keeps row" );
+        // missing uid -> 97
+        ok = del( 999999999, 1, a );
+        CHECK( ok && a.m_iOK == 97, "P13 delete missing uid -> 97" );
+        // SPT_NONE + IT_QUEST (quest item 90070) -> ERR_ITEM_17 (789)
+        P5_SqlExec( "INSERT INTO unit_items(unit_uid, item_id, slot_category,"
+                    " slot_id, quantity, endurance, enchant_level, period_type,"
+                    " usage_type) VALUES((SELECT unit_uid FROM units WHERE"
+                    " nick='Villager1'), 90070, 5, 50, 1, 0, 0, 0, 0);" );
+        const long long qUid = P13_SqlInt(
+            "SELECT item_uid FROM unit_items WHERE item_id=90070;" );
+        CHECK( qUid > 0, "P13 quest fixture row" );
+        ok = del( qUid, 1, a );
+        CHECK( ok && a.m_iOK == 789, "P13 delete quest -> 789" );
+        CHECK( sqlRow( qUid ) == 1, "P13 delete quest keeps row" );
+        char b[200];
+        snprintf( b, sizeof( b ),
+                  "DELETE FROM unit_items WHERE item_uid=%lld;",
+                  (long long)qUid );
+        P5_SqlExec( b );
+    }
+
+    // ==================== REPAIR =========================================
+    {
+        // damage the second weapon: 6000 points missing -> cost
+        // (int)(2.4 * 6000) = 14400 (no socket options -> discount 0)
+        char b[200];
+        snprintf( b, sizeof( b ),
+                  "UPDATE unit_items SET endurance=4000 WHERE item_uid=%lld;",
+                  (long long)uidW2 );
+        P5_SqlExec( b );
+        const long long ed0 = edNow();
+        KEGS_REPAIR_ITEM_ACK a;
+        ok = rep( { uidW2 }, a );
+        CHECK( ok && a.m_iOK == 0, "P13 repair iOK0" );
+        snprintf( b, sizeof( b ), "P13 repair ed %lld == %lld",
+                  (long long)a.m_iED, ed0 - 14400 );
+        CHECK( a.m_iED == ed0 - 14400, b );
+        CHECK( a.m_iAPoint == 0, "P13 repair APoint untouched" );
+        CHECK( a.m_vecInventorySlotInfo.size() == 1,
+               "P13 repair ACK vec==1" );
+        {
+            char q[200];
+            snprintf( q, sizeof( q ),
+                      "SELECT endurance FROM unit_items WHERE item_uid=%lld;",
+                      (long long)uidW2 );
+            CHECK( P13_SqlInt( q ) == 10000, "P13 repair persist 10000" );
+        }
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecInventorySlotInfo, uidW2, row ) &&
+               row.m_kItemInfo.m_sEndurance == 10000,
+               "P13 repair ACK row endurance" );
+        CHECK( edNow() == ed0 - 14400, "P13 repair ED persisted" );
+        // multi-uid: the already-full weapon restores 0 points (no extra
+        // cost) and still comes back in the ACK vec
+        ok = rep( { uidW2, uidW1 }, a );
+        CHECK( ok && a.m_iOK == 0 && a.m_vecInventorySlotInfo.size() == 2,
+               "P13 repair multi-uid vec==2" );
+        // missing uid -> ERR_ITEM_07 (100)
+        ok = rep( { 999999999 }, a );
+        CHECK( ok && a.m_iOK == 100, "P13 repair missing uid -> 100" );
+        // non-PT_ENDURANCE row (quantity stone) -> 100
+        ok = rep( { stoneUid2 }, a );
+        CHECK( ok && a.m_iOK == 100, "P13 repair quantity item -> 100" );
+    }
+
+    // ==================== REPAIR in a room: equipped-zero NOT ============
+    {
+        KEGS_CREATE_TUTORIAL_ROOM_REQ creq{};
+        creq.m_RoomInfo.m_RoomType = 1;
+        creq.m_RoomInfo.m_iDungeonID = 30040;
+        creq.m_RoomInfo.m_DifficultyLevel = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, creq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CREATE_TUTORIAL_ROOM_ACK, &ev );
+        CHECK( ok, "P13 CREATE_TUTORIAL ack" );
+        if( !ok ) { ::close( fd ); return; }
+
+        // an equipped weapon at endurance 0: repair succeeds AND the
+        // handler re-sends the row to this client as REPAIR_ITEM_NOT
+        // (RT_DUNGEON room; ERM_SET_UNIT_INFO_NOT relay is D13)
+        P5_SqlExec( "INSERT INTO unit_items(unit_uid, item_id, slot_category,"
+                    " slot_id, quantity, endurance, enchant_level, period_type,"
+                    " usage_type) VALUES((SELECT unit_uid FROM units WHERE"
+                    " nick='Villager1'), 10040201, 9, 10, 1, 0, 0, 1, 1);" );
+        const long long zUid = P13_SqlInt(
+            "SELECT item_uid FROM unit_items WHERE slot_category=9"
+            " AND slot_id=10;" );
+        CHECK( zUid > 0, "P13 zero-endurance fixture row" );
+        KEGS_REPAIR_ITEM_ACK a;
+        ok = rep( { zUid }, a );
+        CHECK( ok && a.m_iOK == 0, "P13 room repair iOK0" );
+        CHECK( a.m_iED > 0 && a.m_vecInventorySlotInfo.size() == 1,
+               "P13 room repair ACK vec==1" );
+        {
+            KEvent n;
+            ok = RecvEvent( fd, spi, n ) &&
+                 n.m_usEventID == EGS_REPAIR_ITEM_NOT;
+            CHECK( ok, "P13 REPAIR_ITEM_NOT delivered" );
+            if( ok )
+            {
+                KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT kNot;
+                KSerializer r;
+                r.BeginReading( &n.m_kbuff );
+                r.Get( kNot );
+                r.EndReading();
+                KInventoryItemInfo row{};
+                CHECK( vecFind( kNot.m_vecInventorySlotInfo, zUid, row ) &&
+                       row.m_kItemInfo.m_sEndurance == 10000,
+                       "P13 REPAIR_ITEM_NOT row restored" );
+            }
+        }
+        KEGS_LEAVE_ROOM_REQ lreq{};
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+        ok = SendEvent( fd, spi, q2 ) &&
+             RecvUntil( fd, spi, EGS_LEAVE_ROOM_ACK, &ev );
+        CHECK( ok, "P13 LEAVE_ROOM ack" );
+    }
+
+    ::close( fd );
+    printf( "[P13] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -3735,13 +4221,16 @@ int main( int argc, char** argv )
     // Phase 12 (socket insert + socket stat segments)
     Test_P12_Sockets();
 
+    // Phase 13 (enchant / delete / repair item lifecycle)
+    Test_P13_Lifecycle();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

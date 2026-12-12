@@ -263,6 +263,9 @@ def parse_item_templets(item_lua, wanted):
         def gi(key, default=0):
             mm = re.search(rf"{key}\s*=\s*(-?\d+)", block)
             return int(mm.group(1)) if mm else default
+        def gf(key, default=0.0):
+            mm = re.search(rf"{key}\s*=\s*(-?\d+(?:\.\d+)?)", block)
+            return float(mm.group(1)) if mm else default
         def gsym(key, default=0):
             # NAMESPACE.SYMBOL -- symbols may contain digits (EP_AC_FACE1)
             mm = re.search(rf"{key}\s*=\s*[A-Za-z_][A-Za-z0-9_]*\."
@@ -333,6 +336,10 @@ def parse_item_templets(item_lua, wanted):
             # Phase 12
             "grade": grade,
             "sockOpt": sock_opt,
+            # Phase 13: enchant/delete/repair gates
+            "canEnchant": gb("m_bCanEnchant"),
+            "priceType": gsym("m_PriceType", "SPT_NONE"),
+            "repairED": gf("m_RepairED", 0.0),
         }
     return out
 
@@ -433,6 +440,7 @@ def main():
 
     # ---------------------------------------------------------------- emit
     period_enum = {"PT_INFINITY": 0, "PT_ENDURANCE": 1, "PT_QUANTITY": 2}
+    pricetype_enum = {"SPT_NONE": 0, "SPT_CASH": 1, "SPT_GP": 2}
     itemtype_enum = {
         "IT_NONE": 0, "IT_WEAPON": 1, "IT_DEFENCE": 2, "IT_ACCESSORY": 3,
         "IT_SKILL": 4, "IT_QICK_SLOT": 5, "IT_MATERIAL": 6, "IT_SPECIAL": 7,
@@ -528,6 +536,11 @@ def main():
     L.append("    uint8_t itemGrade;  // IG_* (absent -> IG_NORMAL, parser default)")
     L.append("    int32_t sockOptOff; // offset into kSockOptPool (-1 = none)")
     L.append("    int8_t nSockOpt;    // length of the templet socket-option list")
+    # Phase 13: enchant/delete/repair gates (m_bCanEnchant / SHOP_PRICE_TYPE
+    # / m_RepairED -- XSLItem.h:1323/63/1348).
+    L.append("    bool canEnchant;    // m_bCanEnchant (absent -> false)")
+    L.append("    uint8_t priceType;  // SHOP_PRICE_TYPE (SPT_NONE=0/CASH=1/GP=2)")
+    L.append("    float repairED;     // m_RepairED (ED per 1 endurance restored)")
     L.append("};")
     L.append("")
 
@@ -745,6 +758,9 @@ def main():
         if t["grade"] not in ig_enum:
             sys.exit(f"item {iid}: unknown itemGrade symbol {t['grade']!r}")
         ig = ig_enum[t["grade"]]
+        if t["priceType"] not in pricetype_enum:
+            sys.exit(f"item {iid}: unknown priceType symbol {t['priceType']!r}")
+        spt = pricetype_enum[t["priceType"]]
         soff = sock_off.get(iid, -1)
         sn = len(t["sockOpt"]) if soff >= 0 else 0
         fl = lambda b: "true" if b else "false"
@@ -758,7 +774,8 @@ def main():
             f" {s['defP']:g}, {s['defM']:g},"
             f" {r['hp']}, {r['atkP']}, {r['atkM']}, {r['defP']},"
             f" {r['defM']}, {fl(t['isCommon'])},"
-            f" {ig}, {soff}, {sn} }},")
+            f" {ig}, {soff}, {sn}, {fl(t['canEnchant'])}, {spt},"
+            f" {t['repairED']:g} }},")
     L.append("};")
     L.append("")
 

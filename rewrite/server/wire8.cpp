@@ -796,6 +796,34 @@ SERIALIZE_DEFINE_GET( KEGS_DELETE_ITEM_ACK, obj, ks )
     ;
 }
 
+// Phase 13 REQs (field order == ClientPacket.h).
+// EGS_REPAIR_ITEM_REQ: the exe serializer carries ONLY m_vecItemUID --
+// the trailing m_iItemUID field (ClientPacket.h:3692) never reaches the
+// wire (x2.exe.c:596239 PutInto / 596245 GetFrom, both single-field);
+// the handler ignores it either way.
+SERIALIZE_DEFINE_PUT( KEGS_REPAIR_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_vecItemUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_REPAIR_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_vecItemUID )
+    ;
+}
+SERIALIZE_DEFINE_PUT( KEGS_DELETE_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iItemUID )
+        && ks.Put( obj. m_iQuantity )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_DELETE_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iItemUID )
+        && ks.Get( obj. m_iQuantity )
+    ;
+}
+
 SERIALIZE_DEFINE_PUT( KEGS_GET_TEMP_ITEM_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )
@@ -1154,6 +1182,30 @@ SERIALIZE_DEFINE_GET( KEGS_ENCHANT_ITEM_ACK, obj, ks )
         && ks.Get( obj. m_iEnchantedItemUID )
         && ks.Get( obj. m_iEnchantedItemID )
         && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+// Phase 13: EGS_ENCHANT_ITEM_REQ (ClientPacket.h:4331, TWHK flags).
+SERIALIZE_DEFINE_PUT( KEGS_ENCHANT_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iItemUID )
+        && ks.Put( obj. m_bIsRareEnchantStone )
+        && ks.Put( obj. m_bIsNewEnchant )
+        && ks.Put( obj. m_bIsSupportMaterial )
+        && ks.Put( obj. m_bIsEnchantPlus )
+        && ks.Put( obj. m_bIsDestroyGuard )
+        && ks.Put( obj. m_bDebug )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ENCHANT_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iItemUID )
+        && ks.Get( obj. m_bIsRareEnchantStone )
+        && ks.Get( obj. m_bIsNewEnchant )
+        && ks.Get( obj. m_bIsSupportMaterial )
+        && ks.Get( obj. m_bIsEnchantPlus )
+        && ks.Get( obj. m_bIsDestroyGuard )
+        && ks.Get( obj. m_bDebug )
     ;
 }
 

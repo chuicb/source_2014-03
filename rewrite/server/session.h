@@ -108,6 +108,10 @@ private:
     void HandleGetMyInventory( KEvent& ev );            // GSUserGameCommon.cpp:1158
     void HandleChangeInventorySlotItem( KEvent& ev );   // GSUserInventory.cpp:760
     void HandleSocketItem( KEvent& ev );                // GSUserInventory.cpp:3523
+    // Phase 13: item lifecycle (GSUserInventory handlers + Inventory cores)
+    void HandleDeleteItem( KEvent& ev );                // GSUserInventory.cpp:1145
+    void HandleRepairItem( KEvent& ev );                // GSUserInventory.cpp:1476
+    void HandleEnchantItem( KEvent& ev );               // GSUserInventory.cpp:3115
     void SendUpdateChangeEquippedItem(                  // GSUserFunction.cpp:9370
         const std::vector<KInventoryItemInfo>& vec );
     // Phase 11: equipped-item stat bonuses (GetEquippedStat /
