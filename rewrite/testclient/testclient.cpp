@@ -238,13 +238,15 @@ static bool DoVerify( int fd, SpiType spi, const std::string& id,
 // parses cleanly. Returns false on timeout/error.
 static bool RecvUntil( int fd, SpiType spi, unsigned want,
                        KEvent* outEv = nullptr,
-                       std::vector<unsigned>* seen = nullptr )
+                       std::vector<unsigned>* seen = nullptr,
+                       std::vector<KEvent>* seenAll = nullptr )
 {
     for( int i = 0; i < 16; ++i )
     {
         KEvent ev;
         if( !RecvEvent( fd, spi, ev ) ) return false;
         if( seen ) seen->push_back( ev.m_usEventID );
+        if( seenAll ) seenAll->push_back( ev );
         if( ev.m_usEventID == want )
         {
             if( outEv ) *outEv = ev;
@@ -654,7 +656,8 @@ static void Test_EntryChain_ToVillage()
         q.SetData( PI_GS_USER, nullptr, EGS_SELECT_UNIT_REQ, sreq );
         ok = SendEvent( fd, spi, q );
         std::vector<unsigned> seen;
-        ok = ok && RecvUntil( fd, spi, EGS_SELECT_UNIT_ACK, &ev, &seen );
+        std::vector<KEvent> seenAll;
+        ok = ok && RecvUntil( fd, spi, EGS_SELECT_UNIT_ACK, &ev, &seen, &seenAll );
         CHECK( ok, "SELECT_UNIT ACK after NOTs" );
         if( ok )
         {
@@ -669,6 +672,58 @@ static void Test_EntryChain_ToVillage()
             ks.Get( ack );
             ks.EndReading();
             CHECK( ack.m_iOK == 0, "SELECT_UNIT iOK==0" );
+
+            // Phase 8: NOT_1 carries the seeded skill page + spirit,
+            // NOT_2 the seeded quest 13 (gup_create_unit parity).
+            for( const KEvent& nev : seenAll )
+            {
+                if( nev.m_usEventID == EGS_SELECT_UNIT_1_NOT )
+                {
+                    KSerializer nks;
+                    nks.BeginReading( &nev.m_kbuff );
+                    KEGS_SELECT_UNIT_1_NOT n1;
+                    CHECK( nks.Get( n1 ), "NOT_1 parses" );
+                    nks.EndReading();
+                    CHECK( n1.m_vecUserSkillPageData.size() == 1,
+                           "NOT_1 one skill page" );
+                    if( !n1.m_vecUserSkillPageData.empty() )
+                    {
+                        const auto& pg = n1.m_vecUserSkillPageData[0];
+                        CHECK( pg.m_vecUserSkillData.size() >= 1,
+                               "NOT_1 acquired skill seeded" );
+                        bool gotEquipped = false;
+                        for( int i = 0; i < 4; ++i )
+                            if( pg.m_aEquippedSkill[i].m_iSkillID != 0 )
+                                gotEquipped = true;
+                        CHECK( gotEquipped, "NOT_1 equipped slot01 set" );
+                        CHECK( pg.m_usSkillPoint >= 0, "NOT_1 remaining SP" );
+                    }
+                    CHECK( n1.m_kUnitInfo.m_iSpirit > 0,
+                           "NOT_1 UnitInfo spirit seeded" );
+                    CHECK( n1.m_kUnitInfo.m_iSpiritMax == 4800,
+                           "NOT_1 UnitInfo spirit max = MAX_SPIRIT" );
+                }
+                else if( nev.m_usEventID == EGS_SELECT_UNIT_2_NOT )
+                {
+                    KSerializer nks;
+                    nks.BeginReading( &nev.m_kbuff );
+                    KEGS_SELECT_UNIT_2_NOT n2;
+                    CHECK( nks.Get( n2 ), "NOT_2 parses" );
+                    nks.EndReading();
+                    bool quest13 = false;
+                    for( const auto& qinst : n2.m_vecQuest )
+                    {
+                        if( qinst.m_iID != 13 ) continue;
+                        quest13 = true;
+                        CHECK( qinst.m_vecSubQuestInstance.size() == 5,
+                               "quest 13 has 5 sub quests" );
+                        if( qinst.m_vecSubQuestInstance.size() == 5 )
+                            CHECK( qinst.m_vecSubQuestInstance[0].m_ucClearData == 1,
+                                   "quest 13 ClearData0 = 1" );
+                    }
+                    CHECK( quest13, "NOT_2 quest 13 seeded" );
+                }
+            }
         }
     }
     else CHECK( false, "no unit uid for SELECT_UNIT" );
@@ -714,6 +769,53 @@ static void Test_EntryChain_ToVillage()
         CHECK( ack.m_iOK == 0, "FIELD_LOADING_COMPLETE iOK==0 (village)" );
     }
     else CHECK( false, "FIELD_LOADING_COMPLETE ACK" );
+
+    // --- GET_SKILL in-field (Phase 8: learn-commit semantics; original
+    // GSUserGameCommon.cpp:4339 gate S_FIELD_MAP/S_ROOM, empty change list
+    // -> ERR_SKILL_09 = 190, non-empty -> templet-gated learn (unsupported
+    // in the rewrite -> ERR_SKILL_17 = 197)) ---
+    {
+        KEGS_GET_SKILL_REQ greq{};
+        greq.m_iActiveSkillPageNumber = 1;
+        KEvent gq;
+        gq.SetData( PI_GS_USER, nullptr, EGS_GET_SKILL_REQ, greq );
+        ok = SendEvent( fd, spi, gq );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_GET_SKILL_ACK;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_SKILL_ACK gack;
+            ks.Get( gack );
+            ks.EndReading();
+            CHECK( gack.m_iOK == 190,
+                   "GET_SKILL empty change list -> ERR_SKILL_09 (190)" );
+        }
+        else CHECK( false, "GET_SKILL ACK (empty list)" );
+
+        KGetSkillInfo change{};
+        change.m_iSkillID = 10000;
+        change.m_iBeforeSkillLevel = 1;
+        change.m_iSkillLevel = 2;
+        change.m_iSpendSkillCSPoint = 0;
+        greq.m_mapSkillList[10000] = change;
+        gq.SetData( PI_GS_USER, nullptr, EGS_GET_SKILL_REQ, greq );
+        ok = SendEvent( fd, spi, gq );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_GET_SKILL_ACK;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_SKILL_ACK gack;
+            ks.Get( gack );
+            ks.EndReading();
+            CHECK( gack.m_iOK == 197,
+                   "GET_SKILL non-empty -> ERR_SKILL_17 (197, no templet)" );
+        }
+        else CHECK( false, "GET_SKILL ACK (non-empty list)" );
+    }
 
     // --- GET_MY_INVENTORY in-field (original gate: S_FIELD_MAP only) ---
     ok = SendSimple( fd, spi, EGS_GET_MY_INVENTORY_REQ );

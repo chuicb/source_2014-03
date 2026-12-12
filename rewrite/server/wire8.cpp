@@ -233,6 +233,19 @@ SERIALIZE_DEFINE_GET( KGetSkillInfo, obj, ks )
     ;
 }
 
+SERIALIZE_DEFINE_PUT( KEGS_GET_SKILL_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iActiveSkillPageNumber )
+        && ks.Put( obj. m_mapSkillList )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_SKILL_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iActiveSkillPageNumber )
+        && ks.Get( obj. m_mapSkillList )
+    ;
+}
+
 SERIALIZE_DEFINE_PUT( KEGS_GET_SKILL_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )

@@ -178,6 +178,21 @@ bool Session::SendEvent( KEvent& ev )
     return frame::SendFramed( m_fd, kSecBuff.GetDataPtr(), kSecBuff.GetSize() );
 }
 
+// Phase 8 -- SkillData.lua CalcLevelUpIncreaseSkillPoint (lua: arg/10 + 4,
+// float math truncated by the lua-to-int cast): SP gained on the level-up
+// from i to i+1. A unit's total entitlement = sum over levels 2..level;
+// remaining SP = total - used (UserSkillTree.cpp:101 InitEverySkillPage).
+// Used SP is 0 here: the rewrite does not load NewSkillTempletVer2, so skill
+// costs are unknown (the original CalcUsed skips unknown templet skills the
+// same way -> deviation only when the 2014 templet knew the skill).
+static int TotalSkillPoint( int level )
+{
+    int sp = 0;
+    for( int i = 2; i <= level; ++i )
+        sp += static_cast<int>( i / 10.0 + 4 );   // lua float, cast truncates
+    return sp;
+}
+
 void Session::Run()
 {
     // Heartbeat watchdog: original disconnects after 15s without packets
@@ -517,7 +532,26 @@ bool Session::TryA1StubAck( const KEvent& ev )
     }
     case EGS_GET_SKILL_REQ:
     {
-        KEGS_GET_SKILL_ACK ack{};   // empty skill list (server has no skill DB)
+        // GSUserGameCommon.cpp:4339-4417 -- learn-commit packet, not a skill
+        // dump: VERIFY_STATE_REPEAT_FILTER(S_FIELD_MAP, S_ROOM); empty change
+        // list -> ERR_SKILL_09; non-empty -> CheckGetNewSkill (templet-gated
+        // learn path -- the rewrite has no NewSkillTempletVer2, so learn is
+        // unsupported: ERR_SKILL_17 "not enough skill point", the closest
+        // terminal code; PORTING.md Phase 8).
+        if( !CheckState( "GET_SKILL", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+            return true;   // original: no reply outside field/room
+        KEGS_GET_SKILL_REQ req{};
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            bool parsed = ks.Get( req );
+            ks.EndReading();
+            if( !parsed ) return true;
+        }
+        KEGS_GET_SKILL_ACK ack{};
+        ack.m_iOK = req.m_mapSkillList.empty() ? 190   // ERR_SKILL_09
+                                               : 197;  // ERR_SKILL_17
+        ack.m_iActiveSkillPageNumber = req.m_iActiveSkillPageNumber;
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_GET_SKILL_ACK, ack );
         SendEvent( out );
@@ -2336,6 +2370,9 @@ void Session::HandleCreateUnit( KEvent& ev )
             }
             else
             {
+                // Phase 8: gup_create_unit seeds GSkill / GSkillSlot /
+                // GQuests(13) / GSpirit right after the GUnit INSERT.
+                m_unitDB->SeedUnitState( uid, req.m_iClass, 0 );
                 UnitDB::UnitRow row;
                 if( m_unitDB->GetUnit( uid, m_accountUid, row ) )
                     ack.m_kUnitInfo = BuildUnitInfo( row );
@@ -2474,6 +2511,29 @@ KUnitInfo Session::BuildUnitInfo( const UnitDB::UnitRow& row )
     info.m_iLose = row.lose;
     info.m_wstrLastLoginTime = row.lastLogin;
 
+    // Phase 8: GSkillSlot -> m_UnitSkillData (GSGameDBThread.cpp:2153 fill;
+    // no slot row -> KUnitSkillData ctor already defaults pages 1/1) and
+    // GSpirit -> m_iSpirit / SpiritTable MAX_SPIRIT -> m_iSpiritMax
+    // (GSUserFunction.cpp:4750 GetMaxSpirit).
+    if( m_unitDB )
+    {
+        std::vector<UnitDB::SlotRow> slots;
+        if( m_unitDB->GetUnitSkillSlots( row.unitUid, slots ) )
+        {
+            for( const UnitDB::SlotRow& s : slots )
+            {
+                if( s.page != 1 ) continue;   // only one page until slots open
+                for( int i = 0; i < 4; ++i )
+                    info.m_UnitSkillData.m_aEquippedSkill[i].m_iSkillID =
+                        (short)s.slots[i];
+            }
+        }
+        int spirit = 0;
+        if( m_unitDB->GetUnitSpirit( row.unitUid, spirit ) )
+            info.m_iSpirit = spirit;
+    }
+    info.m_iSpiritMax = 4800;   // SpiritTable.lua SetMaxSpirit MAX_SPIRIT
+
     return info;
 }
 
@@ -2494,6 +2554,33 @@ void Session::SendSelectUnitNotifies( const KUnitInfo& info, int iOK )
         n.m_iNumAutoPaymentResStone = 0;             // AP_RESTONE
         n.m_wstrAutoPayResStoneLastDate.clear();
         n.m_vecUserSkillPageData.clear();            // SERV_SKILL_PAGE_SYSTEM
+        // Phase 8: page 1 data -- equipped slots (GSkillSlot -> UnitInfo
+        // m_UnitSkillData) + acquired skills (P_GSkill_New_SEL) + remaining
+        // SP (InitEverySkillPage: total entitlement minus used; used=0
+        // without NewSkillTempletVer2). m_iSpirit / m_iSpiritMax ride
+        // m_kUnitInfo (BuildUnitInfo fill above).
+        if( iOK == 0 && m_unitDB && m_charUID != 0 )
+        {
+            KUserSkillPageData page;
+            for( int i = 0; i < 4; ++i )
+                page.m_aEquippedSkill[i] = info.m_UnitSkillData.m_aEquippedSkill[i];
+            std::vector<UnitDB::SkillRow> skills;
+            if( m_unitDB->GetUnitSkills( m_charUID, skills ) )
+            {
+                for( const UnitDB::SkillRow& s : skills )
+                {
+                    if( s.page != 1 ) continue;      // one page until slots open
+                    page.m_vecUserSkillData.emplace_back(
+                        (short)s.skillId,
+                        (unsigned char)s.level,
+                        (unsigned char)s.csPoint );
+                }
+            }
+            page.m_usSkillPoint =
+                (unsigned short)TotalSkillPoint( info.m_ucLevel );
+            page.m_usCashSkillPoint = 0;             // CSP only from cash items
+            n.m_vecUserSkillPageData.push_back( page );
+        }
         n.m_vecSkillUnsealed.clear();
         n.m_cSkillNoteMaxPageNum = 0;                // SERV_SKILL_NOTE
         n.m_mapSkillNote.clear();
@@ -2509,6 +2596,29 @@ void Session::SendSelectUnitNotifies( const KUnitInfo& info, int iOK )
         KEGS_SELECT_UNIT_2_NOT n{};
         n.m_iOK = iOK;
         n.m_vecQuest.clear();
+        // Phase 8: P_GQuests_SEL fill (GSGameDBThread.cpp:1724-1735) --
+        // KQuestInstance{m_iID=QuestID, owner, 5x KSubQuestInstance(ClearData)}
+        // ; gup_create_unit seeds quest 13 with ClearData0 = 1.
+        if( iOK == 0 && m_unitDB && m_charUID != 0 )
+        {
+            std::vector<UnitDB::QuestRow> quests;
+            if( m_unitDB->GetUnitQuests( m_charUID, quests ) )
+            {
+                for( const UnitDB::QuestRow& q : quests )
+                {
+                    KQuestInstance kq;
+                    kq.m_iID = q.questId;
+                    kq.m_OwnorUnitUID = m_charUID;
+                    for( int i = 0; i < 5; ++i )
+                    {
+                        KSubQuestInstance sub{};
+                        sub.m_ucClearData = (unsigned char)q.subs[i];
+                        kq.m_vecSubQuestInstance.push_back( sub );
+                    }
+                    n.m_vecQuest.push_back( kq );
+                }
+            }
+        }
         n.m_vecCompletQuest.clear();
         n.m_mapRandomQuestList.clear();              // SERV_RANDOM_DAY_QUEST
         KEvent out;

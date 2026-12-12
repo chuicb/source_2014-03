@@ -13,6 +13,8 @@ import {
   readKEGS_GET_SERVER_SET_DATA_ACK,
   readKEGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK,
   readKEGS_SELECT_SERVER_SET_ACK,
+  readKEGS_SELECT_UNIT_1_NOT,
+  readKEGS_SELECT_UNIT_2_NOT,
   readKEGS_SELECT_UNIT_ACK,
   readKEGS_STATE_CHANGE_FIELD_ACK,
   readKEGS_STATE_CHANGE_SERVER_SELECT_ACK,
@@ -138,10 +140,31 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
     payloadOf((w) => writeKEGS_SELECT_UNIT_REQ(w, { m_iUnitUID: unitUid, m_setCodeEventScriptID: [] })));
   let notCount = 0;
   let selectIOk = -1;
+  // Phase 8: capture NOT_1/NOT_2 content (skill page + spirit / quest 13)
+  let skillPages = -1;
+  let equippedSkill = -1;
+  let spirit = -1;
+  let spiritMax = -1;
+  let quest13Clear0 = -1;
   for (let i = 0; i < 16; i++) {
     const ev = await client.recvAny();
     if (ev.eventId >= ID.EGS_SELECT_UNIT_1_NOT && ev.eventId <= ID.EGS_SELECT_UNIT_5_NOT) {
       notCount++;
+      if (ev.eventId === ID.EGS_SELECT_UNIT_1_NOT) {
+        const n1 = readKEGS_SELECT_UNIT_1_NOT(new Reader(ev.payload.data));
+        skillPages = n1.m_vecUserSkillPageData.length;
+        equippedSkill = skillPages > 0
+          ? n1.m_vecUserSkillPageData[0].m_aEquippedSkill[0].m_iSkillID
+          : -1;
+        spirit = n1.m_kUnitInfo.m_iSpirit;
+        spiritMax = n1.m_kUnitInfo.m_iSpiritMax;
+      } else if (ev.eventId === ID.EGS_SELECT_UNIT_2_NOT) {
+        const n2 = readKEGS_SELECT_UNIT_2_NOT(new Reader(ev.payload.data));
+        const q13 = n2.m_vecQuest.find((q) => q.m_iID === 13);
+        quest13Clear0 = q13 && q13.m_vecSubQuestInstance.length > 0
+          ? q13.m_vecSubQuestInstance[0].m_ucClearData
+          : -1;
+      }
       continue;
     }
     if (ev.eventId === ID.EGS_SELECT_UNIT_ACK) {
@@ -152,6 +175,15 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
   }
   check("SELECT_UNIT ACK after NOTs", selectIOk === 0, `iOK=${selectIOk}`);
   check("all 5 SELECT_UNIT_NOTs delivered", notCount === 5, `nots=${notCount}`);
+  // gup_create_unit parity: one skill page, class starting skill in slot01,
+  // spirit seeded (max = SpiritTable MAX_SPIRIT), quest 13 ClearData0 = 1.
+  check("NOT_1 carries one skill page", skillPages === 1, `pages=${skillPages}`);
+  check("NOT_1 slot01 holds the class starting skill",
+    equippedSkill > 0, `skill=${equippedSkill}`);
+  check("NOT_1 UnitInfo spirit seeded with MAX_SPIRIT",
+    spirit > 0 && spiritMax === 4800, `spirit=${spirit} max=${spiritMax}`);
+  check("NOT_2 quest 13 ClearData0 = 1", quest13Clear0 === 1,
+    `clear0=${quest13Clear0}`);
 
   // ---- STATE_CHANGE_FIELD (map 1 = village) ----
   client.sendEvent(ID.EGS_STATE_CHANGE_FIELD_REQ,

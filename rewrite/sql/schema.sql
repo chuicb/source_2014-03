@@ -65,3 +65,50 @@ CREATE TABLE IF NOT EXISTS dungeon_clear (
     reg_date       TEXT    NOT NULL,
     PRIMARY KEY (unit_uid, game_mode)
 );
+
+-- --- unit_skills / unit_skill_slots / unit_quests / unit_spirit (Phase 8) ---
+-- gup_create_unit seeds (DataBase .../dbo.gup_create_unit.proc.sql):
+--   GSkill      : class 1 -> 10000, 2 -> 20030, 3 -> 30000, 4 -> 40010, lv1
+--                 (the SP has no class 5..9 skill block)
+--   GSkillSlot  : Slot01 = the class skill (page 1; no Slot02..04 insert)
+--   GQuests     : quest 13 with ClearData0 = 1 (tutorial intro chain)
+--   GSpirit     : StartSpirit -- the GResurrectionStoneCnt data row that
+--                 carries it is not in this source tree; seeded as
+--                 SpiritTable.lua LEVEL * 10 (PORTING.md Phase 8 deviation)
+-- SELECT_UNIT reads them back via P_GSkill_New_SEL / P_GQuests_SEL fill
+-- (GSGameDBThread.cpp); the rewrite backfills pre-Phase-8 units idempotently
+-- at server start (UnitDB::BackfillUnitState).
+CREATE TABLE IF NOT EXISTS unit_skills (
+    unit_uid INTEGER NOT NULL,
+    skill_id INTEGER NOT NULL,
+    level    INTEGER NOT NULL DEFAULT 1,
+    cs_point INTEGER NOT NULL DEFAULT 0,
+    page     INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (unit_uid, skill_id)
+);
+
+CREATE TABLE IF NOT EXISTS unit_skill_slots (
+    unit_uid INTEGER NOT NULL,
+    page     INTEGER NOT NULL DEFAULT 1,
+    slot01   INTEGER NOT NULL DEFAULT 0,
+    slot02   INTEGER NOT NULL DEFAULT 0,
+    slot03   INTEGER NOT NULL DEFAULT 0,
+    slot04   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (unit_uid, page)
+);
+
+CREATE TABLE IF NOT EXISTS unit_quests (
+    unit_uid INTEGER NOT NULL,
+    quest_id INTEGER NOT NULL,
+    sub0     INTEGER NOT NULL DEFAULT 0,   -- KSubQuestInstance ClearData 0
+    sub1     INTEGER NOT NULL DEFAULT 0,
+    sub2     INTEGER NOT NULL DEFAULT 0,
+    sub3     INTEGER NOT NULL DEFAULT 0,
+    sub4     INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (unit_uid, quest_id)
+);
+
+CREATE TABLE IF NOT EXISTS unit_spirit (
+    unit_uid INTEGER PRIMARY KEY,
+    spirit   INTEGER NOT NULL DEFAULT 0    -- GSpirit row (daily reset target)
+);

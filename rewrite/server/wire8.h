@@ -209,6 +209,16 @@ struct KGetSkillInfo
 };
 SERIALIZE_DEFINE_TAG( KGetSkillInfo, eTAG_USERCLASS );
 
+// ClientPacket.h:2508 (TWHK: SERV_UPGRADE_SKILL_SYSTEM_2013 +
+// SERV_SKILL_PAGE_SYSTEM on, SERV_SUB_QUEST_LEARN_NEW_SKILL off):
+// learn-commit request -- active page + the skills to learn/upgrade.
+struct KEGS_GET_SKILL_REQ
+{
+    int                                m_iActiveSkillPageNumber;
+    std::map< int, KGetSkillInfo >     m_mapSkillList;
+};
+SERIALIZE_DEFINE_TAG( KEGS_GET_SKILL_REQ, eTAG_USERCLASS );
+
 struct KEGS_GET_SKILL_ACK
 {
     int                                m_iOK;

@@ -41,6 +41,23 @@ public:
         int hp = 0, atkP = 0, atkM = 0, defP = 0, defM = 0;
     };
 
+    // Phase 8 (SELECT_UNIT fidelity) -- gup_create_unit seed rows:
+    // GSkill / GSkillSlot / GQuests(13) / GSpirit -> SQLite mirrors.
+    struct SkillRow
+    {
+        int skillId = 0, level = 0, csPoint = 0, page = 1;
+    };
+    struct SlotRow
+    {
+        int page = 1;
+        int     slots[4] = { 0, 0, 0, 0 };   // GSkillSlot Slot01..Slot04
+    };
+    struct QuestRow
+    {
+        int questId = 0;
+        int subs[5] = { 0, 0, 0, 0, 0 };     // ClearData 0..4
+    };
+
     UnitDB() = default;
     ~UnitDB();
     UnitDB( const UnitDB& ) = delete;
@@ -53,6 +70,18 @@ public:
     // on conflict), returns new unit uid or -1 with errOut = NetError.
     int64_t CreateUnit( int64_t owner, const std::wstring& nick, int cls,
                         int& errOut );
+
+    // Phase 8: gup_create_unit seed parity -- insert-if-missing starting
+    // skill (class 1..4: 10000/20030/30000/40010 lv1 + Slot01), quest 13
+    // (ClearData0=1), spirit (StartSpirit data row not in this source tree ->
+    // SpiritTable level*10 approximation; PORTING.md Phase 8).
+    // exp drives the spirit level (units created before Phase 8 are
+    // backfilled the same way at Open).
+    bool SeedUnitState( int64_t unitUid, int cls, int exp );
+    bool GetUnitSkills( int64_t unitUid, std::vector<SkillRow>& out );
+    bool GetUnitSkillSlots( int64_t unitUid, std::vector<SlotRow>& out );
+    bool GetUnitQuests( int64_t unitUid, std::vector<QuestRow>& out );
+    bool GetUnitSpirit( int64_t unitUid, int& spirit );
 
     // DBE_MY_UNIT_AND_INVENTORY_INFO_LIST: all units of an account.
     bool GetUnits( int64_t owner, std::vector<UnitRow>& out );
@@ -92,6 +121,7 @@ public:
 
 private:
     bool Exec( const char* sql );
+    void BackfillUnitState();     // Phase 8: seed units created pre-Phase-8
 
     void*       m_db = nullptr;   // sqlite3*
     mutable std::recursive_mutex m_mutex;

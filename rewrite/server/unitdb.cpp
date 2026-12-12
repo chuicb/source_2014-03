@@ -147,12 +147,47 @@ bool UnitDB::Open( const std::string& path )
         "  max_total_rank INTEGER NOT NULL DEFAULT 0,"
         "  reg_date      TEXT NOT NULL,"
         "  PRIMARY KEY (unit_uid, game_mode)"
+        ");"
+        // Phase 8 -- gup_create_unit seeds (DataBase dbo.GSkill / GSkillSlot /
+        // GQuests / GSpirit table shapes, narrowed to the columns SELECT_UNIT
+        // actually reads: GSGameDBThread.cpp P_GSkill_New_SEL fill).
+        "CREATE TABLE IF NOT EXISTS unit_skills("
+        "  unit_uid INTEGER NOT NULL,"
+        "  skill_id INTEGER NOT NULL,"
+        "  level    INTEGER NOT NULL DEFAULT 1,"
+        "  cs_point INTEGER NOT NULL DEFAULT 0,"
+        "  page     INTEGER NOT NULL DEFAULT 1,"
+        "  PRIMARY KEY (unit_uid, skill_id)"
+        ");"
+        "CREATE TABLE IF NOT EXISTS unit_skill_slots("
+        "  unit_uid INTEGER NOT NULL,"
+        "  page     INTEGER NOT NULL DEFAULT 1,"
+        "  slot01   INTEGER NOT NULL DEFAULT 0,"
+        "  slot02   INTEGER NOT NULL DEFAULT 0,"
+        "  slot03   INTEGER NOT NULL DEFAULT 0,"
+        "  slot04   INTEGER NOT NULL DEFAULT 0,"
+        "  PRIMARY KEY (unit_uid, page)"
+        ");"
+        "CREATE TABLE IF NOT EXISTS unit_quests("
+        "  unit_uid INTEGER NOT NULL,"
+        "  quest_id INTEGER NOT NULL,"
+        "  sub0     INTEGER NOT NULL DEFAULT 0,"
+        "  sub1     INTEGER NOT NULL DEFAULT 0,"
+        "  sub2     INTEGER NOT NULL DEFAULT 0,"
+        "  sub3     INTEGER NOT NULL DEFAULT 0,"
+        "  sub4     INTEGER NOT NULL DEFAULT 0,"
+        "  PRIMARY KEY (unit_uid, quest_id)"
+        ");"
+        "CREATE TABLE IF NOT EXISTS unit_spirit("
+        "  unit_uid INTEGER PRIMARY KEY,"
+        "  spirit   INTEGER NOT NULL DEFAULT 0"
         ");";
     if( !Exec( schema ) )
     {
         Close();
         return false;
     }
+    BackfillUnitState();
     fprintf( stderr, "[unitdb] opened %s\n", path.c_str() );
     return true;
 }
@@ -475,4 +510,192 @@ int UnitDB::CheckLevelUp( int totalExp )
     // level derived from cumulative exp (units stay consistent: exp is
     // monotonic), never demotes, capped at 70 like KExpTable.
     return Settle::LevelUp( 1, totalExp );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8 -- gup_create_unit parity (DataBase .../dbo.gup_create_unit.proc.sql):
+//   GSkill rows      : class 1 -> 10000, 2 -> 20030, 3 -> 30000, 4 -> 40010
+//                      (level 1; no CS points; the SP has no class 5..9 block)
+//   GSkillSlot rows  : Slot01 = the class skill, Slot02..04 empty -> page 1 only
+//   GQuests rows     : quest 13 with ClearData0 = 1 (the tutorial intro)
+//   GSpirit rows     : StartSpirit -- the GResurrectionStoneCnt data row that
+//                      carries it is not in this source tree; approximate with
+//                      SpiritTable.lua's per-level value (LEVEL * 10,
+//                      lv1 = 10 .. lv80 = 800; PORTING.md Phase 8 deviation)
+// All statements are insert-if-missing so SELECT_UNIT of pre-Phase-8 units
+// (and repeated seeding) stays idempotent -- the original SP only ran at
+// create time, backfill emulates that for units created before this phase.
+// ---------------------------------------------------------------------------
+static int StartingSkillForClass( int cls )
+{
+    switch( cls )
+    {
+    case 1: return 10000;   // Elsword (gup_create_unit GSkill block)
+    case 2: return 20030;   // Arme
+    case 3: return 30000;   // Lire
+    case 4: return 40010;   // Raven
+    default: return 0;      // class 5..9: no seed block in the SP
+    }
+}
+
+static int SpiritForLevel( int level )
+{
+    // SpiritTable.lua AddSpiritTable_LUA: SPIRIT = LEVEL * 10 (rows 1..80);
+    // m_iSpiritMax is the separate MAX_SPIRIT = 4800 (session.cpp).
+    if( level < 1 ) level = 1;
+    if( level > 80 ) level = 80;
+    return level * 10;
+}
+
+bool UnitDB::SeedUnitState( int64_t unitUid, int cls, int exp )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open ) return false;
+    int rc = 1;   // optimistic if nothing to insert
+    int skill = StartingSkillForClass( cls );
+
+    if( skill > 0 )
+    {
+        rc = Exec( ( "INSERT OR IGNORE INTO unit_skills(unit_uid, skill_id,"
+                     " level, cs_point, page) VALUES("
+                     + std::to_string( unitUid ) + "," + std::to_string( skill )
+                     + ",1,0,1);" ).c_str() );
+        if( !rc ) return false;
+        rc = Exec( ( "INSERT OR IGNORE INTO unit_skill_slots(unit_uid, page,"
+                     " slot01, slot02, slot03, slot04) VALUES("
+                     + std::to_string( unitUid ) + ",1,"
+                     + std::to_string( skill ) + ",0,0,0);" ).c_str() );
+        if( !rc ) return false;
+    }
+    rc = Exec( ( "INSERT OR IGNORE INTO unit_quests(unit_uid, quest_id,"
+                 " sub0, sub1, sub2, sub3, sub4) VALUES("
+                 + std::to_string( unitUid ) + ",13,1,0,0,0,0);" ).c_str() );
+    if( !rc ) return false;
+    int spirit = SpiritForLevel( CheckLevelUp( exp ) );
+    rc = Exec( ( "INSERT OR IGNORE INTO unit_spirit(unit_uid, spirit) VALUES("
+                 + std::to_string( unitUid ) + ","
+                 + std::to_string( spirit ) + ");" ).c_str() );
+    return rc != 0;
+}
+
+void UnitDB::BackfillUnitState()
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open ) return;
+    const char* sql =
+        "SELECT unit_uid, unit_class, exp FROM units;";
+    sqlite3_stmt* stmt = nullptr;
+    if( sqlite3_prepare_v2( (sqlite3*)m_db, sql, -1, &stmt, nullptr ) != SQLITE_OK )
+    {
+        fprintf( stderr, "[unitdb] backfill prepare: %s\n",
+                 sqlite3_errmsg( (sqlite3*)m_db ) );
+        return;
+    }
+    struct Pending { int64_t uid; int cls, exp; };
+    std::vector<Pending> pending;
+    while( sqlite3_step( stmt ) == SQLITE_ROW )
+    {
+        Pending p;
+        p.uid = sqlite3_column_int64( stmt, 0 );
+        p.cls = sqlite3_column_int( stmt, 1 );
+        p.exp = sqlite3_column_int( stmt, 2 );
+        pending.push_back( p );
+    }
+    sqlite3_finalize( stmt );
+    for( const Pending& p : pending )
+        SeedUnitState( p.uid, p.cls, p.exp );   // insert-if-missing only
+}
+
+bool UnitDB::GetUnitSkills( int64_t unitUid, std::vector<SkillRow>& out )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    out.clear();
+    if( !m_open ) return false;
+    const char* sql =
+        "SELECT skill_id, level, cs_point, page FROM unit_skills"
+        " WHERE unit_uid = ? ORDER BY skill_id;";
+    sqlite3_stmt* stmt = nullptr;
+    if( sqlite3_prepare_v2( (sqlite3*)m_db, sql, -1, &stmt, nullptr ) != SQLITE_OK )
+        return false;
+    sqlite3_bind_int64( stmt, 1, unitUid );
+    while( sqlite3_step( stmt ) == SQLITE_ROW )
+    {
+        SkillRow r;
+        r.skillId = sqlite3_column_int( stmt, 0 );
+        r.level   = sqlite3_column_int( stmt, 1 );
+        r.csPoint = sqlite3_column_int( stmt, 2 );
+        r.page    = sqlite3_column_int( stmt, 3 );
+        out.push_back( r );
+    }
+    sqlite3_finalize( stmt );
+    return true;
+}
+
+bool UnitDB::GetUnitSkillSlots( int64_t unitUid, std::vector<SlotRow>& out )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    out.clear();
+    if( !m_open ) return false;
+    const char* sql =
+        "SELECT page, slot01, slot02, slot03, slot04 FROM unit_skill_slots"
+        " WHERE unit_uid = ? ORDER BY page;";
+    sqlite3_stmt* stmt = nullptr;
+    if( sqlite3_prepare_v2( (sqlite3*)m_db, sql, -1, &stmt, nullptr ) != SQLITE_OK )
+        return false;
+    sqlite3_bind_int64( stmt, 1, unitUid );
+    while( sqlite3_step( stmt ) == SQLITE_ROW )
+    {
+        SlotRow r;
+        r.page    = sqlite3_column_int( stmt, 0 );
+        r.slots[0] = sqlite3_column_int( stmt, 1 );
+        r.slots[1] = sqlite3_column_int( stmt, 2 );
+        r.slots[2] = sqlite3_column_int( stmt, 3 );
+        r.slots[3] = sqlite3_column_int( stmt, 4 );
+        out.push_back( r );
+    }
+    sqlite3_finalize( stmt );
+    return true;
+}
+
+bool UnitDB::GetUnitQuests( int64_t unitUid, std::vector<QuestRow>& out )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    out.clear();
+    if( !m_open ) return false;
+    const char* sql =
+        "SELECT quest_id, sub0, sub1, sub2, sub3, sub4 FROM unit_quests"
+        " WHERE unit_uid = ? ORDER BY quest_id;";
+    sqlite3_stmt* stmt = nullptr;
+    if( sqlite3_prepare_v2( (sqlite3*)m_db, sql, -1, &stmt, nullptr ) != SQLITE_OK )
+        return false;
+    sqlite3_bind_int64( stmt, 1, unitUid );
+    while( sqlite3_step( stmt ) == SQLITE_ROW )
+    {
+        QuestRow r;
+        r.questId = sqlite3_column_int( stmt, 0 );
+        r.subs[0] = sqlite3_column_int( stmt, 1 );
+        r.subs[1] = sqlite3_column_int( stmt, 2 );
+        r.subs[2] = sqlite3_column_int( stmt, 3 );
+        r.subs[3] = sqlite3_column_int( stmt, 4 );
+        r.subs[4] = sqlite3_column_int( stmt, 5 );
+        out.push_back( r );
+    }
+    sqlite3_finalize( stmt );
+    return true;
+}
+
+bool UnitDB::GetUnitSpirit( int64_t unitUid, int& spirit )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    spirit = 0;
+    if( !m_open ) return false;
+    const char* sql = "SELECT spirit FROM unit_spirit WHERE unit_uid = ?;";
+    sqlite3_stmt* stmt = nullptr;
+    if( sqlite3_prepare_v2( (sqlite3*)m_db, sql, -1, &stmt, nullptr ) != SQLITE_OK )
+        return false;
+    sqlite3_bind_int64( stmt, 1, unitUid );
+    if( sqlite3_step( stmt ) == SQLITE_ROW )
+        spirit = sqlite3_column_int( stmt, 0 );
+    sqlite3_finalize( stmt );
+    return true;
 }

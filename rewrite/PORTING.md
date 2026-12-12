@@ -1001,3 +1001,76 @@ DISCONNECT ACK, and the S_INIT state gate (GET_CHANNEL_LIST before
 VERIFY gets no reply). Full suite green (Phases 1-5 + 7); e2e /
 e2e:field (TCP+WS) / e2e:p5 / golden / art green against the restarted
 server (9410 GS + 9414 CH).
+
+## Phase 8 — SELECT_UNIT fidelity：skills / quest / spirit 種子與承載（2026-12-12）
+
+原版新角狀態由 `dbo.gup_create_unit` 一發寫入（無道具——SP 無 item
+INSERT），`DBE_GAME_SELECT_UNIT` 回填 `SELECT_UNIT_1_NOT`（skill pages +
+`KUnitInfo.m_UnitSkillData` + spirit）與 `SELECT_UNIT_2_NOT`（quest）。
+Phase 8 補齊這條真值鏈（此前 NOT_1/NOT_2 相關欄位全清空 = 偏離）。
+
+### 種子真值（`DataBase/.../dbo.gup_create_unit.proc.sql`）
+
+| 表 | 種子 | 來源行 |
+|---|---|---|
+| GSkill | class1→`10000`、2→`20030`、3→`30000`、4→`40010`，全 lv1、無 CS | SP `IF @iClass` 區塊（1–4；SP 無 5–9 block） |
+| GSkillSlot | page1 `Slot01`=class skill（Slot02–04 未 INSERT） | 同 SP（INSERT 3 個欄位） |
+| GQuests | quest `13`，`ClearData0=1` | SP `INSERT dbo.GQuests` |
+| GSpirit | `@iStartSpirit` ← `GResurrectionStoneCnt.StartSpirit` | **data row 不在源 repo** → 偏離 D1 |
+
+### 回填真值（`GSGameDBThread.cpp` SELECT_UNIT + 計算）
+
+- skill pages ← `P_GSkill_New_SEL`（page 分頁）；GSkillSlot → `m_aEquippedSkill[0..3]`；
+  無 slot 行 → `KUnitSkillData` ctor 預設 `pagesAvailable=1/active=1`。
+- quest ← `P_GQuests_SEL`：`FETCH(kQuest.m_iID >> 5×ClearData)` →
+  `KQuestInstance{ID, owner, 5×KSubQuestInstance}`。
+- spirit：unit row `m_iSpirit`；`m_iSpiritMax = SiKSpiritTable()->GetMaxSpirit()`
+  （`GSUserFunction.cpp:4750`）= SpiritTable.lua `MAX_SPIRIT=4800`。
+- 剩餘 SP = `max(0, Σ_{i=2..L} (i/10+4) − used)`：公式 =
+  `SkillData.lua CalcLevelUpIncreaseSkillPoint`（lua float→int 截斷；
+  `XSLSkillTree.cpp:821` 呼叫）；used = `UserSkillTree.cpp:101
+  InitEverySkillPage`（`CalcUsedSPointAndCSPoint` 逐 skill 查 templet，
+  **查不到就 skip**）。
+- `EGS_GET_SKILL_REQ` = learn-commit（`GSUserGameCommon.cpp:4339`）：
+  閘 `S_FIELD_MAP/S_ROOM`；空變更表 → `ERR_SKILL_09(190)`；非空 →
+  `CheckGetNewSkill`（需 NewSkillTempletVer2）。
+
+### 實作
+
+- `unitdb.*`：`unit_skills / unit_skill_slots / unit_quests / unit_spirit`
+  四表（`sql/schema.sql` 同步）；`SeedUnitState`（create 後 insert-if-missing）
+  + `BackfillUnitState`（server 啟動補種 Phase 8 之前的單位）；四個 getter。
+- `session.cpp`：`TotalSkillPoint()`（ladder 公式）；`HandleCreateUnit` 接種子；
+  `BuildUnitInfo` 填 `m_UnitSkillData`（slot 行）+ `m_iSpirit` +
+  `m_iSpiritMax=4800`；`SendSelectUnitNotifies` NOT_1 填 page（equipped +
+  acquired + remaining SP）、NOT_2 填 quest 13；`GET_SKILL` 案例改真語意
+  （190/197，見上）。
+- `wire8.*`：`KEGS_GET_SKILL_REQ`（TWHK flag 分析：`UPGRADE_SKILL_SYSTEM_2013`
+  + `SKILL_PAGE_SYSTEM` 開、`SUB_QUEST_LEARN_NEW_SKILL` 關 →
+  `{m_iActiveSkillPageNumber, m_mapSkillList}`，ClientPacket.h:2508）。
+- 測試：testclient +14 checks（NOT_1 page/equipped/spirit/spiritMax、
+  NOT_2 quest13 ClearData0、GET_SKILL 190/197）；e2e entry chain +4 checks
+  （TS `readKEGS_SELECT_UNIT_1/2_NOT` 內容解析）。
+
+### 偏離記錄
+
+- **D1 StartSpirit 近似**：`GResurrectionStoneCnt` data row 不在源 repo →
+  種子 spirit = SpiritTable `LEVEL×10`（lv1=10）；原版真值未知。
+- **D2 used SP = 0**：rewrite 不載入 `NewSkillTempletVer2` → skill cost 未知
+  → 剩餘 SP = 全額 ladder。原版對未知 templet skill 也 skip（同 code path），
+  但若 2014 templet 含 skill10000 則其 cost 會被扣（差一筆）；skill10000 於
+  erusodo-2026 版 Ver2 零命中（2026 renumber 未證 2014 值）。
+- **D3 spirit 經濟未執行**：無入場 `CheckingSpirit` 閘、無 kill `DecreaseSpirit`、
+  無每日 06:00 reset（gup_select_unit）——僅 wire 承載；tutorial/event/ship/
+  henir 地牢本來就免 spirit（`UserSpiritManager.cpp:69`）。
+- **D4 class 5–9 無起始 skill**：gup SP 無該區塊（原樣照抄，未補）。
+- **D5 非空 GET_SKILL → ERR_SKILL_17(197)**：learn 路徑需 templet（未實作）；
+  17 為該 handler 終端碼之一（SP 不足——最接近的 terminal）。
+- **D6** `m_vecPassiveSkill / m_vecSkillUnsealed / SkillNote` 仍空（需 templet
+  分類 / unseal 資料）；`m_iNumResurrectionStone` 仍 0（StartCnt data 未抽取）。
+
+### Phase 8 test results (all green)
+
+`./build/rewrite_testclient` → +14 checks 全 PASS（0 FAIL 全套）；`npx tsc
+--noEmit` 0；golden / art / e2e（含 +4 NOT 斷言）/ e2e:p5 / e2e:field /
+build 全綠。
