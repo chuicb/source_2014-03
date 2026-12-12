@@ -696,6 +696,31 @@ client would wait until timeout on those flows). Triaged into:
 Stubs are success-empty **unblocking** replies with no state effects;
 `e2e` smoke-tests one Tier A + one Tier B ACK (iOK==0).
 
+**Tier C (2026-12-11, second dispatch pass) — real-payload A1-flow
+stubs, all chains verified against x2.exe PutInto:**
+- `TALK_WITH_NPC` = `KQuestAck` (SERV_QUEST_CLEAR_EXPAND on: iOK, questID,
+  4 reward containers -- empty), `QUEST_COMPLETE` =
+  `[iOK][KCompleteQuestInfo][EGS_UPDATE_UNIT_INFO_NOT{KUnitInfo, vec,
+  mapItemObtained, bGameEnd}]` (SERV_DAILY_QUEST branch on),
+  `GET_SKILL` `[iOK][page][map<int,KGetSkillInfo>][SP][CSP]` (empty map),
+  `INIT_SKILL_TREE`, `CHANGE_SKILL_SLOT`.
+- `SEARCH_UNIT` / `WATCH_UNIT` / `GET_CONNECTION_UNIT_INFO` (typedefs) =
+  `[iOK][KConnectionUnitInfo]` -- 21 fields, PVP_NEW+SEASON2+GUILD_TEST
+  on, LOCAL_RANKING off (0 exe hits).
+- `CHANGE_NICK_NAME` (+ ENTRY_POINT variant, echoes uid/nick/checkOnly),
+  `DELETE_UNIT` (+ ENTRY_POINT, echoes uid -- **row NOT deleted**, UnitDB
+  has no delete yet), `CHARACTER_LIST` with **real data** (unit rows via
+  BuildUnitInfo, slot map `{SGI_SOLES: 5}`, `m_strUserID = m_accountName`
+  -- ServerSelect sends this before unit select).
+
+**EGS_CHAT_REQ relay (real feature, not a stub):** `HandleChat` parses
+`[cChatType][cRoomChatType][ToUID][recvNick][msg]`, broadcasts
+`EGS_CHAT_NOT` (7-field layout from ClientPacket.h:709): CPT_TOTAL ->
+field registry peers, CPT_PARTY -> `GetParty()` members, CPT_WHISPER ->
+target session lookup (+sender echo), other channels -> sender only;
+replies `CHAT_ACK` (KPacketOK) like the original server. e2e smoke:
+field chat round-trips `e2e-hello`.
+
 **Battery (all green):** testclient P1–P5+P7 (ENX asserted), golden,
 e2e, e2e:p5, e2e:field, art 7/7, tsc, build; server log shows
 `V4.0313.7` and `ENX_USER_LOGIN_NOT sent` lines.

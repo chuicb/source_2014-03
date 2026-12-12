@@ -357,6 +357,25 @@ async function main(): Promise<void> {
     (await client.recvUntil(ID.EGS_CHANGE_MAP_ACK)).payload.data).i32();
   check("stub ACK EGS_CHANGE_MAP (Tier B layout) iOK==0", stubB === 0,
     `iOK=${stubB}`);
+  // Tier C: KQuestAck shape = [iOK][iQuestID][empty containers...]
+  client.sendEvent(ID.EGS_TALK_WITH_NPC_REQ, payloadOf((w) => w.i32(9001)));
+  const talkR = new Reader(
+    (await client.recvUntil(ID.EGS_TALK_WITH_NPC_ACK)).payload.data);
+  const talkOK = talkR.i32(), talkQ = talkR.i32();
+  check("stub ACK EGS_TALK_WITH_NPC (Tier C KQuestAck) iOK==0, questID==0",
+    talkOK === 0 && talkQ === 0, `iOK=${talkOK} quest=${talkQ}`);
+  // chat relay: CPT_TOTAL in field -> CHAT_NOT echo + CHAT_ACK
+  client.sendEvent(ID.EGS_CHAT_REQ, payloadOf((w) => {
+    w.i8(0); w.i8(0); w.i64(0n); w.wstr(""); w.wstr("e2e-hello");
+  }));
+  const chatR = new Reader(
+    (await client.recvUntil(ID.EGS_CHAT_NOT)).payload.data);
+  chatR.i8(); chatR.i64(); chatR.wstr(); chatR.wstr(); chatR.i64(); chatR.i8();
+  const chatMsg = chatR.wstr();
+  check("chat relay EGS_CHAT_NOT msg==e2e-hello", chatMsg === "e2e-hello",
+    `msg=${chatMsg}`);
+  await client.recvUntil(ID.EGS_CHAT_ACK);
+  check("chat EGS_CHAT_ACK (KPacketOK) arrives", true);
 
   clearTimeout(guard);
   closeTransport();

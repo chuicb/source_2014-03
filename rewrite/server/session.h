@@ -101,6 +101,7 @@ private:
     void HandleCheckNickName( KEvent& ev );             // GSUserGameCommon.cpp:10836
     // A1 stub ACKs for unimplemented REQs (wire8.h) -- true = replied.
     bool TryA1StubAck( const KEvent& ev );
+    void HandleChat( KEvent& ev );                  // EGS_CHAT_REQ -> CHAT_NOT relay
     void HandleCreateTodayCount( KEvent& ev );          // GSUserGameCommon.cpp:10929
     void HandleSelectUnit( KEvent& ev );                // GSUserGameCommon.cpp:805
     void HandleGetMyInventory( KEvent& ev );            // GSUserGameCommon.cpp:1158

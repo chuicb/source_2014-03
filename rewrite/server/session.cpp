@@ -281,6 +281,108 @@ bool Session::ProcessFrame( const std::vector<unsigned char>& secure )
     return !m_closed;
 }
 
+// field registry shared by FieldJoin/FieldLeave/HandleChat
+static std::mutex g_fieldMu;
+static std::map<int, std::map<int64_t, Session*>> g_fieldRegistry;
+
+// ---------------------------------------------------------------------------
+// EGS_CHAT_REQ -> EGS_CHAT_NOT relay (ClientPacket.h:680/709).
+// CPT_TOTAL = field peers, CPT_PARTY = party members, CPT_WHISPER = the
+// target session (+ sender echo); other channels echo to the sender only
+// (no guild/messenger backends yet). The original client does not wait on
+// CHAT_ACK, but the original server replies KPacketOK -- we do too.
+void Session::HandleChat( KEvent& ev )
+{
+    KEGS_CHAT_REQ req{};
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        bool ok = ks.Get( req );
+        ks.EndReading();
+        if( !ok )
+        {
+            fprintf( stderr, "[sess %llu] CHAT parse failed\n",
+                     (unsigned long long)m_id );
+            return;
+        }
+    }
+
+    KEGS_CHAT_NOT pkt{};
+    pkt.m_cChatPacketType            = req.m_cChatPacketType;
+    pkt.m_SenderUnitUID              = m_charUID;
+    pkt.m_wstrSenderUnitNickName     = m_charName;
+    pkt.m_wstrRecieverUnitNickName   = req.m_wstrRecieverUnitNickName;
+    pkt.m_RecieverUnitUID            = req.m_ToUnitUID;
+    pkt.m_cRoomChatType              = req.m_cRoomChatType;
+    pkt.m_wstrMsg                    = req.m_wstrMsg;
+
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_CHAT_NOT, pkt );
+
+    // recipients are collected under the lock, sent outside it
+    std::vector<Session*> targets;
+    switch( req.m_cChatPacketType )
+    {
+    case 0:     // CPT_TOTAL -- field/village peers + self
+    {
+        std::lock_guard<std::mutex> lock( g_fieldMu );
+        auto& users = g_fieldRegistry[ m_mapID ];
+        for( const auto& kv : users )
+        {
+            Session* o = kv.second;
+            if( o == nullptr || o->m_closed.load() ||
+                o->m_state != GS_S_FIELD_MAP )
+                continue;
+            targets.push_back( o );
+        }
+        break;
+    }
+    case 1:     // CPT_PARTY -- party members + self
+    {
+        if( Party* p = GetParty() )
+        {
+            for( const auto& m : p->Members() )
+            {
+                Session* o = Session::FindById( (uint64_t)m.sessionID );
+                if( o != nullptr && !o->m_closed.load() )
+                    targets.push_back( o );
+            }
+        }
+        break;
+    }
+    case 4:     // CPT_WHISPER -- target session (any field) + self echo
+    {
+        if( req.m_ToUnitUID != 0 )
+        {
+            std::lock_guard<std::mutex> lock( g_fieldMu );
+            for( const auto& mapPair : g_fieldRegistry )
+            {
+                auto it = mapPair.second.find( req.m_ToUnitUID );
+                if( it != mapPair.second.end() && it->second != nullptr &&
+                    !it->second->m_closed.load() )
+                {
+                    targets.push_back( it->second );
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    default:    // SYSTEM/GUILD/MEGAPHONE/...: sender only for now
+        break;
+    }
+
+    targets.push_back( this );
+    for( Session* o : targets )
+        o->SendEvent( out );
+
+    KPacketOK ack{};
+    ack.m_iOK = 0;
+    KEvent ackOut;
+    ackOut.SetData( PI_GS_USER, nullptr, EGS_CHAT_ACK, ack );
+    SendEvent( ackOut );
+}
+
 // ---------------------------------------------------------------------------
 // A1 stub ACKs -- the exe client registers AddServerPacket(<ACK>, timeout)
 // before sending many REQs we do not implement; without a reply the flow
@@ -389,6 +491,152 @@ bool Session::TryA1StubAck( const KEvent& ev )
         ack.m_iItemID = 0;   // zeroed KInventoryItemInfo
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_USE_QUICK_SLOT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+
+    // ---- Tier C: A1-flow real-payload stubs (wire8.h, exe chains) ----
+    case EGS_TALK_WITH_NPC_REQ:
+    {
+        // village NPC dialog / tutorial chain (CX2TFieldNpc + CX2UIQuestNew)
+        KQuestAck ack{};   // iOK=0, empty reward containers
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_TALK_WITH_NPC_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_QUEST_COMPLETE_REQ:
+    {
+        KEGS_QUEST_COMPLETE_ACK ack{};   // zeroed nested structs
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_QUEST_COMPLETE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_GET_SKILL_REQ:
+    {
+        KEGS_GET_SKILL_ACK ack{};   // empty skill list (server has no skill DB)
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_SKILL_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_INIT_SKILL_TREE_REQ:
+    {
+        KEGS_INIT_SKILL_TREE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_INIT_SKILL_TREE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHANGE_SKILL_SLOT_REQ:
+    {
+        KEGS_CHANGE_SKILL_SLOT_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_SKILL_SLOT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_SEARCH_UNIT_REQ:
+    case EGS_WATCH_UNIT_REQ:
+    case EGS_GET_CONNECTION_UNIT_INFO_REQ:
+    {
+        KEGS_SEARCH_UNIT_ACK ack{};   // zeroed KConnectionUnitInfo
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_SEARCH_UNIT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHANGE_NICK_NAME_REQ:
+    {
+        // echo [iUnitUID][wstrNickName][bCheckOnly] with iOK=0
+        KEGS_CHANGE_NICK_NAME_REQ req{};
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            bool ok = ks.Get( req );
+            ks.EndReading();
+            if( !ok ) req = KEGS_CHANGE_NICK_NAME_REQ{};
+        }
+        KEGS_CHANGE_NICK_NAME_ACK ack{};
+        ack.m_iUnitUID    = req.m_iUnitUID;
+        ack.m_wstrNickName = req.m_wstrNickName;
+        ack.m_bCheckOnly  = req.m_bCheckOnly;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_NICK_NAME_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ENTRY_POINT_CHANGE_NICK_NAME_REQ:
+    {
+        // same ACK (no ENTRY_POINT ack id exists in the original either)
+        KEGS_ENTRY_POINT_CHANGE_NICK_NAME_REQ req{};
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            bool ok = ks.Get( req );
+            ks.EndReading();
+            if( !ok ) req = KEGS_ENTRY_POINT_CHANGE_NICK_NAME_REQ{};
+        }
+        KEGS_CHANGE_NICK_NAME_ACK ack{};
+        ack.m_iUnitUID    = req.m_iUnitUID;
+        ack.m_wstrNickName = req.m_wstrNickName;
+        ack.m_bCheckOnly  = req.m_bCheckOnly;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_NICK_NAME_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_DELETE_UNIT_REQ:
+    case EGS_ENTRY_POINT_DELETE_UNIT_REQ:
+    {
+        // echo the unit UID; the row is NOT deleted (UnitDB has no delete
+        // yet) -- unblocks the dialog, char persists (documented stub).
+        UidType unitUID = 0;
+        if( ev.m_usEventID == EGS_ENTRY_POINT_DELETE_UNIT_REQ )
+        {
+            KEGS_ENTRY_POINT_DELETE_UNIT_REQ req{};
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            bool ok = ks.Get( req );
+            ks.EndReading();
+            if( ok ) unitUID = req.m_iUnitUID;
+        }
+        else
+        {
+            KEGS_DELETE_UNIT_REQ req{};
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            bool ok = ks.Get( req );
+            ks.EndReading();
+            if( ok ) unitUID = req.m_iUnitUID;
+        }
+        KEGS_DELETE_UNIT_ACK ack{};
+        ack.m_iUnitUID = unitUID;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_DELETE_UNIT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHARACTER_LIST_REQ:
+    {
+        // real data: ServerSelect sends this before unit select
+        // (CX2StateServerSelect::Handler_EGS_CHARACTER_LIST_REQ).
+        KEGS_CHARACTER_LIST_ACK ack{};
+        if( m_unitDB != nullptr )
+        {
+            std::vector<UnitDB::UnitRow> rows;
+            m_unitDB->GetUnits( m_accountUid, rows );
+            std::vector<KUnitInfo> units;
+            units.reserve( rows.size() );
+            for( const auto& row : rows )
+                units.push_back( BuildUnitInfo( row ) );
+            ack.m_mapServerGroupUnitSlot[0]    = 5;   // SGI_SOLES, 5 slots
+            ack.m_mapServerGroupUnitInfo[0]    = std::move( units );
+        }
+        ack.m_strUserID = m_accountName;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHARACTER_LIST_ACK, ack );
         SendEvent( out );
         return true;
     }
@@ -541,6 +789,9 @@ void Session::Dispatch( KEvent& ev )
         break;
 
     // fire-and-forget client pushes: accept, no reply
+    case EGS_CHAT_REQ:                       // ClientPacket.h:680 -> CHAT_NOT
+        HandleChat( ev );
+        break;
     case EGS_FIELD_UNIT_SYNC_DATA_NOT:       // GSUserField:691
         FieldSyncRelay( ev );                // Phase 6: -> peers as BROAD_NOT
         break;
@@ -1822,8 +2073,6 @@ void Session::HandleStateChangeField( KEvent& ev )
 // directions (to the joiner: the users already there; to those users: the
 // joiner's KFieldUserInfo); LeaveField sends m_vecDelUserList. The TR layer
 // routing (m_vecUID) collapses to direct per-session sends here.
-static std::mutex g_fieldMu;
-static std::map<int, std::map<int64_t, Session*>> g_fieldRegistry;
 
 KFieldUserInfo Session::MakeFieldUserInfo( const Session* s )
 {

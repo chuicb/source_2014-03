@@ -149,3 +149,218 @@ SERIALIZE_DEFINE_TAG( KEGS_CHECK_NICK_NAME_REQ, eTAG_USERCLASS );
 // NPC unit creation ACK is `// -> KPacketOK` in ClientPacket.h:1460 with
 // no struct; alias it so the stub can reply with the shared type.
 using KEGS_NPC_UNIT_CREATE_ACK = KPacketOK;
+
+// ---- Tier C: A1-flow real-payload ACKs (chains verified vs x2.exe) ----
+// Replies use EMPTY containers / zeroed scalars where the server has no
+// real semantics yet; field ORDER and scalar types match the exe exactly.
+
+// KItemQuantityUpdate (CommonPacket.h:834) -- both containers echoed
+// empty; element type of m_vecDeleted never materialises on the wire.
+struct KItemQuantityUpdate
+{
+    std::map< UidType, int > m_mapQuantityChange;
+    std::vector< UidType >   m_vecDeleted;
+};
+SERIALIZE_DEFINE_TAG( KItemQuantityUpdate, eTAG_USERCLASS );
+
+// KQuestAck (CommonPacket.h:3891) -- SERV_QUEST_CLEAR_EXPAND active in
+// the exe (all 5 fields present in PutInto).
+struct KQuestAck
+{
+    int                              m_iOK;
+    int                              m_iQuestID;
+    std::map< int, int >             m_mapInsertedItem;
+    KItemQuantityUpdate              m_kItemQuantityUpdate;
+    std::vector< KInventoryItemInfo > m_vecUpdatedInventorySlot;
+    std::map< UidType, KItemInfo >   m_mapItemInfo;
+};
+SERIALIZE_DEFINE_TAG( KQuestAck, eTAG_USERCLASS );
+using KEGS_TALK_WITH_NPC_ACK = KQuestAck;   // ClientPacket.h:2191
+
+// EGS_UPDATE_UNIT_INFO_NOT (ClientPacket.h:1879) -- nested in
+// QUEST_COMPLETE_ACK (exe PutInto nests it after KCompleteQuestInfo).
+struct KEGS_UPDATE_UNIT_INFO_NOT
+{
+    KUnitInfo                        m_kUnitInfo;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+    std::map< int, int >             m_mapItemObtained;
+    bool                             m_bGameEnd;
+};
+SERIALIZE_DEFINE_TAG( KEGS_UPDATE_UNIT_INFO_NOT, eTAG_USERCLASS );
+
+// exe PutInto: [iOK][KCompleteQuestInfo][KUpdateUnitInfo] -- the
+// SERV_DAILY_QUEST branch (KCompleteQuestInfo, not bare iQuestID) is on.
+struct KEGS_QUEST_COMPLETE_ACK
+{
+    int                        m_iOK;
+    KCompleteQuestInfo         m_kCompleteQuestInfo;
+    KEGS_UPDATE_UNIT_INFO_NOT  m_kUpdateUnitInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_QUEST_COMPLETE_ACK, eTAG_USERCLASS );
+
+// KGetSkillInfo (CommonPacket.h:9648)
+struct KGetSkillInfo
+{
+    int m_iSkillID;
+    int m_iBeforeSkillLevel;
+    int m_iSkillLevel;
+    int m_iSpendSkillCSPoint;
+};
+SERIALIZE_DEFINE_TAG( KGetSkillInfo, eTAG_USERCLASS );
+
+struct KEGS_GET_SKILL_ACK
+{
+    int                                m_iOK;
+    int                                m_iActiveSkillPageNumber;
+    std::map< int, KGetSkillInfo >     m_mapSkillList;
+    int                                m_iRemainSP;
+    int                                m_iRemainCSP;
+};
+SERIALIZE_DEFINE_TAG( KEGS_GET_SKILL_ACK, eTAG_USERCLASS );
+
+struct KEGS_INIT_SKILL_TREE_ACK
+{
+    int                                      m_iOK;
+    int                                      m_iActiveSkillPageNumber;
+    int                                      m_iSPoint;
+    int                                      m_iCSPoint;
+    std::vector< KInventoryItemInfo >        m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_INIT_SKILL_TREE_ACK, eTAG_USERCLASS );
+
+struct KEGS_CHANGE_SKILL_SLOT_ACK
+{
+    int m_iOK;
+    int m_iSlotID;
+    int m_iSkillID;
+    int m_iSlotID2;
+    int m_iSkillID2;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_SKILL_SLOT_ACK, eTAG_USERCLASS );
+
+// KConnectionUnitInfo (CommonPacket.h:4116): SERV_PVP_NEW_SYSTEM +
+// SERV_2012_PVP_SEASON2 + GUILD_TEST active (exe has cRank/wstrGuildName),
+// SERV_LOCAL_RANKING_SYSTEM off (0 hits in the exe). 21 fields.
+struct KConnectionUnitInfo
+{
+    UidType      m_iUnitUID;
+    int          m_nKNMSN;
+    char         m_cUnitClass;
+    unsigned char m_ucLevel;
+    std::wstring m_wstrCharName;
+    char         m_cRank;
+    int          m_iRPoint;
+    uint32_t     m_uiPVPRanking;
+    int          m_iWin;
+    int          m_iLose;
+    uint32_t     m_uiKillNum;
+    int          m_iChannelID;
+    char         m_cState;
+    int          m_iStateCode;
+    UidType      m_iPartyUID;
+    UidType      m_iRoomUID;
+    bool         m_bPublic;
+    bool         m_bCanIntrude;
+    int          m_iDungeonID;
+    char         m_iRoomListID;
+    std::wstring m_wstrGuildName;
+};
+SERIALIZE_DEFINE_TAG( KConnectionUnitInfo, eTAG_USERCLASS );
+
+struct KEGS_SEARCH_UNIT_ACK
+{
+    int                 m_iOK;
+    KConnectionUnitInfo m_kCUnitInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SEARCH_UNIT_ACK, eTAG_USERCLASS );
+using KEGS_WATCH_UNIT_ACK = KEGS_SEARCH_UNIT_ACK;                  // :2418
+using KEGS_GET_CONNECTION_UNIT_INFO_ACK = KEGS_SEARCH_UNIT_ACK;    // :2409
+
+struct KEGS_CHANGE_NICK_NAME_ACK
+{
+    int          m_iOK;
+    UidType      m_iUnitUID;
+    std::wstring m_wstrNickName;
+    bool         m_bCheckOnly;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_NICK_NAME_ACK, eTAG_USERCLASS );
+
+struct KEGS_DELETE_UNIT_ACK
+{
+    int          m_iOK;
+    UidType      m_iUnitUID;
+    uint32_t     m_uiKNMSerialNum;
+    int          m_iGuildUID;      // GUILD_TEST on in exe
+    std::wstring m_wstrNickName;   // SERV_CHAR_LOG on in exe
+    unsigned char m_ucLevel;
+    char         m_cUnitClass;
+};
+SERIALIZE_DEFINE_TAG( KEGS_DELETE_UNIT_ACK, eTAG_USERCLASS );
+
+struct KEGS_CHARACTER_LIST_ACK
+{
+    int                                       m_iOK;
+    std::map< int, int >                      m_mapServerGroupUnitSlot;
+    std::map< int, std::vector< KUnitInfo > > m_mapServerGroupUnitInfo;
+    std::wstring                              m_strUserID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHARACTER_LIST_ACK, eTAG_USERCLASS );
+
+// ---- REQ echo types (payload ignored unless the stub echoes) ----
+struct KEGS_CHANGE_NICK_NAME_REQ
+{
+    UidType      m_iUnitUID;
+    std::wstring m_wstrNickName;
+    bool         m_bCheckOnly;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_NICK_NAME_REQ, eTAG_USERCLASS );
+
+struct KEGS_DELETE_UNIT_REQ
+{
+    UidType m_iUnitUID;
+    UidType m_iUserUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_DELETE_UNIT_REQ, eTAG_USERCLASS );
+
+struct KEGS_ENTRY_POINT_DELETE_UNIT_REQ
+{
+    UidType m_iUnitUID;
+    UidType m_iUserUID;
+    int     m_iServerGroup;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ENTRY_POINT_DELETE_UNIT_REQ, eTAG_USERCLASS );
+
+struct KEGS_ENTRY_POINT_CHANGE_NICK_NAME_REQ
+{
+    int          m_iServerGroup;
+    UidType      m_iUnitUID;
+    std::wstring m_wstrNickName;
+    bool         m_bCheckOnly;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ENTRY_POINT_CHANGE_NICK_NAME_REQ, eTAG_USERCLASS );
+
+// ---- Chat (ClientPacket.h:680/709; chains verified vs x2.exe) ----
+struct KEGS_CHAT_REQ
+{
+    char         m_cChatPacketType;   // CPT_TOTAL=0, PARTY=1, SYSTEM=2,
+                                      // GUILD=3, WHISPER=4, MESSENGER=5,
+                                      // MEGAPHONE=6 (enum at ClientPacket:682)
+    char         m_cRoomChatType;
+    UidType      m_ToUnitUID;
+    std::wstring m_wstrRecieverUnitNickName;
+    std::wstring m_wstrMsg;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHAT_REQ, eTAG_USERCLASS );
+using KEGS_CHAT_ACK = KPacketOK;      // ClientPacket.h:707
+
+struct KEGS_CHAT_NOT
+{
+    char         m_cChatPacketType;
+    UidType      m_SenderUnitUID;
+    std::wstring m_wstrSenderUnitNickName;
+    std::wstring m_wstrRecieverUnitNickName;
+    UidType      m_RecieverUnitUID;
+    char         m_cRoomChatType;
+    std::wstring m_wstrMsg;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHAT_NOT, eTAG_USERCLASS );
