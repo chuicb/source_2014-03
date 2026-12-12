@@ -200,6 +200,15 @@ run) — the protocol and state machine are the contract; art is data.
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e
   consumers (p5/field) rely on this for async NOTs that overtake a chain
   target; the browser keeps the dispatcher path unchanged.
+- **Phase 4c stage NPC list + KILLALLNPC (2026-12-12, closes PORTING
+  deviation #1/#4)**: `tools/gen_stage_npc.py` converts the original
+  dungeon Lua into `server/stage_npc.h`; STAGE_LOAD_NOT carries the real
+  per-substage NPC list (rate roll / random START_POS / relative level);
+  KILLALLNPC_CHECK validates the substage registry (host-only; false =
+  ACK only, true = ACK + id-only NOT); NPC_DIE death recording split
+  from the drop-die weight/EXP gate; testclient/e2e/main.ts updated
+  (negative→kill-list→positive + NOT drain, rank assertion weight 13);
+  testclient 155 PASS, full battery green.
 - **Phase 4b settlement (2026-12-12, closes PORTING deviation #2/#11)**:
   END_GAME now gates RESULT_DATA on the post-END_GAME play report
   (original order), NPC_DIE grants live EXP with the real curve

@@ -15,6 +15,7 @@ import {
   defaultKEGS_LEAVE_ROOM_REQ,
   defaultKEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ,
   defaultKEGS_NPC_UNIT_DIE_REQ,
+  readKEGS_DUNGEON_STAGE_LOAD_NOT,
   defaultKEGS_RESULT_SUCCESS_REQ,
   defaultKEGS_USER_UNIT_DIE_REQ,
   defaultKNPCUnitReq,
@@ -786,17 +787,23 @@ async function runDungeon(client: GameClient, nick: string): Promise<void> {
   await client.recvUntil(ID.EGS_GET_ITEM_ACK);
   check("GET_ITEM ACK", true);
 
-  const stageLoad = async (stage: number): Promise<void> => {
+  const stageLoad = async (stage: number): Promise<number[]> => {
     client.sendEvent(ID.EGS_DUNGEON_STAGE_LOAD_REQ, payloadOf((w) =>
       writeKEGS_DUNGEON_STAGE_LOAD_REQ(w, { m_iStageID: stage, m_sPartyFever: 0 })));
     await client.recvUntil(ID.EGS_DUNGEON_STAGE_LOAD_ACK);
-    await client.recvUntil(ID.EGS_DUNGEON_STAGE_LOAD_NOT);
+    const stNot = await client.recvUntil(ID.EGS_DUNGEON_STAGE_LOAD_NOT);
+    const stLoad = readKEGS_DUNGEON_STAGE_LOAD_NOT(new Reader(stNot.payload.data));
+    const uids: number[] = [];
+    for (const [, list] of stLoad.m_mapNPCData)
+      for (const n of list.m_NPCList) uids.push(n.m_UID);
+    append("sys", `stage${stage} STAGE_LOAD: ${uids.length} NPCs from dungeon script`);
     client.sendEvent(ID.EGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ, payloadOf((w) =>
       writeKEGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ(w, { m_bIsSecretStage: false })));
     await client.recvUntil(ID.EGS_DUNGEON_STAGE_LOAD_COMPLETE_ACK);
     await client.recvUntil(ID.EGS_DUNGEON_STAGE_START_NOT);
     renderDungeon(stage, 0, nick);
     check(`stage ${stage} → STAGE_START`, true);
+    return uids;
   };
 
   const subOpenLoadStart = async (stage: number, sub: number): Promise<void> => {
@@ -823,7 +830,8 @@ async function runDungeon(client: GameClient, nick: string): Promise<void> {
   };
 
   // progression: S0SUB0→(0,1); S0SUB1→(1,0); S1SUB0→CT_GAME
-  await stageLoad(0);
+  const stage0Npcs = await stageLoad(0);
+  append("sys", `stage0 NPCs: ${stage0Npcs.length}`);
   await subOpenLoadStart(0, 0);
   let nx = await subClear("stage0 sub0");
   check("sub0 → (0,1)", nx.ct === 0 && nx.stage === 0 && nx.sub === 1,
@@ -834,22 +842,42 @@ async function runDungeon(client: GameClient, nick: string): Promise<void> {
   check("sub1 → (1,0)", nx.ct === 1 && nx.stage === 1 && nx.sub === 0,
     `ct=${nx.ct} next=(${nx.stage},${nx.sub})`);
 
-  await stageLoad(1);
+  const stage1Npcs = await stageLoad(1);
   await subOpenLoadStart(1, 0);
   nx = await subClear("stage1 sub0");
   check("stage1 sub0 → CT_GAME", nx.ct === 3, `ct=${nx.ct}`);
 
-  // kill-all + end
+  // Phase 4c: KILLALLNPC real validation -- negative, kill the script
+  // list, positive + the id-only broadcast.
+  client.sendEvent(ID.EGS_DUNGEON_KILLALLNPC_CHECK_REQ);
+  const kaNeg = readKEGS_DUNGEON_KILLALLNPC_CHECK_ACK(
+    new Reader((await client.recvUntil(ID.EGS_DUNGEON_KILLALLNPC_CHECK_ACK)).payload.data));
+  check("KILLALLNPC false while NPCs alive", kaNeg.m_bResult === false);
+  for (const uid of stage1Npcs) {
+    const dieReq = defaultKEGS_NPC_UNIT_DIE_REQ();
+    dieReq.m_nDieNPCUID = uid;
+    client.sendEvent(ID.EGS_NPC_UNIT_DIE_REQ, payloadOf((w) =>
+      writeKEGS_NPC_UNIT_DIE_REQ(w, dieReq)));
+    await client.recvUntil(ID.EGS_NPC_UNIT_DIE_ACK);
+    await client.recvUntil(ID.EGS_NPC_UNIT_DIE_NOT);
+  }
+  append("sys", `killed ${stage1Npcs.length} stage1 NPCs`);
   client.sendEvent(ID.EGS_DUNGEON_KILLALLNPC_CHECK_REQ);
   const ka = readKEGS_DUNGEON_KILLALLNPC_CHECK_ACK(
     new Reader((await client.recvUntil(ID.EGS_DUNGEON_KILLALLNPC_CHECK_ACK)).payload.data));
   check("KILLALLNPC true", ka.m_bResult === true);
+  await client.recvUntil(ID.EGS_DUNGEON_KILLALLNPC_CHECK_NOT);
 
   setStatus("END_GAME…");
   client.sendEvent(ID.EGS_END_GAME_REQ, payloadOf((w) =>
     writeKEGS_END_GAME_REQ(w, { m_iWinTeam: 0 })));
   await client.recvUntil(ID.EGS_END_GAME_ACK);
   await client.recvUntil(ID.EGS_END_GAME_NOT);
+  // Phase 4b: RESULT_DATA waits for every member's play report
+  client.sendEvent(ID.EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ, payloadOf((w) =>
+    writeKEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ(w,
+      defaultKEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ())));
+  await client.recvUntil(ID.EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK);
   const resNot = readKEGS_END_GAME_DUNGEON_RESULT_DATA_NOT(
     new Reader((await client.recvUntil(ID.EGS_END_GAME_DUNGEON_RESULT_DATA_NOT)).payload.data));
   check("RESULT_DATA 30040 / 1 unit",

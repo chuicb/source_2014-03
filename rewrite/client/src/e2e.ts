@@ -41,6 +41,7 @@ import {
   readKEGS_GET_MY_INVENTORY_ACK,
   readKEGS_GET_SERVER_SET_DATA_ACK,
   readKEGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK,
+  readKEGS_DUNGEON_STAGE_LOAD_NOT,
   readKEGS_NPC_UNIT_CREATE_NOT,
   readKEGS_PLAY_START_NOT,
   readKEGS_SELECT_SERVER_SET_ACK,
@@ -248,17 +249,26 @@ async function main(): Promise<void> {
   check("GET_ITEM ACK", true);
 
   // --- stage helpers ---
-  const stageLoad = async (stage: number): Promise<void> => {
+  // Phase 4c: STAGE_LOAD_NOT carries the dungeon script's NPC_GROUP list
+  // (deviation #1 closed) -- return the uids for the KILLALLNPC checks.
+  const stageLoad = async (stage: number): Promise<number[]> => {
     client.sendEvent(ID.EGS_DUNGEON_STAGE_LOAD_REQ, payloadOf((w) =>
       writeKEGS_DUNGEON_STAGE_LOAD_REQ(w, { m_iStageID: stage, m_sPartyFever: 0 })));
     await client.recvUntil(ID.EGS_DUNGEON_STAGE_LOAD_ACK);
-    await client.recvUntil(ID.EGS_DUNGEON_STAGE_LOAD_NOT);
+    const stNot = await client.recvUntil(ID.EGS_DUNGEON_STAGE_LOAD_NOT);
+    const stLoad = readKEGS_DUNGEON_STAGE_LOAD_NOT(new Reader(stNot.payload.data));
+    const uids: number[] = [];
+    for (const [, list] of stLoad.m_mapNPCData)
+      for (const n of list.m_NPCList) uids.push(n.m_UID);
+    check(`stage ${stage} STAGE_LOAD NPC list`, uids.length > 0,
+      `stage=${stLoad.m_iStageID} n=${uids.length}`);
     client.sendEvent(ID.EGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ, payloadOf((w) =>
       writeKEGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ(w, { m_bIsSecretStage: false })));
     await client.recvUntil(ID.EGS_DUNGEON_STAGE_LOAD_COMPLETE_ACK);
     // LOAD_COMPLETE_NOT then STAGE_START_NOT
     await client.recvUntil(ID.EGS_DUNGEON_STAGE_START_NOT);
     check(`stage ${stage} load → STAGE_START`, true);
+    return uids;
   };
 
   const subOpenLoadStart = async (sub: number): Promise<void> => {
@@ -286,7 +296,9 @@ async function main(): Promise<void> {
   };
 
   // --- progression table (30040): S0SUB0→(0,1); S0SUB1→(1,0); S1SUB0→CT_GAME ---
-  await stageLoad(0);
+  const stage0Npcs = await stageLoad(0);
+  check("stage0 script list >= 5 (7 entries, box rolled by RATE)",
+    stage0Npcs.length >= 5, `n=${stage0Npcs.length}`);
   await subOpenLoadStart(0);
   let nx = await subClear("stage0 sub0");
   check("sub0 → CT_SUB next=(0,1)", nx.ct === 0 && nx.stage === 0 && nx.sub === 1,
@@ -297,16 +309,38 @@ async function main(): Promise<void> {
   check("sub1 → CT_STAGE next=(1,0)", nx.ct === 1 && nx.stage === 1 && nx.sub === 0,
     `ct=${nx.ct} next=(${nx.stage},${nx.sub})`);
 
-  await stageLoad(1);
+  const stage1Npcs = await stageLoad(1);
   await subOpenLoadStart(0);
   nx = await subClear("stage1 sub0");
   check("stage1 sub0 → CT_GAME", nx.ct === 3, `ct=${nx.ct}`);
 
-  // --- kill-all + end game ---
+  // --- Phase 4c: KILLALLNPC real validation ---
+  // negative first (stage1 NPCs alive -> false, no NOT), then kill the
+  // whole script list (count-agnostic), then true + the id-only NOT.
+  client.sendEvent(ID.EGS_DUNGEON_KILLALLNPC_CHECK_REQ);
+  const kaNeg = readKEGS_DUNGEON_KILLALLNPC_CHECK_ACK(
+    new Reader((await client.recvUntil(ID.EGS_DUNGEON_KILLALLNPC_CHECK_ACK)).payload.data));
+  check("KILLALLNPC false while NPCs alive", kaNeg.m_bResult === false,
+    `bResult=${kaNeg.m_bResult}`);
+
+  for (const uid of stage1Npcs) {
+    const dieReq = defaultKEGS_NPC_UNIT_DIE_REQ();
+    dieReq.m_nDieNPCUID = uid;
+    client.sendEvent(ID.EGS_NPC_UNIT_DIE_REQ, payloadOf((w) =>
+      writeKEGS_NPC_UNIT_DIE_REQ(w, dieReq)));
+    await client.recvUntil(ID.EGS_NPC_UNIT_DIE_ACK);
+    await client.recvUntil(ID.EGS_NPC_UNIT_DIE_NOT);
+  }
+  check("stage1 NPC list killed", true, `n=${stage1Npcs.length}`);
+
   client.sendEvent(ID.EGS_DUNGEON_KILLALLNPC_CHECK_REQ);
   const ka = readKEGS_DUNGEON_KILLALLNPC_CHECK_ACK(
     new Reader((await client.recvUntil(ID.EGS_DUNGEON_KILLALLNPC_CHECK_ACK)).payload.data));
   check("KILLALLNPC bResult==true", ka.m_bResult === true, `bResult=${ka.m_bResult}`);
+  // id-only broadcast (original GSUserSecurity SendID): empty payload, so
+  // assert by event id only.
+  await client.recvUntil(ID.EGS_DUNGEON_KILLALLNPC_CHECK_NOT);
+  check("KILLALLNPC_CHECK_NOT broadcast", true);
 
   client.sendEvent(ID.EGS_END_GAME_REQ, payloadOf((w) =>
     writeKEGS_END_GAME_REQ(w, { m_iWinTeam: 0 })));
@@ -340,8 +374,10 @@ async function main(): Promise<void> {
     check("RESULT kill>=1, alive, MVP (solo=full room)",
       u.m_nKillNPCNum >= 1 && u.m_bIsDie === false && u.m_bIsMVP === true,
       `kill=${u.m_nKillNPCNum} die=${u.m_bIsDie} mvp=${u.m_bIsMVP}`);
-    check("RESULT ranks computed (combo 100 -> SS, total >= B)",
-      u.m_cComboRank === 8 && u.m_cTotalRank >= 5,
+    check("RESULT ranks computed (combo C=4 w/ weight 13, total >= B)",
+      // weight = 1 (dynamic mushroom) + 12 active stage1 script NPCs
+      // (boss+6 active) = 13: combo 100/13 -> C (RT_C=4), total still >= 5
+      u.m_cComboRank === 4 && u.m_cTotalRank >= 5,
       `combo=${u.m_cComboRank} total=${u.m_cTotalRank}`);
     check("RESULT EXP: base=9 (NpcExp lv1) + bonuses > 0",
       u.m_nEXP === 9 &&

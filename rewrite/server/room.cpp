@@ -238,6 +238,8 @@ bool Room::StartGame()
     m_playRunning = false;
     m_reported.clear();
     m_settled = false;
+    m_subNpcs.clear();      // Phase 4c: per-run substage registry
+    m_avgLevel = 0;
     return true;
 }
 

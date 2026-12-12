@@ -169,14 +169,56 @@ public:
         auto it = m_npcs.find( uid );
         return it == m_npcs.end() ? nullptr : &it->second;
     }
-    // NPC_DIE (drop-die state only): +type factor to the rank weight and
-    // forget the spawn (original DungeonMonsterManager counters).
-    void NoteNpcDied( int uid, int typeFactor )
+    // NPC_DIE bookkeeping (DungeonMonsterManager): forgetting the spawn
+    // records the death (absence == dead for the substage check); the
+    // rank weight only grows on the drop-die path.
+    void KillNpc( int uid )            { m_npcs.erase( uid ); }
+    void AddMonsterWeight( long long typeFactor )
     {
-        m_npcs.erase( uid );
         m_monsterWght += typeFactor;
     }
     long long MonsterWeight() const { return m_monsterWght; }
+
+    // ---- Phase 4c: per-substage NPC registry ----------------------------
+    // DungeonMonsterManager::InsertSubStageNpcList (DungeonRoom.cpp:4133,
+    // called from STAGE_LOAD): boss / middle-boss / active-normal uid sets
+    // per (stage, substage). IsAllSubStageNpcDie ports
+    // DungeonMonsterManager.cpp:157 -- KILLALLNPC_CHECK validates them.
+    struct SubStageNpcSet
+    {
+        std::set<int> boss;     // MG_BOSS_NPC
+        std::set<int> mid;      // MG_MIDDLE_BOSS_NPC (tracked, not checked)
+        std::set<int> normal;   // active non-boss NPCs
+    };
+    void RegisterSubStageNpc( int stage, int sub, int uid, int grade,
+                              bool active )
+    {
+        SubStageNpcSet& s = m_subNpcs[{ stage, sub }];
+        if( grade == 1 )         s.boss.insert( uid );    // MG_BOSS_NPC
+        else if( grade == 2 )     s.mid.insert( uid );     // MG_MIDDLE_BOSS
+        else if( active )         s.normal.insert( uid );
+    }
+    // true = every NPC the script put in the current substage is dead.
+    // No registration -> false (original "hack?" path); dungeons without
+    // stage data never register -> caller skips the check (see
+    // Session::HandleKillAllNpcCheck).
+    bool IsAllSubStageNpcDie( int stage, int sub ) const
+    {
+        auto it = m_subNpcs.find( { stage, sub } );
+        if( it == m_subNpcs.end() )
+            return false;
+        const SubStageNpcSet& s = it->second;
+        const std::set<int>& check = s.boss.empty() ? s.normal : s.boss;
+        for( int uid : check )
+            if( m_npcs.count( uid ) != 0 )
+                return false;    // still alive
+        return true;
+    }
+
+    // relative-monster-level base: GetAverageUserLevelAtDungeonStart
+    // (DungeonRoom STAGE_LOAD) -- snapshot at GAME_START.
+    void SetAvgLevel( int lv )   { m_avgLevel = lv; }
+    int  AvgLevel() const        { return m_avgLevel; }
 
     // Play clock: PLAY transition -> END_GAME (nTotalPlayTime seconds).
     void MarkPlayStart();
@@ -216,6 +258,9 @@ private:
     // Phase 4b
     std::map<int, NpcSpawn> m_npcs;
     long long m_monsterWght = 0;
+    // Phase 4c
+    std::map<std::pair<int, int>, SubStageNpcSet> m_subNpcs;
+    int        m_avgLevel = 0;
     std::chrono::steady_clock::time_point m_playStart{};
     bool       m_playRunning = false;
     int        m_playSec = 0;

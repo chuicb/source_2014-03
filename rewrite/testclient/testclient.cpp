@@ -1052,6 +1052,23 @@ static void Test_P4_DungeonRun()
         ok = RecvEvent( fd, spi, ev ) &&
              ev.m_usEventID == EGS_DUNGEON_STAGE_LOAD_NOT;
         CHECK( ok, "STAGE_LOAD NOT" );
+        if( ok )
+        {
+            // Phase 4c: the NOT now carries the dungeon script's NPC_GROUP
+            // list (deviation #1 closed) -- stage0/sub0 has 7 entries.
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_DUNGEON_STAGE_LOAD_NOT notPkt;
+            ks.Get( notPkt );
+            ks.EndReading();
+            size_t n = 0;
+            for( auto& kv : notPkt.m_mapNPCData )
+                n += kv.second.m_NPCList.size();
+            printf( "  stage0 npc entries: %zu\n", n );
+            CHECK( notPkt.m_iStageID == 0 && n >= 5,
+                   "STAGE_LOAD NPC list from dungeon script" );
+        }
+        else CHECK( false, "STAGE_LOAD NOT payload" );
 
         KEGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ creq{};
         KEvent q2;
@@ -1135,6 +1152,7 @@ static void Test_P4_DungeonRun()
     printf( "    (clearType=%d next stage=%d sub=%d)\n", ct, nx, ns );
 
     // --- stage 1 load ---
+    std::vector<int> stageNpcs;      // Phase 4c: uid list for KILLALLNPC
     {
         KEGS_DUNGEON_STAGE_LOAD_REQ req{};
         req.m_iStageID = 1;
@@ -1147,6 +1165,20 @@ static void Test_P4_DungeonRun()
         ok = RecvEvent( fd, spi, ev ) &&
              ev.m_usEventID == EGS_DUNGEON_STAGE_LOAD_NOT;
         CHECK( ok, "stage1 STAGE_LOAD NOT" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_DUNGEON_STAGE_LOAD_NOT notPkt;
+            ks.Get( notPkt );
+            ks.EndReading();
+            for( auto& kv : notPkt.m_mapNPCData )
+                for( auto& n : kv.second.m_NPCList )
+                    stageNpcs.push_back( n.m_UID );
+            printf( "  stage1 npc uids: %zu\n", stageNpcs.size() );
+            CHECK( !stageNpcs.empty(),
+                   "STAGE_LOAD stage1 carries NPC list" );
+        }
 
         KEGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ creq{};
         KEvent q2;
@@ -1167,7 +1199,39 @@ static void Test_P4_DungeonRun()
     CHECK( ok && ct == 3, "stage1 sub0 clear -> CT_GAME" );
     printf( "    (clearType=%d next stage=%d sub=%d)\n", ct, nx, ns );
 
-    // --- kill-all check + end game ---
+    // --- Phase 4c: kill-all check (real validation) + end game ---
+    // (a) NEGATIVE: stage1 NPCs alive -> bResult == false, NO NOT.
+    ok = SendSimple( fd, spi, EGS_DUNGEON_KILLALLNPC_CHECK_REQ );
+    ok = ok && RecvEvent( fd, spi, ev ) &&
+         ev.m_usEventID == EGS_DUNGEON_KILLALLNPC_CHECK_ACK;
+    if( ok )
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_DUNGEON_KILLALLNPC_CHECK_ACK ack;
+        ks.Get( ack );
+        ks.EndReading();
+        CHECK( !ack.m_bResult, "KILLALLNPC false while NPCs alive" );
+    }
+    else CHECK( false, "KILLALLNPC negative ACK" );
+
+    // (b) kill every NPC the script put in stage1 (count-agnostic)
+    for( size_t i = 0; i < stageNpcs.size(); ++i )
+    {
+        KEGS_NPC_UNIT_DIE_REQ die{};
+        die.m_nDieNPCUID = stageNpcs[i];
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_DIE_REQ, die );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_NPC_UNIT_DIE_ACK;
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_NPC_UNIT_DIE_NOT;
+        if( !ok ) break;
+    }
+    CHECK( ok, "stage1 NPC list killed (ACK+NOT each)" );
+
+    // (c) POSITIVE: all dead -> bResult == true + id-only NOT broadcast.
     ok = SendSimple( fd, spi, EGS_DUNGEON_KILLALLNPC_CHECK_REQ );
     ok = ok && RecvEvent( fd, spi, ev ) &&
          ev.m_usEventID == EGS_DUNGEON_KILLALLNPC_CHECK_ACK;
@@ -1181,6 +1245,9 @@ static void Test_P4_DungeonRun()
         CHECK( ack.m_bResult, "KILLALLNPC bResult==true" );
     }
     else CHECK( false, "KILLALLNPC ACK" );
+    ok = RecvEvent( fd, spi, ev ) &&
+         ev.m_usEventID == EGS_DUNGEON_KILLALLNPC_CHECK_NOT;
+    CHECK( ok, "KILLALLNPC_CHECK_NOT broadcast" );
 
     {
         KEGS_END_GAME_REQ req{};

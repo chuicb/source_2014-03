@@ -315,10 +315,18 @@ ranking …) — migrate per phase as their handlers land.
 
 ### Deviations
 
-1. **Stage-load NPC lists are empty** — `STAGE_LOAD_NOT.m_mapNPCData` /
-   `m_mapAttribNpcInfo` cleared: the original fills them from server-side
-   dungeon scripts, which do not exist in this repo (client merges its own
-   script via `SetStageStaticNPC`). Client-side rendering is unaffected.
+1. **Stage-load NPC lists — IMPLEMENTED (Phase 4c,
+   2026-12-12, was empty)**: `STAGE_LOAD_NOT.m_mapNPCData` now carries the
+   real NPC_GROUP list: `tools/gen_stage_npc.py` converts the original
+   dungeon Lua (`Dungeon_El_Forest_Gate_Normal.declua` NPC_GROUP tables,
+   `DungeonData.src.lua` meta) into `server/stage_npc.h` (30040: stage0
+   {sub0=7, sub1=10}, stage1 {sub0=7 incl. grade-1 boss 131 NUI_MUSHROOM_
+   KING}; inactive entries ACTIVE=false, box RATE=30). The server applies
+   FetchNPCData semantics (rate roll, one random START_POS, uid issue,
+   InsertSubStageNpcList registration); `m_mapAttribNpcInfo` stays empty
+   (no attribute NPCs in the script). Clients spawn from the packet
+   (original SetStageStaticNPC path). 30041/30042 have no NPC_GROUP data
+   in the extracted set -> empty list there (documented, not a regression).
 2. **Server-side damage/EXP scoring — IMPLEMENTED (Phase 4b,
    2026-12-12, was placeholder)**: `END_GAME` no longer emits
    `RESULT_DATA` directly; the flow matches the original
@@ -346,8 +354,15 @@ ranking …) — migrate per phase as their handlers land.
    `GetRequireDungeonID` predecessor gate is **not** enforced (dungeon
    data lives in client KOMs; deviation from `GSUserDungeon.cpp:901`).
    Score/rank are populated by the Phase 4b settlement (deviation #2).
-4. **KILLALLNPC is a tautology** (`bResult=true`) — no server-side NPC
-   validation; `NPC_CREATE` uids are allocated but never simulated.
+4. **KILLALLNPC validation — IMPLEMENTED (Phase 4c,
+   2026-12-12, was a tautology)**: host-only + S_PLAY gate, then
+   `IsAllSubStageNpcDie(stage, sub)` against the STAGE_LOAD registry
+   (`DungeonMonsterManager::InsertSubStageNpcList` / `IsAllSubStageNpcDie`
+   semantics: MG_BOSS set wins when non-empty, else active normals; no
+   registration -> false). false -> ACK only; true -> ACK + id-only
+   `EGS_DUNGEON_KILLALLNPC_CHECK_NOT` broadcast (original GSUserSecurity
+   `SendID`, no payload struct in ClientPacket.h; our KEvent 3-arg
+   SetData). Dungeons without stage data (30041/42) keep legacy true.
 5. **CREATE_TUTORIAL accepts only IsSinglePlayDungeon ids** (30040/30041/
    30042 + 39000-39999 tutorial range); party dungeons (CREATE_ROOM) exist
    in `wire4.h` but the multi-slot JOIN path is only smoke-tested.
@@ -392,11 +407,44 @@ ResultData_new.lua / GameSysValTable (TW 2014-03).
   mapHaveExpInDungeon. `e2e` additionally resurrects after USER_DIE to
   exercise the alive-rank path (testclient keeps the die→RT_F path).
 
+### Phase 4c — stage NPC list + KILLALLNPC validation (2026-12-12)
+
+Implements PORTING deviation #1 (and #4). Sources:
+`XSLDungeon.cpp` GetNPCData (:294, rate roll + START_POS + relative
+level), `XSLDungeonSubStage.cpp` FetchNPCData (:137),
+`DungeonRoom.cpp` STAGE_LOAD (:3400, InsertSubStageNpcList :4133,
+KILLALLNPC_CHECK :9074, drop-die gate :6244),
+`DungeonMonsterManager.cpp` (:157 IsAllSubStageNpcDie),
+`GSUserSecurity.cpp` (:1705 SendID NOT), `XSLUnitManager.h`
+MONSTER_GRADE/NPC_UNIT_ID, original `DungeonData.src.lua` +
+`Dungeon_El_Forest_Gate_Normal.declua`.
+
+- `tools/gen_stage_npc.py` → generated `server/stage_npc.h` (table of
+  Dungeon→stages→substages→NPC_GROUP entries; Lua parser handles the
+  literal tables incl. TRUE/FALSE/START_POS/ADD_POS). Entry fields =
+  FetchNPCData output (Level, KEY_CODE, RATE, ACTIVE, MONSTER_GRADE,
+  focusCamera/hasBossGage/showBossName/siegeMode/unitScale/…).
+- `Room`: substage registry (RegisterSubStageNpc / IsAllSubStageNpcDie),
+  KillNpc (always erase on NPC_DIE) separated from AddMonsterWeight
+  (drop-die/active/!noDrop only, :6244), m_avgLevel snapshot
+  (GetAverageUserLevelAtDungeonStart) — all reset in StartGame.
+- `Session::HandleStageLoad` fills m_mapNPCData per substage (rate roll,
+  random START_POS, relative level clamp, uid issue, AddNpc+Register);
+  `HandleKillAllNpcCheck` = host-only + real registry check + id-only NOT
+  on true; `HandleNpcUnitDie` records every death but keeps the weight/EXP
+  gate; GAME_START computes the avg level for future relative scripts.
+- Clients: testclient P4 negative→kill-list→positive KILLALLNPC with NOT
+  drain + stage-list assertions (count-agnostic); e2e/main.ts mirror it
+  (main.ts also gained the missing Phase 4b play-report after
+  END_GAME_NOT, which previously would stall RESULT_DATA); e2e rank
+  assertion recomputed for weight 13 (combo rank C=4).
+
 ### Phase 4 test results (all green)
 
-`./build/rewrite_testclient` → 151 checks PASS / 0 FAIL: full solo run
+`./build/rewrite_testclient` → 155 checks PASS / 0 FAIL: full solo run
 of 30040 (Phase 4b adds RESULT kill/score-echo + UPDATE_UNIT_INFO
-assertions after the END_GAME re-report) (sub0 → sub1 → stage1 →
+assertions after the END_GAME re-report; Phase 4c adds STAGE_LOAD list +
+KILLALLNPC negative/positive/NOT) (sub0 → sub1 → stage1 →
 CT_GAME → END → re-report → RESULT → WAIT → LEAVE → re-create), progression ACK
 values asserted per edge `(0,1) / (1,0) / CT_GAME`, MUST-reply coverage
 (MY_USER, NPC_CREATE/DIE, USER_DIE, GET_ITEM, KILLALLNPC, DIFFICULTY),

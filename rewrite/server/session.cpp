@@ -12,6 +12,7 @@
 #include "authdb.h"
 #include "room.h"
 #include "settle.h"   // Phase 4b: rank/EXP settlement (ResultData_new.lua port)
+#include "stage_npc.h" // Phase 4c: stage NPC_GROUP lists (deviation #1)
 #include "party.h"
 #include "trade.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
@@ -2981,6 +2982,20 @@ static void BroadcastToRoom( Room* room, unsigned short eventID, const T& pkt )
         peer->SendEvent( out );
     }
 }
+
+// SendID equivalent (KEvent 3-arg SetData = empty payload).
+static void BroadcastIdToRoom( Room* room, unsigned short eventID )
+{
+    for( int64_t sid : room->SessionIDs() )
+    {
+        Session* peer = Session::FindById( (uint64_t)sid );
+        if( peer == nullptr )
+            continue;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, eventID );
+        peer->SendEvent( out );
+    }
+}
 }   // namespace
 
 Room* Session::GetRoom()
@@ -3513,6 +3528,20 @@ void Session::HandleGameStart( KEvent& ev )
         }
     }
 
+    // Phase 4c: relative-monster-level base --
+    // GetAverageUserLevelAtDungeonStart (DungeonRoom.cpp STAGE_LOAD).
+    {
+        int sum = 0, n = 0;
+        for( int64_t sid : room->SessionIDs() )
+        {
+            Session* s = Session::FindById( (uint64_t)sid );
+            if( s == nullptr ) continue;
+            sum += s->m_charLevel;
+            ++n;
+        }
+        room->SetAvgLevel( n > 0 ? sum / n : 1 );
+    }
+
     // ERM_GAME_START_NOT (GSUserRoomCommon.cpp:1258)
     KEGS_STATE_CHANGE_GAME_START_NOT notPkt{};
     notPkt.m_cRoomState = (char)room->State();          // RS_LOAD
@@ -3824,8 +3853,10 @@ void Session::HandleDungeonPlayInfoNot( KEvent& ev )
 }
 
 // GSUserDungeon.cpp:70 EGS_DUNGEON_STAGE_LOAD_REQ (S_PLAY) -> ACK +
-// STAGE_LOAD_NOT (NPC list: EMPTY -- the client merges its own dungeon
-// script via SetStageStaticNPC, PORTING.md deviation).
+// STAGE_LOAD_NOT with the real NPC list (Phase 4c, deviation #1): the
+// original CenterServer fills m_mapNPCData from the dungeon script via
+// CXSLDungeon::GetNPCData -- NPC_GROUP entries, rate roll, random
+// START_POS, uid issue + InsertSubStageNpcList (DungeonRoom.cpp:3400+).
 void Session::HandleStageLoad( KEvent& ev )
 {
     if( !RoomGate( "STAGE_LOAD", RS_PLAY ) )
@@ -3856,13 +3887,80 @@ void Session::HandleStageLoad( KEvent& ev )
     KEGS_DUNGEON_STAGE_LOAD_NOT notPkt{};
     notPkt.m_iStageID = req.m_iStageID;
     notPkt.m_iNumMember = room->Occupied();
-    notPkt.m_mapNPCData.clear();             // client merges local script
-    notPkt.m_mapAttribNpcInfo.clear();
+    notPkt.m_mapNPCData.clear();
+    notPkt.m_mapAttribNpcInfo.clear();       // no attribute NPCs in 30040
     notPkt.m_fItemDropEventProbRate = 0.f;
     notPkt.m_bWithPlayPcBangEvent = false;
+
+    // Phase 4c: stage NPC list from the dungeon script (stage_npc.h).
+    int spawned = 0;
+    if( const StageNpc::Dungeon* sd =
+            StageNpc::Find( room->DungeonIDAndDiff() ) )
+    {
+        auto stIt = sd->stages.find( req.m_iStageID );
+        if( stIt != sd->stages.end() )
+        {
+            int base = room->AvgLevel();
+            if( base < sd->minLevel ) base = sd->minLevel;
+            if( base > sd->maxLevel ) base = sd->maxLevel;
+            for( size_t sub = 0; sub < stIt->second.size(); ++sub )
+            {
+                KNPCList list;
+                for( const StageNpc::Entry& e : stIt->second[sub] )
+                {
+                    // FetchNPCData rate roll (XSLDungeon.cpp:322)
+                    if( e.rate < ( rand() % 100 ) )
+                        continue;
+                    KNPCUnitReq r;          // ctor -> Init()
+                    r.m_UID = room->AllocNpcUID();
+                    r.m_NPCID = e.npcID;
+                    r.m_Level = static_cast<char>(
+                        sd->relative ? base + e.level : e.level );
+                    r.m_KeyCode = static_cast<char>( e.keyCode );
+                    r.m_bFocusCamera = e.focusCamera;
+                    r.m_nStartPos = e.starts.empty()
+                        ? 0
+                        : e.starts[ static_cast<size_t>(
+                              rand() % static_cast<int>( e.starts.size() ) ) ];
+                    r.m_bActive = e.active;
+                    r.m_bShowGage = e.showGage;
+                    r.m_AddPos.x = e.addX;
+                    r.m_AddPos.y = e.addY;
+                    r.m_AddPos.z = e.addZ;
+                    r.m_bHasBossGage = e.hasBossGage;
+                    r.m_bShowBossName = e.showBossName;
+                    r.m_bShowSubBossName = e.showSubBossName;
+                    r.m_bSiegeMode = e.siegeMode;
+                    r.m_bIsRight = e.isRight;
+                    r.m_bNoDrop = e.noDrop;
+                    r.m_fUnitScale = e.unitScale;
+                    r.m_cMonsterGrade = static_cast<char>( e.grade );
+                    r.m_usBossGaugeHPLines =
+                        static_cast<u_short>( e.bossGaugeHpLines );
+                    r.m_bAllyNpc = e.allyNpc;
+
+                    Room::NpcSpawn sp;
+                    sp.npcID  = e.npcID;
+                    sp.level  = r.m_Level;
+                    sp.grade  = e.grade;
+                    sp.attrib = false;
+                    sp.active = e.active;
+                    sp.noDrop = e.noDrop;
+                    room->AddNpc( r.m_UID, sp );
+                    room->RegisterSubStageNpc( req.m_iStageID,
+                                               static_cast<int>( sub ),
+                                               r.m_UID, e.grade, e.active );
+                    list.m_NPCList.push_back( r );
+                    ++spawned;
+                }
+                // GetNPCData inserts every substage (even when empty)
+                notPkt.m_mapNPCData[ static_cast<int>( sub ) ] = list;
+            }
+        }
+    }
     BroadcastToRoom( room, EGS_DUNGEON_STAGE_LOAD_NOT, notPkt );
-    fprintf( stderr, "[sess %llu] STAGE_LOAD stage=%d\n",
-             (unsigned long long)m_id, req.m_iStageID );
+    fprintf( stderr, "[sess %llu] STAGE_LOAD stage=%d npc=%d\n",
+             (unsigned long long)m_id, req.m_iStageID, spawned );
 }
 
 // GSUserDungeon.cpp:107 EGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ -> ACK +
@@ -4040,18 +4138,41 @@ void Session::HandleSubStageClear( KEvent& ev )
              edge.sub );
 }
 
-// EGS_DUNGEON_KILLALLNPC_CHECK_REQ (SendID; CT_GAME path) -- placeholder:
-// always allow the dungeon end (no server-side NPC validation yet).
+// EGS_DUNGEON_KILLALLNPC_CHECK_REQ (SendID; CT_GAME path) -- real check
+// now (Phase 4c, deviation #4): DungeonRoom.cpp:9074
+// ERM_DUNGEON_KILLALLNPC_CHECK_REQ -- host-only (SERV_FIX_NONE_NPC_...),
+// IsAllSubStageNpcDie(stage, sub) against the STAGE_LOAD registry; on
+// true the room also gets the id-only KILLALLNPC_CHECK_NOT (GSUserSecurity
+// SendID -> client ClearDungeonGame).
 void Session::HandleKillAllNpcCheck( KEvent& ev )
 {
     (void)ev;
     if( !RoomGate( "KILLALLNPC_CHECK", RS_PLAY ) )
         return;
+    Room* room = GetRoom();
+    if( !room->IsHost( m_roomSlot ) )
+    {
+        // original returns without any reply for non-hosts
+        fprintf( stderr, "[sess %llu] KILLALLNPC from non-host\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    // Dungeons without stage data (30041/2: no NPC_GROUP script yet) keep
+    // the legacy always-true; with data the check is strict.
+    bool result = true;
+    if( StageNpc::Find( room->DungeonIDAndDiff() ) != nullptr )
+        result = room->IsAllSubStageNpcDie( room->Stage(), room->SubStage() );
+
     KEGS_DUNGEON_KILLALLNPC_CHECK_ACK ack{};
-    ack.m_bResult = true;
+    ack.m_bResult = result;
     KEvent out;
     out.SetData( PI_GS_USER, nullptr, EGS_DUNGEON_KILLALLNPC_CHECK_ACK, ack );
     SendEvent( out );
+    if( result )
+        BroadcastIdToRoom( room, EGS_DUNGEON_KILLALLNPC_CHECK_NOT );
+    fprintf( stderr, "[sess %llu] KILLALLNPC stage=%d sub=%d result=%d\n",
+             (unsigned long long)m_id, room->Stage(), room->SubStage(),
+             (int)result );
 }
 
 // GSUserRoomCommon.cpp:1487 EGS_END_GAME_REQ (S_PLAY + host) -> ACK ->
@@ -4282,14 +4403,17 @@ void Session::HandleNpcUnitDie( KEvent& ev )
             ++killer->m_killCount;
     }
 
-    if( sp != nullptr && !sp->noDrop && dropDie && sp->active )
+    if( sp != nullptr )
     {
         // rank weight: type factor of the died monster
-        // (DungeonMonsterManager::IncreaseMonsterDieCount)
+        // (DungeonMonsterManager::IncreaseMonsterDieCount -- drop-die,
+        // active, !noDrop only; same gate as the EXP grant below)
+        if( !sp->noDrop && dropDie && sp->active )
+        {
         const int tf = Settle::TypeFactor( sp->attrib,
                                            room->Info().m_DifficultyLevel,
                                            sp->grade );
-        room->NoteNpcDied( req.m_nDieNPCUID, tf );
+        room->AddMonsterWeight( tf );
 
         // EXP to every LIVE member (DungeonRoom.cpp:6569 loop):
         //   base = NpcExpTable[level] * 1 (normal-dungeon path has no
@@ -4341,6 +4465,11 @@ void Session::HandleNpcUnitDie( KEvent& ev )
                 }
             }
         }
+        }
+
+        // death is recorded for EVERY die state (IsExistMonster die flag);
+        // the substage KILLALLNPC check sees the uid as gone.
+        room->KillNpc( req.m_nDieNPCUID );
     }
 
     BroadcastToRoom( room, EGS_NPC_UNIT_DIE_NOT, notPkt );
