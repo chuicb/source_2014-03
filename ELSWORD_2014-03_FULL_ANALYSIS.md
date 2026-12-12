@@ -1088,9 +1088,9 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 
 | 項目 | 狀態 | 說明 |
 |---|---|---|
-| CONNECT 版本對拍素材 | ✅ | 從素材倉庫抓 `data/x2.exe`（14,793,728 B, PE/MZ）掃字串；證據鏈：原 server `GSUserFunction.cpp:4305` 比對 `GetMainVersion()` ← 部署 INI `[Version] Service Version`；原 client `X2Main.cpp:6940 SetClientVersion_LUA` ← `Config_HK_SERVICE.lua`（HK 版字串池實證）；`KVersionCounter/KVC_Imp.cpp:157` 同一趟蓋章兩邊（`g_pMain:SetClientVersion_LUA(` + `Main Version =`）→ 兩值構造上相等 |
-| 真值 = `V4.0313.3` | ✅ | `KncWX2Server/GameServer/config/TW/config_gs.ini`（HK 用 TW 目錄）`V4.MMDD.R` = 2014-03-13 build；JP `V4.0312.3`、CN/US `V4.0226.x`、EU `V4.0219.12` 佐證格式；舊 `YYYYMMDD_x`（2007）是工具範例非線路值 |
-| 全線改正 | ✅ | 修正前全線猜值 `20140313`（原版客戶端會吃 `iOK=3 ERR_CONNECT_00`）→ `server/main.cpp` 預設 `--version`、`testclient`、`entry.ts PROTOCOL_VERSION`、`e2e.ts` 全改 `V4.0313.3`；重建後全套回歸綠（golden、e2e TCP+WS、e2e:p5 TCP+WS、testclient Phase1–5、build）；證據鏈全文見 `rewrite/PORTING.md` §A1 |
+| CONNECT 版本對拍素材 | ✅ | 證據鏈：原 server `GSUserFunction.cpp:4305` 比對 `GetMainVersion()` ← 部署 INI `[Version]`；原 client `X2Main.cpp:6940 SetClientVersion_LUA` → `m_ClientVersion` → `X2StateBeginning.cpp:4253` 填 `KEGS_CONNECT_REQ.m_wstrVersion`（shipped exe 反編譯同證：`Handler_EGS_CONNECT_REQ` 複製 `g_pMain->m_ClientVersion`）；值本身在 KOM 內的 `Config_HK_SERVICE.lua`（**2026-12-11 定位 = `datai015.kom`**，LuaJIT `1b4b4c81` bytecode，ljd 反編譯可讀） |
+| 真值 = `V4.0313.7`（修訂） | ✅ | **客戶端 config 實證 `SetClientVersion_LUA("V4.0313.7")`**（HK/TW config 皆 .7；source-drop `config_gs.ini` = `V4.0313.3` 是較早的 KVersionCounter 蓋章快照 — KVC 同趟蓋章兩邊，故出貨時 server INI 必為 .7，原始碼樹留的是 .3 快照）；gate 必須等於 exe 實送值 → 全線採 .7；JP `V4.0312.3`、CN/US `V4.0226.x`、EU `V4.0219.12` 佐證 `V4.MMDD.R` 格式；舊 `YYYYMMDD_x`（2007）是工具範例非線路值 |
+| 全線改正（.3 → .7） | ✅ | 歷史：先猜 `20140313`（會吃 `iOK=3 ERR_CONNECT_00`）→ 改 `.3`（config 當時讀不到）→ **2026-12-11 讀到 config 改 `.7`**：`server/main.cpp` 預設 `--version`、`testclient`、`entry.ts PROTOCOL_VERSION`、`e2e.ts`；重建後全套回歸綠（testclient Phase1–5+7、golden、e2e TCP+WS、e2e:p5、e2e:field、art 7/7、tsc、build；server log `CONNECT ok version='V4.0313.7'`×15）；證據鏈 + A1 準備（patched `datai015.kom`、`x2.exe ID PASS` 啟動、`--ch-port 9400`）見 `rewrite/PORTING.md` §A1 |
 
 ### 已完成：C6 場上同步（2026-12-11）
 

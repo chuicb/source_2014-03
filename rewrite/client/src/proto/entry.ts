@@ -22,8 +22,9 @@ import {
   writeKEGS_STATE_CHANGE_FIELD_REQ,
 } from "./wire.js";
 
-// A1 wire truth: TW/HK GameServer config_gs.ini Service Version (V4.MMDD.R)
-export const PROTOCOL_VERSION = "V4.0313.3";
+// A1 wire truth: Config_HK_SERVICE.lua SetClientVersion_LUA("V4.0313.7")
+// — what the original x2.exe puts in KEGS_CONNECT_REQ.m_wstrVersion
+export const PROTOCOL_VERSION = "V4.0313.7";
 
 export function payloadOf(build: (w: Writer) => void): { data: Uint8Array; compressed: boolean } {
   const w = new Writer();

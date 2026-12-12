@@ -77,9 +77,9 @@ this; a header-only definition breaks the multi-TU link.
 
 ### Integration test (both green)
 
-1. `build/rewrite_server --port 9410 --version V4.0313.3 --udp-port 9411 --channel 3`
-   (version default in `main.cpp` is the A1 wire truth — TW/HK
-   `config_gs.ini` Service Version, see §A1 version note)
+1. `build/rewrite_server --port 9410 --version V4.0313.7 --udp-port 9411 --channel 3`
+   (version default in `main.cpp` is the A1 wire truth — the value the
+   original x2.exe sends from `Config_HK_SERVICE.lua`, see §A1)
 2. `build/rewrite_testclient` → handshake (SPI + SA), client `Insert` regenerates
    its SPI (keys shared — mirrors `X2ServerProtocol/Socket/Session.cpp:523`), server
    decrypts by session SPI (embedded SPI ignored, as `Session.cpp:347` does),
@@ -479,7 +479,7 @@ Run recipe: server from **repo root**
 (the echo test hardcodes UDP 9411), testclient from `rewrite/`
 `./build/rewrite_testclient` (EXIT 0 = all green).
 
-## A1 wire truth — original x2.exe version string (2026-12-11)
+## A1 wire truth — original x2.exe version string (2026-12-11, revised)
 
 The CONNECT gate compares `KEGS_CONNECT_REQ.m_wstrVersion` against the
 server's main version (`GSUserFunction.cpp:4305` → `KBaseServer::GetMainVersion()`,
@@ -487,37 +487,107 @@ which under `SERV_GAME_SERVER_VERSION_DETAIL` reads the deployment INI
 `[Version] Internal/OpenTest/Service Version`, keys in
 `BaseServer.cpp:598-600`). The client side sends whatever
 `g_pMain:SetClientVersion_LUA(...)` put in `m_ClientVersion`
-(`X2Lib/X2Main.cpp:6940`; loaded from `Config_HK_SERVICE.lua` for the HK
-service build — `GetWstrBasicConfigFile`, X2Main.cpp:2139+). The
-`KVersionCounter` tool stamps **both** files with the same value in one
-pass (`KVC_Imp.cpp:157`: tag `g_pMain:SetClientVersion_LUA(` for the client
-config, `Main Version =` for `config_gs.ini`), so the strings match by
-construction.
+(`X2Lib/X2Main.cpp:6940`; `X2StateBeginning.cpp:4253` copies it into the
+REQ — the shipped exe does the same: decompile of
+`CX2StateServerSelect::Handler_EGS_CONNECT_REQ` copies
+`g_pMain->m_WstrVersion ← m_ClientVersion`), loaded from
+`Config_HK_SERVICE.lua` (`GetWstrBasicConfigFile` →
+`KGCMassFileManager::LoadDataFile`).
 
-Ground truth for our baseline (repo `kaze170/Els_HK_2014-03-13`, HK uses
-the TW config folder):
+### Config located — `datai015.kom` (2026-12-11)
+
+`Config_HK_SERVICE.lua` lives inside the material repo's
+`data/datai015.kom` (107 KB, 21 entries) — not a loose file, not in the
+exe (`MASS_FILE_FIRST` + `_SERVICE_` compile flags: service builds have
+**no** loose-file fallback in `KGCMassFileManager::LoadDataFile`, KOM
+only — hence A1 patches the KOM instead of dropping a loose override).
+The lua is LuaJIT bytecode (KOG magic `1b4b4c81`; standard `\x1bLJ\x01`
+header + ljd decompiles it). Full content:
+
+```lua
+g_pMain:SetClientVersion_LUA("V4.0313.7")   -- ← the wire value
+g_pMain:SetSubClientVersion_LUA("3")
+g_pMain:SetNationFlag(NF_HK)
+g_pMain:AddChannelServerIP_LUA("202.80.109.178", 9400)
+g_pMain:SetDefaultChannelServerIPIndex(0)
+g_pMain:SetChannelServerPort(9400)
+g_pMain:SetServerTimeOut(20)
+g_pMain:SetAutoLoginUnitIndex(0)
+g_pMain:SetSafetyKey("")
+g_pMain:SetSquareMaxUserNum(100)
+g_pMain:DeleteFile("ErrorLog.txt" / "DialogLog.txt" / "P2PLog.txt" / "State.log")
+g_pMain:InstallFont(...)  -- JhengHei/msjh + DFPPOP1W7U-B5
+g_pFontManager:CreateNewUI(UK)Font(...) x9, MapUIFontToUKFont(...) x2
+```
+
+(`Config_TW_SERVICE.lua` = same but `NF_TW`, Sub `"4"`, IPs
+`112.121.93.10` + `112.121.93.30`, same port 9400. INTERNAL/JP configs
+set no version at all.)
+
+### Correction: wire truth is `V4.0313.7`, not `V4.0313.3`
+
+The previous §A1 conclusion (`V4.0313.3`, from the source-drop
+`KncWX2Server/GameServer/config/TW/config_gs.ini`, HK uses the TW
+folder) was an inference — the config lua could not be read yet. Now it
+can, and the shipped client sends **`V4.0313.7`**. The KVersionCounter
+lockstep argument (KVC_Imp.cpp:157 stamps `g_pMain:SetClientVersion_LUA(`
+and `Main Version =` in one pass) actually predicts this: the client
+config shipped with THIS snapshot says `.7`, so the server INI at ship
+time was `.7` too — the source tree just carries an earlier `.3`
+snapshot (same `V4.MMDD` date, later `.R` revision). The gate must
+match what the exe sends, so the whole stack flipped to `V4.0313.7`:
+`server/main.cpp` default `--version`, `testclient.cpp` `VERSION`,
+client `proto/entry.ts` `PROTOCOL_VERSION`, `e2e.ts` `VERSION`. Full
+battery green on the new value (testclient Phase1–5+7, golden, e2e
+TCP+WS, e2e:p5, e2e:field, art 7/7, tsc, build); server log shows
+`CONNECT ok version='V4.0313.7'`.
+
+Region INI reference (source-drop, older stamp — server-side fact only):
 
 | region ini (`KncWX2Server/GameServer/config/*/config_gs.ini`) | Service Version |
 |---|---|
-| **TW (HK)** | **`V4.0313.3`** ← V4.MMDD.R = 2014-03-13 build |
+| TW (HK) | `V4.0313.3` ← source snapshot; shipped client config = `V4.0313.7` |
 | JP | `V4.0312.3` |
 | CN / US | `V4.0226.4` / `V4.0226.5` |
 | EU | `V4.0219.12` |
 
-Before this discovery the whole stack used the guessed literal `20140313`
-(derived from the snapshot date) — the original client would have been
-rejected with `iOK=3 ERR_CONNECT_00`. Corrected everywhere:
-`server/main.cpp` (default `--version`), `testclient.cpp` `VERSION`,
-client `proto/entry.ts` `PROTOCOL_VERSION`, `e2e.ts` `VERSION`. The old
-`YYYYMMDD_x` format seen in `KncTools/KVersionCounter/Config.lua` is the
-2007-era example shipped with the tool, not the 2014 wire value.
+Before the earlier correction the stack guessed `20140313` (snapshot
+date) — rejected with `iOK=3 ERR_CONNECT_00`. The old `YYYYMMDD_x`
+format in `KncTools/KVersionCounter/Config.lua` is the 2007-era example
+shipped with the tool, not a wire value.
 
-Client binary: fetched from the material repo
-(`kaze170/Els_HK_2014-03-13` `data/x2.exe`, 14,793,728 B, PE/MZ) — scanned
-for version strings; the exe's wide-string pool confirms the HK build
-(`Config_HK_SERVICE.lua`, `SetClientVersion_LUA`, `Static_Client_Version`
-UI control) but the value itself lives in the KOM-packed Config lua, which
-is consistent with the INI ground truth above via the KVC lockstep.
+### A1 client prep (produced 2026-12-11)
+
+1. **Patched KOM** — `rewrite/a1/datai015.kom` (107,257 B): only
+   `Config_HK_SERVICE.lua` differs from the material repo original —
+   `AddChannelServerIP_LUA("202.80.109.178", 9400)` →
+   `AddChannelServerIP_LUA("127.0.0.1", 9400)` via a same-length
+   bytecode patch (14-byte string constant NUL-padded to
+   `127.0.0.1\0\0\0\0\0`; C-side `gethostbyname`/`ConvertUtf8ToWCHAR`
+   see the NUL-terminated `127.0.0.1`). All other 20 entries are
+   byte-identical; XML/header adler recomputed. Regenerate/retarget with
+   `rewrite/tools/kom_write.py` (`KomWriter.replace(name, plain)` +
+   `python3 kom_write.py selftest` → 4/4 green: plain round-trip,
+   unchanged entries byte-identical, xml well-formed, keyc round-trip).
+   Client-side load path: `TryVerifyAccount` → `ConnectedToChannelServer(
+   GetPickedChannelServer().m_kServerIP, m_usMasterPort)` →
+   `ECH_VERIFY_ACCOUNT_REQ` (the exe has `SERVER_GROUP_UI_ADVANCED`:
+   `SetChannelServerPort` writes `m_DefaultChannelServerInfo.m_usMasterPort`,
+   decompile :578689; fresh runs have no server-group map entry, so the
+   config default is used).
+2. **Launch** — the exe is `XP_GAMANIA_HK` (=2, publisher switch case 1,
+   decompile :528454): `x2.exe <ID> <PASS>` is **required** (argv[1]=ID,
+   argv[2]=PW, auto-login; otherwise it opens
+   `elsonline.com.hk/news/guide_130425.asp` and `_exit(0)`). ID/PASS go
+   straight into `m_wstrID/m_wstrPass` and must exist in the authdb
+   (server auto-creates on VERIFY anyway).
+3. **Server flags for A1** — defaults now carry `V4.0313.7`; run CH on
+   **9400** (`--ch-port 9400`, the config's port) — GS address/port come
+   from the CHANNEL_LIST ACK (`ip=--server-addr`, `port=--port`).
+4. **Expected flow** — CH `ECH_VERIFY_ACCOUNT` → `ECH_GET_CHANNEL_LIST`
+   (+ `SERVERGROUP`) → GS `EGS_CONNECT_REQ` (version gate `.7`) →
+   `EGS_OPEN_LOGIN` → unit/field chain as in the TS e2e.
+
 
 ## Phase 6 — field presence + unit sync（場上同步，2026-12-11）
 
@@ -622,8 +692,11 @@ DISCONNECT 579/580, SERVERGROUP 1218/1219/1220, HACKING_TOOL 866/867.
    not in `active_flags_tw.txt` (its ACK decl lives behind that flag).
 5. `CheckIP` allowlist and the wait-queue admission system are skipped.
 6. For the A1 run the client config must point `SetChannelServerPort`
-   at `--ch-port` (default 9414); the config lua lives inside the
-   client KOM (not present in the material repo root).
+   at `--ch-port`. The config lua is inside `datai015.kom` (found
+   2026-12-11 — see §A1); the patched A1 copy ships as
+   `rewrite/a1/datai015.kom` with `AddChannelServerIP_LUA("127.0.0.1",
+   9400)` + `SetChannelServerPort(9400)`, so A1 runs with
+   `--ch-port 9400` (GS address rides on the CHANNEL_LIST ACK).
 
 ### Phase 7 test results (all green)
 

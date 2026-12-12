@@ -42,11 +42,13 @@ int main( int argc, char** argv )
     int chPort = 9414;   // Phase 7 ChannelServer (ECH_*, ChannelUser FSM)
     int udpPort = 0;
     int channel = 1;
-    // A1 wire truth: KncWX2Server/GameServer/config/TW/config_gs.ini
-    // [Version] Service Version = V4.0313.3 (HK uses config/TW/); the
-    // original client sends it from Config_HK_SERVICE.lua SetClientVersion_LUA
-    // (KVersionCounter stamps both sides with the same value).
-    std::string version = "V4.0313.3";
+    // A1 wire truth: the original client sends
+    // Config_HK_SERVICE.lua SetClientVersion_LUA("V4.0313.7") into
+    // KEGS_CONNECT_REQ.m_wstrVersion (X2StateBeginning.cpp:4253 ->
+    // g_pMain->m_ClientVersion). The source-drop config_gs.ini says
+    // V4.0313.3 — an older KVersionCounter stamp; the shipped client
+    // config is the side the CONNECT gate must match (PORTING.md §A1).
+    std::string version = "V4.0313.7";
     std::string dbPath = "elsword.db";
     bool autoCreate = true;
     std::string serverAddr = "127.0.0.1";

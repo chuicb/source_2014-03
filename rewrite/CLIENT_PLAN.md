@@ -150,13 +150,15 @@ run) — the protocol and state machine are the contract; art is data.
   (the live DB). From the repo root it creates a stray empty `elsword.db`
   and every sqlite check fails with `no such table: units` (observed
   2026-12-11; stray file removed).
-- A1 version wire truth (2026-12-11): the stack previously guessed the
-  CONNECT version literal `20140313` from the snapshot date; the original
-  x2.exe actually sends `V4.0313.3` (TW/HK `config_gs.ini` Service Version,
-  lockstep-stamped with the client `Config_HK_SERVICE.lua` by
-  KVersionCounter — full evidence chain in PORTING.md §A1). Corrected in
-  `server/main.cpp`, `testclient`, `entry.ts`, `e2e.ts`; full battery green
-  on the wire-truth value.
+- A1 version wire truth (2026-12-11, revised): the stack previously
+  guessed `20140313`, then `V4.0313.3` (source-drop `config_gs.ini`
+  Service Version). The client config is now readable — it lives in
+  `datai015.kom` — and `Config_HK_SERVICE.lua` says
+  `SetClientVersion_LUA("V4.0313.7")`, which is exactly what x2.exe
+  puts in `KEGS_CONNECT_REQ.m_wstrVersion` (both X2Lib source and the
+  shipped-exe decompile). Whole stack flipped to `V4.0313.7`
+  (`server/main.cpp`, `testclient`, `entry.ts`, `e2e.ts`); full battery
+  green. Evidence + A1 client prep: PORTING.md §A1.
 - C6 `recvUntil` semantics changed: with no `onUnmatched` dispatcher a
   skipped packet is re-queued (tail) + one macrotask yield per skip instead
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e

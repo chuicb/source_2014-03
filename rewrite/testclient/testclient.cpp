@@ -251,9 +251,9 @@ static int g_fail = 0;
 static const char* g_host = "127.0.0.1";
 static int         g_chPort = 9414;   // Phase 7 ChannelServer (ECH_*)
 static int         g_port = 9410;
-// wire truth from GameServer/config/TW/config_gs.ini (A1): same string the
-// original x2.exe puts in KEGS_CONNECT_REQ.m_wstrVersion
-static const std::string VERSION = "V4.0313.3";
+// wire truth from Config_HK_SERVICE.lua SetClientVersion_LUA (A1): the
+// string the original x2.exe puts in KEGS_CONNECT_REQ.m_wstrVersion
+static const std::string VERSION = "V4.0313.7";
 
 static void Test_Connect_VersionOk()
 {
