@@ -512,6 +512,18 @@ SERIALIZE_DEFINE_GET( KEGS_CHAT_NOT, obj, ks )
         && ks.Get( obj. m_wstrMsg )
     ;
 }
+SERIALIZE_DEFINE_PUT( KEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ, obj, ks )
+{
+    return ks.Put( obj. m_bUseCash ) &&
+           ks.Put( obj. m_iUsedByUnitUID ) &&
+           ks.Put( obj. m_iUnitUID );
+}
+SERIALIZE_DEFINE_GET( KEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ, obj, ks )
+{
+    return ks.Get( obj. m_bUseCash ) &&
+           ks.Get( obj. m_iUsedByUnitUID ) &&
+           ks.Get( obj. m_iUnitUID );
+}
 SERIALIZE_DEFINE_PUT( KEGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )

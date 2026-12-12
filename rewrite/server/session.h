@@ -20,6 +20,7 @@
 #include "frame.h"
 #include "packets.h"
 #include "wire3.h"
+#include "wire4.h"    // Phase 4: KRoomInfo, KDungeonPlayResultInfo (4b)
 #include "wire6.h"    // Phase 6: KFieldUserInfo (field presence)
 #include "wire7.h"    // Phase 7: ChannelServer ECH_* types
 #include "wire8.h"    // A1 stub-ACK surface (dispatch-gap run)
@@ -127,6 +128,10 @@ private:
     void HandleGameStart( KEvent& ev );                // GSUserRoomCommon.cpp:1114
     void HandleGameLoading( KEvent& ev );              // GSUserRoomCommon.cpp:1259
     void HandleMyUserInfoToServer( KEvent& ev );       // GSUserRoomCommon.cpp:1787
+    // Phase 4b: Result_DUNGEON port -- runs when every room member has
+    // pushed its MY_USER_UNIT_INFO after END_GAME (original Room
+    // S_RESULT gate + CheckDungeonUnitInfoSuccess).
+    void RunSettlement( struct Room* room );
     void HandleDungeonPlayInfoNot( KEvent& ev );       // GSUserDungeon.cpp:63
     void HandleStageLoad( KEvent& ev );                // GSUserDungeon.cpp:70
     void HandleStageLoadComplete( KEvent& ev );        // GSUserDungeon.cpp:107
@@ -245,6 +250,19 @@ private:
     int             m_roomSlot = -1;
     int             m_lastLoadingState = 0;   // room FSM echo bookkeeping
     int             m_charLevel = 1;          // SELECT_UNIT (KRoomUserInfo)
+
+    // ---- Phase 4b dungeon-settlement state (per room-user) ---------------
+    // Final client report (EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ replaces the
+    // whole struct, RoomUser::SetDungeonUnitInfo); PLAY_INFO_NOT writes the
+    // live subset into the same struct (RoomUser::SetDungeonPlayInfo).
+    KDungeonPlayResultInfo m_playResult{};
+    bool            m_playResultSet = false;  // report received for this run
+    int             m_rewardEXP = 0;          // RoomUser::m_iRewardEXP (kill-time)
+    int             m_rewardPartyEXP = 0;
+    int             m_killCount = 0;          // RoomUser::m_nKillNPC
+    bool            m_die = false;            // RoomUser::IsDie
+    bool            m_earnedExp = false;      // GetHaveExpInDungeon flag
+    int             m_oldExpAtStart = 0;      // RoomUser::GetOldEXP snapshot
     int             m_charExp = 0;            // for result EXP deltas
 
     // serialize whole-frame writes: broadcasts from several session threads

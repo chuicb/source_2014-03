@@ -23,6 +23,11 @@ SRCS = [
     ROOT / "server" / "wire4.h",
     ROOT / "server" / "wire5.h",
     ROOT / "server" / "wire6.h",
+    ROOT / "server" / "wire7.h",
+    ROOT / "server" / "wire8.h",
+    # legacy structs embedded by wire8's channel-change packet
+    ROOT / "server" / "event.h",
+    ROOT / "server" / "packets.h",
 ]
 DST = ROOT / "client" / "src" / "proto" / "wire.ts"
 
@@ -32,6 +37,8 @@ SIMPLE = {
     "unsigned int": ("number", "r.u32()", "w.u32(v.{f})"),
     "DWORD": ("number", "r.u32()", "w.u32(v.{f})"),
     "uint32_t": ("number", "r.u32()", "w.u32(v.{f})"),
+    "uint16_t": ("number", "r.u16()", "w.u16(v.{f})"),
+    "uint8_t": ("number", "r.u8()", "w.u8(v.{f})"),
     "long": ("number", "r.i32()", "w.i32(v.{f})"),
     "unsigned long": ("number", "r.u32()", "w.u32(v.{f})"),
     "char": ("number", "r.i8()", "w.i8(v.{f})"),
@@ -53,6 +60,11 @@ SIMPLE = {
     "bool": ("boolean", "r.bool()", "w.bool(v.{f})"),
     "std::wstring": ("string", "r.wstr()", "w.wstr(v.{f})"),
     "std::string": ("string", "r.str()", "w.str(v.{f})"),
+    "KSerBuffer": (
+        "SerBufferData",
+        "getSerBuffer(r)",
+        "putSerBuffer(w, v.{f})",
+    ),
     "KAccountBlockInfo": (
         "KAccountBlockInfo",
         "readAccountBlockInfo(r)",
@@ -60,7 +72,7 @@ SIMPLE = {
     ),
 }
 
-STRUCT_RE = re.compile(r"^\s*struct\s+([A-Za-z_]\w*)\s*$")
+STRUCT_RE = re.compile(r"^\s*struct\s+([A-Za-z_]\w*)\s*(?:\{.*)?$")
 USING_RE = re.compile(r"^\s*using\s+([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*;")
 FIELD_RE = re.compile(r"^\s*(.+?)\s+([A-Za-z_]\w*)\s*;\s*$")
 # fixed-size array field: `KSkillData m_aEquippedSkill[ 4 ];`
@@ -86,7 +98,30 @@ def parse_structs(text: str):
             i += 1
             continue
         name = m.group(1)
-        # find opening brace (may be on the same line for `struct X {`)
+        # one-liner form: `struct X { int m_iOK; };` (wire8 stub style)
+        if "{" in line:
+            inner = line[line.index("{") + 1 : line.rindex("}")]
+            for piece in inner.split(";"):
+                piece = piece.strip()
+                if not piece:
+                    continue
+                piece = piece.split("=")[0].rstrip()
+                if not piece.endswith(";"):
+                    piece += ";"
+                am = ARRAY_FIELD_RE.match(piece)
+                if am:
+                    fields.append(
+                        (f"{am.group(1).strip()}[{am.group(3)}]",
+                         am.group(2))
+                    )
+                    continue
+                fm = FIELD_RE.match(piece)
+                if fm:
+                    fields.append((fm.group(1).strip(), fm.group(2)))
+            out.append(("struct", name, fields))
+            i += 1
+            continue
+        # find opening brace (`struct X` alone on the line)
         depth = 0
         fields = []
         started = False
@@ -96,12 +131,16 @@ def parse_structs(text: str):
             # depth BEFORE this line matters for field detection
             at_depth1 = started and depth == 1
             if at_depth1 and "(" not in code and ";" in code:
-                am = ARRAY_FIELD_RE.match(code)
+                # drop in-class default initializers (`= 0`, `= { -1, -1 }`)
+                fcode = code.split("=")[0].rstrip()
+                if not fcode.endswith(";"):
+                    fcode += ";"
+                am = ARRAY_FIELD_RE.match(fcode)
                 if am:
                     # store as `elem[N]` synthetic type
                     fields.append((f"{am.group(1).strip()}[{am.group(3)}]", am.group(2)))
                 else:
-                    fm = FIELD_RE.match(code)
+                    fm = FIELD_RE.match(fcode)
                     if fm:
                         fields.append((fm.group(1).strip(), fm.group(2)))
             depth += code.count("{") - code.count("}")
@@ -348,6 +387,7 @@ def main() -> int:
         "// Field names are verbatim from the C++ sources.",
         'import { Reader, Writer } from "./serializer.js";',
         'import { KAccountBlockInfo, defaultAccountBlockInfo, readAccountBlockInfo, writeAccountBlockInfo } from "./packets.js";',
+        'import { SerBufferData, defaultSerBufferData, getSerBuffer, putSerBuffer } from "./serbuffer.js";',
         "",
         "// ---- helpers (u32 count + items; maps keep wire order on read) ----",
         "export function readArray<T>(r: Reader, item: () => T): T[] {",
@@ -387,7 +427,11 @@ def main() -> int:
     ]
 
     errors = []
+    emitted_structs = set()
     for name, fields in structs:
+        if name in external:
+            continue   # provided manually in packets.ts
+        emitted_structs.add(name)
         # validate field types
         for ctype, fname in fields:
             try:
@@ -441,7 +485,11 @@ def main() -> int:
         out.append("}")
         out.append("")
 
+    seen_alias = set()
     for name, target in aliases:
+        if name in seen_alias or name in emitted_structs:
+            continue   # duplicate `using` across headers (legal in C++)
+        seen_alias.add(name)
         k = classify(target, known)
         if k[0] == "struct":
             # target is a struct (or another alias) — re-export its codec

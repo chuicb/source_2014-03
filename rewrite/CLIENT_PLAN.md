@@ -200,3 +200,13 @@ run) — the protocol and state machine are the contract; art is data.
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e
   consumers (p5/field) rely on this for async NOTs that overtake a chain
   target; the browser keeps the dispatcher path unchanged.
+- **Phase 4b settlement (2026-12-12, closes PORTING deviation #2/#11)**:
+  END_GAME now gates RESULT_DATA on the post-END_GAME play report
+  (original order), NPC_DIE grants live EXP with the real curve
+  (gen_settle.py tables, cap 70) and level-ups, RunSettlement computes
+  the 5 ranks (ResultData_new.lua thresholds) + EXP parts + MVP/clear
+  and emits RESULT_DATA → per-user UPDATE_UNIT_INFO; dungeon_clear
+  stores real score/rank. testclient (+64 checks, 151 total) and e2e
+  (resurrect→alive-rank path, score/kill/rank/EXP/UPDATE assertions)
+  green; `gen_wire_ts.py` now covers wire7/8 + event/packets structs
+  (one-liner structs, default-init fields, alias dedupe).

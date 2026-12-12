@@ -16,6 +16,10 @@ export function putSerBuffer(w: Writer, buf: SerBufferData): void {
   w.raw(buf.data);
 }
 
+export function defaultSerBufferData(): SerBufferData {
+  return { data: new Uint8Array(0), compressed: false };
+}
+
 export function getSerBuffer(r: Reader): SerBufferData {
   const len = r.u32();
   if (len === 0) return { data: new Uint8Array(0), compressed: false };

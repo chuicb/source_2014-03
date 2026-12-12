@@ -11,6 +11,9 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <chrono>
+#include <map>
+#include <set>
 
 #include "wire4.h"
 
@@ -148,6 +151,58 @@ public:
     // end-game reason server-side; we echo the request).
     int  WinTeam() const { return m_winTeam; }
 
+    // ---- Phase 4b settlement bookkeeping (ResultProcess/DungeonRoom) -----
+    struct NpcSpawn
+    {
+        int  npcID   = 0;
+        int  level   = 0;
+        int  grade   = 0;    // CXSLUnitManager::MONSTER_GRADE
+        bool attrib  = false; // m_bAttributeNpc
+        bool active  = false;
+        bool noDrop  = false;
+    };
+    // NPC_CREATE: remember every spawn (uid -> templet data) for the
+    // die-time EXP / monster-weight lookups.
+    void AddNpc( int uid, const NpcSpawn& s ) { m_npcs[uid] = s; }
+    const NpcSpawn* FindNpc( int uid ) const
+    {
+        auto it = m_npcs.find( uid );
+        return it == m_npcs.end() ? nullptr : &it->second;
+    }
+    // NPC_DIE (drop-die state only): +type factor to the rank weight and
+    // forget the spawn (original DungeonMonsterManager counters).
+    void NoteNpcDied( int uid, int typeFactor )
+    {
+        m_npcs.erase( uid );
+        m_monsterWght += typeFactor;
+    }
+    long long MonsterWeight() const { return m_monsterWght; }
+
+    // Play clock: PLAY transition -> END_GAME (nTotalPlayTime seconds).
+    void MarkPlayStart();
+    void MarkPlayEnd();               // called from EndPlay
+    int  PlaySec() const { return m_playSec; }
+
+    // Settlement handshake: END_GAME clears every report flag; each
+    // MY_USER_UNIT_INFO marks its sender; when all occupied slots have
+    // reported, the caller runs Result_DUNGEON + RESULT_DATA.
+    void BeginSettlement()
+    {
+        m_reported.clear();
+        m_settled = false;
+    }
+    bool MarkReported( int64_t sessionID )
+    {
+        m_reported.insert( sessionID );
+        for( int i = 0; i < kMaxSlots; ++i )
+            if( m_slots[i].sessionID != 0 &&
+                m_reported.count( m_slots[i].sessionID ) == 0 )
+                return false;
+        return Occupied() > 0;
+    }
+    bool Settled() const { return m_settled; }
+    void MarkSettled() { m_settled = true; }
+
 private:
     uint64_t  m_uid;
     KRoomInfo m_info;
@@ -157,6 +212,15 @@ private:
     int       m_subStage = -1;
     int       m_nextNpcUID = 1;
     int       m_winTeam = TN_RED_V;
+
+    // Phase 4b
+    std::map<int, NpcSpawn> m_npcs;
+    long long m_monsterWght = 0;
+    std::chrono::steady_clock::time_point m_playStart{};
+    bool       m_playRunning = false;
+    int        m_playSec = 0;
+    std::set<int64_t> m_reported;
+    bool       m_settled = false;
 };
 
 // Process-wide room registry (replaces the CenterServer RoomManager for the

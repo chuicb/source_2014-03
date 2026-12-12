@@ -230,6 +230,14 @@ bool Room::StartGame()
         m_slots[i].loadingProgress = 0;
         m_slots[i].stageLoaded = false;
     }
+    // Phase 4b: fresh run -> fresh settlement state (original resets the
+    // monster manager / dungeon-unit-info per game).
+    m_npcs.clear();
+    m_monsterWght = 0;
+    m_playSec = 0;
+    m_playRunning = false;
+    m_reported.clear();
+    m_settled = false;
     return true;
 }
 
@@ -250,6 +258,7 @@ int Room::SetLoadingProgress( int slot, int progress )
     // all loaded -> StartPlay (Room.cpp:613 CheckAllPlayerFinishLoading)
     m_state = RS_PLAY;
     m_info.m_RoomState = static_cast<char>( m_state );
+    MarkPlayStart();
     for( int i = 0; i < kMaxSlots; ++i )
         if( m_slots[i].sessionID != 0 )
             m_slots[i].wire.m_SlotState = static_cast<char>( SS_PLAY_V );
@@ -290,6 +299,27 @@ void Room::EndPlay( int winTeam )
     // RoomUserManager::EndPlay leaves slots in SS_PLAY on the wire -- the
     // original does not rewrite slot states here (Room.cpp:683 EndPlay
     // broadcasts the state change inside ERM_END_GAME_NOT).
+    MarkPlayEnd();
+    // RESULT_DATA waits for every MY_USER_UNIT_INFO (Room gate = S_RESULT,
+    // client sends it from Handler_EGS_END_GAME_NOT).
+    BeginSettlement();
+}
+
+void Room::MarkPlayStart()
+{
+    m_playStart = std::chrono::steady_clock::now();
+    m_playRunning = true;
+}
+
+void Room::MarkPlayEnd()
+{
+    if( m_playRunning )
+    {
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - m_playStart ).count();
+        m_playSec = static_cast<int>( ms / 1000 );
+        m_playRunning = false;
+    }
 }
 
 NextStageEdge Room::NextStage( int stage, int sub, int cond ) const

@@ -12,7 +12,8 @@
 // dungeon run (testclient Test_P4_DungeonRun blueprint): CREATE_TUTORIAL_ROOM
 // → MY_USER_UNIT_INFO → CHANGE_DIFFICULTY → READY → GAME_START → GAME_LOADING
 // → PLAY_START → NPC_CREATE/DIE, USER_DIE, GET_ITEM (MUST-reply coverage) →
-// stage0 {sub0 → sub1} → stage1 {sub0} → KILLALLNPC → END_GAME → RESULT →
+// stage0 {sub0 → sub1} → stage1 {sub0} → KILLALLNPC → END_GAME →
+// play-report → RESULT_DATA → UPDATE_UNIT_INFO → RESULT →
 // LEAVE_ROOM → back to field → room re-create (reuse) → LEAVE
 import { createConnection, Socket } from "node:net";
 import { GameClient, LogLine } from "./proto/client.js";
@@ -26,6 +27,7 @@ import {
   defaultKEGS_LEAVE_ROOM_REQ,
   defaultKEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ,
   defaultKEGS_NPC_UNIT_DIE_REQ,
+  defaultKEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ,
   defaultKEGS_RESULT_SUCCESS_REQ,
   defaultKEGS_USER_UNIT_DIE_REQ,
   defaultKNPCUnitReq,
@@ -47,6 +49,7 @@ import {
   readKEGS_STATE_CHANGE_GAME_START_NOT,
   readKEGS_STATE_CHANGE_RESULT_NOT,
   readKEGS_STATE_CHANGE_SERVER_SELECT_ACK,
+  readKEGS_UPDATE_UNIT_INFO_NOT,
   writeKEGS_CHANGE_READY_REQ,
   writeKEGS_CREATE_TUTORIAL_ROOM_REQ,
   writeKEGS_CREATE_UNIT_REQ,
@@ -63,6 +66,7 @@ import {
   writeKEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ,
   writeKEGS_NPC_UNIT_CREATE_REQ,
   writeKEGS_NPC_UNIT_DIE_REQ,
+  writeKEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ,
   writeKEGS_RESULT_SUCCESS_REQ,
   writeKEGS_SELECT_UNIT_REQ,
   writeKEGS_SELECT_SERVER_SET_REQ,
@@ -229,6 +233,15 @@ async function main(): Promise<void> {
   await client.recvUntil(ID.EGS_USER_UNIT_DIE_NOT);
   check("USER_DIE ACK+NOT", true);
 
+  // resurrect (Tier D): clears die-state so settlement exercises the
+  // ALIVE path (real ranks + clear bonus); the die->RT_F path is
+  // covered by testclient (which never resurrects).
+  client.sendEvent(ID.EGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ, payloadOf((w) =>
+    writeKEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ(w,
+      defaultKEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ())));
+  await client.recvUntil(ID.EGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK);
+  check("RESURRECT ACK (die-state cleared)", true);
+
   client.sendEvent(ID.EGS_GET_ITEM_REQ, payloadOf((w) =>
     writeKEGS_GET_ITEM_REQ(w, defaultKEGS_GET_ITEM_REQ())));
   await client.recvUntil(ID.EGS_GET_ITEM_ACK);
@@ -299,11 +312,52 @@ async function main(): Promise<void> {
     writeKEGS_END_GAME_REQ(w, { m_iWinTeam: 0 })));
   await client.recvUntil(ID.EGS_END_GAME_ACK);
   await client.recvUntil(ID.EGS_END_GAME_NOT);
+
+  // Phase 4b: from END_GAME_NOT the original client pushes its play
+  // report (X2StateDungeonGame.cpp:2607); RESULT_DATA waits for it.
+  const report = defaultKEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ();
+  report.m_kMyPlayResult.m_TotalScore = 100;
+  report.m_kMyPlayResult.m_ComboScore = 100;
+  report.m_kMyPlayResult.m_TechScore = 1000;
+  report.m_kMyPlayResult.m_iUsingKindOfSkill = 8;
+  report.m_kMyPlayResult.m_iTotalAttackedDamage = 100;
+  client.sendEvent(ID.EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ, payloadOf((w) =>
+    writeKEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ(w, report)));
+  await client.recvUntil(ID.EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK);
+  check("play-report ACK (settlement gate)", true);
+
   const resNot = readKEGS_END_GAME_DUNGEON_RESULT_DATA_NOT(
     new Reader((await client.recvUntil(ID.EGS_END_GAME_DUNGEON_RESULT_DATA_NOT)).payload.data));
   check("RESULT_DATA dungeon=30040, 1 unit",
     resNot.m_iDungeonID === 30040 && resNot.m_vecDungeonUnitInfo.length === 1,
     `dungeon=${resNot.m_iDungeonID} units=${resNot.m_vecDungeonUnitInfo.length}`);
+  if (resNot.m_vecDungeonUnitInfo.length === 1) {
+    const u = resNot.m_vecDungeonUnitInfo[0];
+    check("RESULT scores echo the report",
+      u.m_nTotalScore === 100 && u.m_nComboScore === 100 &&
+      u.m_nTechnicalScore === 1000,
+      `total=${u.m_nTotalScore} combo=${u.m_nComboScore} tech=${u.m_nTechnicalScore}`);
+    check("RESULT kill>=1, alive, MVP (solo=full room)",
+      u.m_nKillNPCNum >= 1 && u.m_bIsDie === false && u.m_bIsMVP === true,
+      `kill=${u.m_nKillNPCNum} die=${u.m_bIsDie} mvp=${u.m_bIsMVP}`);
+    check("RESULT ranks computed (combo 100 -> SS, total >= B)",
+      u.m_cComboRank === 8 && u.m_cTotalRank >= 5,
+      `combo=${u.m_cComboRank} total=${u.m_cTotalRank}`);
+    check("RESULT EXP: base=9 (NpcExp lv1) + bonuses > 0",
+      u.m_nEXP === 9 &&
+      u.m_nClearBonusEXP + u.m_nRankBonusEXP + u.m_nMvpBonusEXP > 0,
+      `base=${u.m_nEXP} clear=${u.m_nClearBonusEXP} rank=${u.m_nRankBonusEXP} mvp=${u.m_nMvpBonusEXP}`);
+    check("RESULT mapHaveExpInDungeon true",
+      resNot.m_mapHaveExpInDungeon.some(([, v]) => v === true),
+      JSON.stringify(resNot.m_mapHaveExpInDungeon.map(([k, v]) => [String(k), v])));
+  }
+
+  // per-user unit update follows RESULT_DATA (DungeonRoom.cpp:1767+)
+  const upNot = readKEGS_UPDATE_UNIT_INFO_NOT(
+    new Reader((await client.recvUntil(ID.EGS_UPDATE_UNIT_INFO_NOT)).payload.data));
+  check("UPDATE_UNIT_INFO after RESULT (gameEnd, exp applied)",
+    upNot.m_bGameEnd === true && upNot.m_kUnitInfo.m_iEXP > 0,
+    `gameEnd=${upNot.m_bGameEnd} exp=${upNot.m_kUnitInfo.m_iEXP}`);
 
   // --- result state machine: RESULT → SUCCESS (room back to WAIT) ---
   client.sendEvent(ID.EGS_STATE_CHANGE_RESULT_REQ, payloadOf((w) =>

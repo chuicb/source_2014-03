@@ -71,6 +71,10 @@ public:
 
     // Phase 5: personal-trade ED settlement (units.ed transfer).
     bool SetUnitED( int64_t unitUid, int64_t owner, int64_t ed );
+
+    // Phase 4b: dungeon EXP grant (units.exp = TOTAL exp; level is
+    // always derived via CheckLevelUp).
+    bool SetUnitExp( int64_t unitUid, int64_t owner, int exp );
     int CountDungeonClear( int64_t unitUid );
 
     bool LoadStatTable( const std::string& luaPath );

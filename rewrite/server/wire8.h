@@ -372,6 +372,17 @@ SERIALIZE_DEFINE_TAG( KEGS_CHAT_NOT, eTAG_USERCLASS );
 // INTRUDE_START reply iOK=1 (fail-fast -- a phantom room would desync
 // the room FSM).
 
+// client->server only: the Tier D handler acks without reading the
+// payload (session.cpp:646); fields follow exe SerializeHelper::PutInto
+// (m_bUseCash, m_iUsedByUnitUID, m_iUnitUID).
+struct KEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ
+{
+    bool     m_bUseCash;
+    UidType  m_iUsedByUnitUID;
+    UidType  m_iUnitUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ, eTAG_USERCLASS );
+
 struct KEGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK
 {
     int  m_iOK;

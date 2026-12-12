@@ -27,6 +27,7 @@
 #include "packets.h"
 #include "wire3.h"
 #include "wire4.h"
+#include "wire8.h"    // Phase 4b: KEGS_UPDATE_UNIT_INFO_NOT
 #include "wire5.h"
 #include "wire7.h"    // Phase 7: ChannelServer ECH_* types
 #include "third_party/sqlite/sqlite3.h"
@@ -1192,6 +1193,23 @@ static void Test_P4_DungeonRun()
         CHECK( ok, "END_GAME ACK" );
         ok = RecvEvent( fd, spi, ev ) && ev.m_usEventID == EGS_END_GAME_NOT;
         CHECK( ok, "END_GAME NOT" );
+
+        // Phase 4b: the original client pushes its play report from
+        // Handler_EGS_END_GAME_NOT (X2StateDungeonGame.cpp:2607); the
+        // server answers RESULT_DATA only after every member reported.
+        {
+            KEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ req{};
+            req.m_kMyPlayResult.m_TotalScore = 100;
+            req.m_kMyPlayResult.m_ComboScore = 50;
+            req.m_kMyPlayResult.m_TechScore = 200;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr,
+                       EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ, req );
+            ok = SendEvent( fd, spi, q );
+            ok = ok && RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK;
+            CHECK( ok, "MY_USER_UNIT_INFO ACK (post END_GAME)" );
+        }
         ok = RecvEvent( fd, spi, ev ) &&
              ev.m_usEventID == EGS_END_GAME_DUNGEON_RESULT_DATA_NOT;
         if( ok )
@@ -1204,8 +1222,34 @@ static void Test_P4_DungeonRun()
             CHECK( notPkt.m_iDungeonID == 30040 &&
                    notPkt.m_vecDungeonUnitInfo.size() == 1,
                    "RESULT_DATA dungeon=30040, 1 unit" );
+            // Phase 4b: settlement data is real now
+            if( notPkt.m_vecDungeonUnitInfo.size() == 1 )
+            {
+                const KDungeonUnitResultInfo& u =
+                    notPkt.m_vecDungeonUnitInfo[0];
+                CHECK( u.m_nKillNPCNum >= 1, "RESULT kill count >= 1" );
+                CHECK( u.m_nComboScore == 50 &&
+                       u.m_nTotalScore == 100,
+                       "RESULT scores echo the play report" );
+            }
         }
         else CHECK( false, "RESULT_DATA NOT" );
+
+        // Phase 4b: per-user unit update follows RESULT_DATA
+        // (DungeonRoom.cpp:1767 then BroadCastUpdateUnitInfo)
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_UPDATE_UNIT_INFO_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_UPDATE_UNIT_INFO_NOT up;
+            ks.Get( up );
+            ks.EndReading();
+            CHECK( up.m_bGameEnd && up.m_kUnitInfo.m_nUnitUID > 0,
+                   "UPDATE_UNIT_INFO (gameEnd, unit uid)" );
+        }
+        else CHECK( false, "UPDATE_UNIT_INFO NOT" );
     }
 
     // --- result state + success -> room WAIT ---

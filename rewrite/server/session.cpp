@@ -11,6 +11,7 @@
 
 #include "authdb.h"
 #include "room.h"
+#include "settle.h"   // Phase 4b: rank/EXP settlement (ResultData_new.lua port)
 #include "party.h"
 #include "trade.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
@@ -649,6 +650,7 @@ bool Session::TryA1StubAck( const KEvent& ev )
         out.SetData( PI_GS_USER, nullptr,
                      EGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK, ack );
         SendEvent( out );
+        m_die = false;   // RoomUser::SetDie(false) on resurrection
         return true;
     }
     case EGS_USER_UNIT_RE_BIRTH_POS_REQ:
@@ -3194,6 +3196,8 @@ void Session::HandleCreateTutorialRoom( KEvent& ev )
     info.m_uiRoomListID = m_roomListID;             // original GetRoomListID() (:275)
     info.m_RoomState = (char)RS_WAIT;        // INIT->WAIT after creator enter
     info.m_RoomName = L"solo";               // original keeps the client name
+    info.m_MaxSlot = 1;                      // solo run = 1 slot (also the
+                                             // MVP full-room gate)
 
     const uint64_t roomUID = RoomManager::Get().Create( info );
     Room* room = RoomManager::Get().Find( roomUID );
@@ -3495,6 +3499,20 @@ void Session::HandleGameStart( KEvent& ev )
     out.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_GAME_START_ACK, ack );
     SendEvent( out );
 
+    // Phase 4b: snapshot every member's pre-run EXP (RoomUser::GetOldEXP,
+    // "이전 EXP" shown on the result screen).
+    if( m_unitDB )
+    {
+        for( int64_t sid : room->SessionIDs() )
+        {
+            Session* s = Session::FindById( (uint64_t)sid );
+            if( s == nullptr ) continue;
+            UnitDB::UnitRow row;
+            if( m_unitDB->GetUnit( s->m_charUID, s->m_loggedInUid, row ) )
+                s->m_oldExpAtStart = row.exp;
+        }
+    }
+
     // ERM_GAME_START_NOT (GSUserRoomCommon.cpp:1258)
     KEGS_STATE_CHANGE_GAME_START_NOT notPkt{};
     notPkt.m_cRoomState = (char)room->State();          // RS_LOAD
@@ -3582,11 +3600,205 @@ void Session::HandleMyUserInfoToServer( KEvent& ev )
         return;
     }
     ks.EndReading();
+
+    // RoomUser::SetDungeonUnitInfo: the client's full play report
+    // replaces the struct (X2StateDungeonGame.cpp:2607 sends it from
+    // Handler_EGS_END_GAME_NOT -- after the room entered S_RESULT).
+    m_playResult = req.m_kMyPlayResult;
+    m_playResultSet = true;
+
     KPacketOK ack{};
     ack.m_iOK = P4_NET_OK;
     KEvent out;
     out.SetData( PI_GS_USER, nullptr, EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK, ack );
     SendEvent( out );
+
+    // CheckDungeonUnitInfoSuccess: once every occupied slot has reported
+    // since END_GAME, run Result_DUNGEON and broadcast RESULT_DATA.
+    Room* room = GetRoom();
+    if( room != nullptr && room->State() == RS_RESULT &&
+        !room->Settled() && room->MarkReported( (int64_t)m_id ) )
+    {
+        RunSettlement( room );
+    }
+}
+
+// DungeonRoom.cpp:1519 CheckDungeonUnitInfoSuccess -> ResultProcess::
+// Result_DUNGEON port. Runs once, from the last MY_USER_UNIT_INFO.
+void Session::RunSettlement( Room* room )
+{
+    room->MarkSettled();   // single-shot (multi-thread reporters)
+
+    const bool win = ( room->WinTeam() == TN_RED_V );
+    const int gameMode = room->DungeonIDAndDiff();
+    const int difficulty = room->Info().m_DifficultyLevel;
+    const int playSec = room->PlaySec();
+    const long long monsterWght = room->MonsterWeight();
+    const int endMembers = room->Occupied();
+
+    // collect member sessions + their wire slots (baseHP lives in the
+    // slot's KRoomUserInfo.m_kGameStat -- GetBaseHP_LUA)
+    std::vector<Session*> users;
+    std::vector<KRoomSlotInfo> slots = room->SlotWireList();
+    std::map<int64_t, int> baseHP;
+    for( const KRoomSlotInfo& s : slots )
+    {
+        if( s.m_kRoomUserInfo.m_nUnitUID <= 0 ) continue;
+        Session* u = Session::FindByCharUID( s.m_kRoomUserInfo.m_nUnitUID );
+        if( u == nullptr ) continue;
+        users.push_back( u );
+        baseHP[u->m_charUID] = s.m_kRoomUserInfo.m_kGameStat.m_iBaseHP;
+    }
+    if( users.empty() )
+    {
+        fprintf( stderr, "[sess %llu] settlement: no members?!\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+
+    // MVP: only when the room is full (Result_DUNGEON step 1) -- max kill
+    // count (GetKillNPC_LUA forces >= 1).
+    Session* mvp = nullptr;
+    if( endMembers == (int)room->Info().m_MaxSlot )
+    {
+        int maxKill = 0;
+        for( Session* u : users )
+        {
+            const int k = u->m_killCount < 1 ? 1 : u->m_killCount;
+            if( mvp == nullptr || k > maxKill )
+            {
+                mvp = u;
+                maxKill = k;
+            }
+        }
+    }
+
+    KEGS_END_GAME_DUNGEON_RESULT_DATA_NOT dataNot{};
+    dataNot.m_nSec = playSec;
+    dataNot.m_bIsWin = win;
+    dataNot.m_iDungeonID = gameMode;
+    dataNot.m_cDifficulty = (char)difficulty;
+    dataNot.m_cDungeonMode = 0;
+
+    // per-unit result + EXP apply (ResultProcess.cpp:1494-2180 A1 subset)
+    for( Session* u : users )
+    {
+        KDungeonUnitResultInfo info{};
+        info.m_UnitUID = u->m_charUID;
+        info.m_bIsDie = u->m_die;
+        info.m_nTotalScore = u->m_playResult.m_TotalScore;
+        info.m_nComboScore = u->m_playResult.m_ComboScore;
+        info.m_nTechnicalScore = u->m_playResult.m_TechScore;
+        info.m_nDamaged = u->m_playResult.m_nDamageCount;
+        info.m_nOldEXP = u->m_oldExpAtStart;
+        info.m_nOldED = 0;
+        info.m_nKillNPCNum = u->m_killCount < 1 ? 1 : u->m_killCount;
+
+        int base = u->m_rewardEXP;
+        int party = u->m_rewardPartyEXP;
+        float bonusRate = 0.0f;
+        bool isMVP = ( u == mvp );
+
+        if( u->m_die )
+        {
+            // dead at the end: every rank RT_F, no clear (ResultProcess
+            // die branch); exp components = base+party only.
+            info.m_cComboRank = Settle::RT_F;
+            info.m_cTechnicalRank = Settle::RT_F;
+            info.m_cDamagedRank = Settle::RT_F;
+            info.m_cTimeRank = Settle::RT_F;
+            info.m_cTotalRank = Settle::RT_F;
+            info.m_bIsMVP = false;
+        }
+        else
+        {
+            Settle::Ranks r = Settle::ComputeRanks(
+                u->m_playResult.m_ComboScore,
+                u->m_playResult.m_TechScore,
+                u->m_playResult.m_iUsingKindOfSkill,
+                u->m_playResult.m_iTotalAttackedDamage,
+                u->m_playResult.m_iTotalRecoveryHP,
+                baseHP[u->m_charUID],
+                playSec, monsterWght, gameMode, endMembers );
+            info.m_cComboRank = (char)r.combo;
+            info.m_cTechnicalRank = (char)r.tech;
+            info.m_cDamagedRank = (char)r.damaged;
+            info.m_cTimeRank = (char)r.time;
+            info.m_cTotalRank = (char)r.total;
+            info.m_bIsMVP = isMVP;
+            bonusRate = r.bonusRate;
+        }
+
+        Settle::ExpParts parts =
+            Settle::ComposeExp( base, party, bonusRate, isMVP && !u->m_die );
+        info.m_nEXP = parts.base;
+        info.m_nPartyBonusEXP = parts.party;
+        info.m_nClearBonusEXP = parts.clearBonus;
+        info.m_nRankBonusEXP = parts.rankBonus;
+        info.m_nMvpBonusEXP = parts.mvpBonus;
+        info.m_nED = 0;   // no server-side ED drops in A1
+
+        dataNot.m_vecDungeonUnitInfo.push_back( info );
+        dataNot.m_mapHaveExpInDungeon[u->m_charUID] = u->m_earnedExp;
+
+        // ---- apply bonus EXP (GSUserDungeon.cpp:722 ERM_UPDATE) ---------
+        if( m_unitDB )
+        {
+            UnitDB::UnitRow row;
+            if( m_unitDB->GetUnit( u->m_charUID, u->m_loggedInUid, row ) )
+            {
+                const int curLevel = UnitDB::CheckLevelUp( row.exp );
+                int bonus = parts.Bonus();
+                if( curLevel >= 70 ) bonus = 0;   // Result ResetEXP cap
+                const int newExp = row.exp + bonus;
+                if( bonus != 0 )
+                {
+                    m_unitDB->SetUnitExp( u->m_charUID, u->m_loggedInUid,
+                                          newExp );
+                    u->m_charLevel = UnitDB::CheckLevelUp( newExp );
+                }
+
+                // dungeon_clear upsert (GSUserDungeon.cpp:886): per-user
+                // clear = win && alive, GameMode = base + DL_* digit with
+                // the lower-difficulty fall-through; tutorial raw id.
+                if( win && !u->m_die )
+                {
+                    const bool tutorial =
+                        ( gameMode >= 39000 && gameMode <= 39999 );
+                    const int diff = tutorial ? 0 : ( gameMode % 10 );
+                    const int baseID = tutorial ? gameMode
+                                                : ( gameMode - diff );
+                    for( int d = 0; d <= diff; ++d )
+                        m_unitDB->RecordDungeonClear(
+                            u->m_charUID, baseID + d,
+                            info.m_nTotalScore, info.m_cTotalRank );
+                }
+            }
+        }
+    }
+
+    // DungeonRoom.cpp:1767 RESULT_DATA first, then per-user unit update
+    // (BroadCastUpdateUnitInfoWithPartyCheck -> EGS_UPDATE_UNIT_INFO_NOT).
+    BroadcastToRoom( room, EGS_END_GAME_DUNGEON_RESULT_DATA_NOT, dataNot );
+
+    for( Session* u : users )
+    {
+        if( m_unitDB == nullptr ) break;
+        UnitDB::UnitRow row;
+        if( !m_unitDB->GetUnit( u->m_charUID, u->m_loggedInUid, row ) )
+            continue;
+        KEGS_UPDATE_UNIT_INFO_NOT up{};
+        up.m_kUnitInfo = u->BuildUnitInfo( row );
+        up.m_bGameEnd = true;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_UPDATE_UNIT_INFO_NOT, up );
+        u->SendEvent( out );
+    }
+
+    fprintf( stderr,
+             "[sess %llu] settlement: win=%d playSec=%d wght=%lld members=%zu mvp=%s\n",
+             (unsigned long long)m_id, (int)win, playSec, monsterWght,
+             users.size(), mvp != nullptr ? "yes" : "no" );
 }
 
 // GSUserDungeon.cpp:63 EGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT -- no reply.
@@ -3598,10 +3810,17 @@ void Session::HandleDungeonPlayInfoNot( KEvent& ev )
     ks.BeginReading( &ev.m_kbuff );
     KEGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT req{};
     if( ks.Get( req ) )
-        ks.EndReading();
-    else
-        ks.EndReading();
-    // placeholder: stats land in the dungeon log in the original
+    {
+        // RoomUser::SetDungeonPlayInfo: live overwrite of the subset
+        // (the final MY_USER_UNIT_INFO report replaces everything later).
+        m_playResult.m_ComboScore = req.m_ComboScore;
+        m_playResult.m_TechScore = req.m_TechScore;
+        m_playResult.m_nDamageCount = req.m_nDamageCount;
+        m_playResult.m_iTotalAttackedDamage = req.m_iTotalAttackedDamage;
+        m_playResult.m_iTotalRecoveryHP = req.m_iTotalRecoveryHP;
+        m_playResult.m_iUsingKindOfSkill = req.m_iUsingKindOfSkill;
+    }
+    ks.EndReading();
 }
 
 // GSUserDungeon.cpp:70 EGS_DUNGEON_STAGE_LOAD_REQ (S_PLAY) -> ACK +
@@ -3867,50 +4086,9 @@ void Session::HandleEndGame( KEvent& ev )
     SendEvent( out );
 
     room->EndPlay( req.m_iWinTeam );         // PLAY -> RESULT
-
-    // Phase 4 SQLite schema: persist the run (GDungeonClear row per unit).
-    // Original GSUserDungeon.cpp:886-1010 semantics for GameMode:
-    //  - only on a WIN (m_bDungeonClear == true; our END_GAME_REQ only
-    //    carries m_iWinTeam, clear <=> RED wins -- same flag as m_bIsWin);
-    //  - GameMode = base dungeon id + DL_* digit (difficulty = id % 10,
-    //    DL_NORMAL=0 / DL_HARD=1 / DL_EXPERT=2, X2Dungeon.h:26);
-    //  - clearing a difficulty ALSO registers every lower difficulty
-    //    (the switch at GSUserDungeon.cpp:933/966/996 deliberately falls
-    //    through with no breaks: expert -> rows base+2, base+1, base+0);
-    //  - tutorial dungeons (39000-39999) record the raw id only;
-    //  - the GetRequireDungeonID predecessor gate is skipped -- dungeon
-    //    data lives in the client KOMs (PORTING.md deviation).
-    // score/rank remain placeholders until result scoring is implemented;
-    // the upsert keeps running maxima like the original SPs.
-    if( m_unitDB && req.m_iWinTeam == TN_RED_V )
-    {
-        const int gameMode = room->DungeonIDAndDiff();
-        const bool tutorial = ( gameMode >= 39000 && gameMode <= 39999 );
-        const int difficulty = tutorial ? 0 : ( gameMode % 10 );
-        const int base = tutorial ? gameMode : ( gameMode - difficulty );
-        int rows = 0;
-        for( const KRoomSlotInfo& s : room->SlotWireList() )
-        {
-            if( s.m_kRoomUserInfo.m_nUnitUID <= 0 ) continue;
-            for( int d = 0; d <= difficulty; ++d )
-            {
-                m_unitDB->RecordDungeonClear(
-                    s.m_kRoomUserInfo.m_nUnitUID, base + d,
-                    0 /*maxScore placeholder*/,
-                    0 /*maxTotalRank placeholder: unranked*/ );
-                ++rows;
-            }
-        }
-        fprintf( stderr,
-                 "[sess %llu] dungeon_clear recorded (%d rows, gameMode=%d base=%d diff=%d%s)\n",
-                 (unsigned long long)m_id, rows, gameMode, base, difficulty,
-                 tutorial ? " tutorial" : "" );
-    }
-    else if( m_unitDB )
-    {
-        fprintf( stderr, "[sess %llu] dungeon_clear skipped (loss, winTeam=%d)\n",
-                 (unsigned long long)m_id, req.m_iWinTeam );
-    }
+    // Phase 4b: settlement (ranks/EXP/dungeon_clear/RESULT_DATA) now runs
+    // from RunSettlement once every member's MY_USER_UNIT_INFO arrives --
+    // original order: END_GAME_NOT -> client reports -> RESULT_DATA.
 
     // Room.cpp:683 EndPlay -> ERM_END_GAME_NOT
     KEGS_END_GAME_NOT notPkt{};
@@ -3918,24 +4096,7 @@ void Session::HandleEndGame( KEvent& ev )
     notPkt.m_iWinTeam = req.m_iWinTeam;
     notPkt.m_vecSlot = room->SlotWireList();
     BroadcastToRoom( room, EGS_END_GAME_NOT, notPkt );
-
-    // DungeonRoom.cpp:1767 END_GAME_DUNGEON_RESULT_DATA_NOT (result screen
-    // input; placeholder values, per-user scores zeroed)
-    KEGS_END_GAME_DUNGEON_RESULT_DATA_NOT dataNot{};
-    dataNot.m_nSec = 0;
-    dataNot.m_bIsWin = ( req.m_iWinTeam == TN_RED_V );
-    dataNot.m_iDungeonID = room->DungeonIDAndDiff();
-    dataNot.m_cDifficulty = room->Info().m_DifficultyLevel;
-    dataNot.m_cDungeonMode = 0;
-    for( const KRoomSlotInfo& s : room->SlotWireList() )
-    {
-        KDungeonUnitResultInfo unitInfo{};
-        unitInfo.m_UnitUID = s.m_kRoomUserInfo.m_nUnitUID;
-        dataNot.m_vecDungeonUnitInfo.push_back( unitInfo );
-        dataNot.m_mapHaveExpInDungeon[s.m_kRoomUserInfo.m_nUnitUID] = false;
-    }
-    BroadcastToRoom( room, EGS_END_GAME_DUNGEON_RESULT_DATA_NOT, dataNot );
-    fprintf( stderr, "[sess %llu] END_GAME winTeam=%d -> RESULT\n",
+    fprintf( stderr, "[sess %llu] END_GAME winTeam=%d -> RESULT (awaiting reports)\n",
              (unsigned long long)m_id, req.m_iWinTeam );
 }
 
@@ -4048,6 +4209,16 @@ void Session::HandleNpcUnitCreate( KEvent& ev )
         // DungeonMonsterManager::CreateMonster assigns the uid; level is
         // left as the client requested (single-play script levels).
         n.m_UID = room->AllocNpcUID();
+        // Phase 4b: remember the spawn for die-time EXP / rank weight
+        // (KNPCUnitReq carries level + monster grade + attrib flag).
+        Room::NpcSpawn sp;
+        sp.npcID  = n.m_NPCID;
+        sp.level  = n.m_Level;
+        sp.grade  = n.m_cMonsterGrade;
+        sp.attrib = n.m_bAttributeNpc;
+        sp.active = n.m_bActive;
+        sp.noDrop = n.m_bNoDrop;
+        room->AddNpc( n.m_UID, sp );
         KNPCUnitNot one{};
         one.m_kNPCUnitReq = n;
         notPkt.m_vecNPCUnitAck.push_back( one );
@@ -4088,9 +4259,90 @@ void Session::HandleNpcUnitDie( KEvent& ev )
 
     KEGS_NPC_UNIT_DIE_NOT notPkt{};
     notPkt.m_nDieNPCUID = req.m_nDieNPCUID;
-    notPkt.m_iNPCID = 0;                     // original fills from its table
     notPkt.m_cAttUnitType = req.m_cAttUnitType;
     notPkt.m_uiAttUnit = req.m_uiAttUnit;
+
+    const Room::NpcSpawn* sp = room->FindNpc( req.m_nDieNPCUID );
+    if( sp != nullptr )
+        notPkt.m_iNPCID = sp->npcID;
+
+    // DungeonRoom.cpp:6054+ settlement inputs:
+    //  bDropDieState = KILL_BY_USER / KILL_SELF / BONUS_DROP
+    const char st = req.m_cNpcDieState;
+    const bool dropDie = ( st == KEGS_NPC_UNIT_DIE_REQ::NDS_KILL_BY_USER ||
+                           st == KEGS_NPC_UNIT_DIE_REQ::NDS_KILL_SELF ||
+                           st == KEGS_NPC_UNIT_DIE_REQ::NDS_BONUS_DROP );
+    // kill counter: drop-die && not self-kill && killer is a room user
+    // (RoomUserManager::AddKillNPC).
+    if( dropDie && st != KEGS_NPC_UNIT_DIE_REQ::NDS_KILL_SELF &&
+        req.m_uiAttUnit > 0 )
+    {
+        Session* killer = Session::FindByCharUID( req.m_uiAttUnit );
+        if( killer != nullptr && killer->GetRoom() == room )
+            ++killer->m_killCount;
+    }
+
+    if( sp != nullptr && !sp->noDrop && dropDie && sp->active )
+    {
+        // rank weight: type factor of the died monster
+        // (DungeonMonsterManager::IncreaseMonsterDieCount)
+        const int tf = Settle::TypeFactor( sp->attrib,
+                                           room->Info().m_DifficultyLevel,
+                                           sp->grade );
+        room->NoteNpcDied( req.m_nDieNPCUID, tf );
+
+        // EXP to every LIVE member (DungeonRoom.cpp:6569 loop):
+        //   base = NpcExpTable[level] * 1 (normal-dungeon path has no
+        //   contribution/factor multiply at drop level),
+        //   party bonus = base * partyRate(live) * difficultyRate.
+        const int iEXP = Settle::NpcExp( sp->level );
+        int live = 0;
+        for( int64_t sid : room->SessionIDs() )
+        {
+            Session* s = Session::FindById( (uint64_t)sid );
+            if( s != nullptr && !s->m_die ) ++live;
+        }
+        const float partyRate = Settle::PartyBonusRate( live );
+        const float diffRate =
+            Settle::DifficultyBonusRate( room->Info().m_DifficultyLevel );
+        for( int64_t sid : room->SessionIDs() )
+        {
+            Session* s = Session::FindById( (uint64_t)sid );
+            if( s == nullptr || s->m_die ) continue;
+            const float lb = Settle::LevelBalance( s->m_charLevel, sp->level );
+            if( iEXP <= 0 && lb <= 0.0f )
+            {
+                KEXPData z{};
+                notPkt.m_EXPList[s->m_charUID] = z;
+                continue;
+            }
+            if( iEXP <= 0 ) continue;
+            const int bonus = (int)( iEXP * partyRate * diffRate );
+            s->m_rewardEXP += iEXP;
+            s->m_rewardPartyEXP += bonus;
+            if( lb > 0.0f ) s->m_earnedExp = true;
+            KEXPData d{};
+            d.m_iEXP = iEXP;
+            d.m_iPartyEXP = bonus;
+            notPkt.m_EXPList[s->m_charUID] = d;
+
+            // GSUserRoomCommon.cpp:2014 realtime apply: unit gains
+            // base+party at kill time (bonus EXP lands at settlement).
+            if( s->m_unitDB )
+            {
+                UnitDB::UnitRow row;
+                if( s->m_unitDB->GetUnit( s->m_charUID, s->m_loggedInUid,
+                                          row ) )
+                {
+                    const int newExp = row.exp + d.SumEXP();
+                    s->m_unitDB->SetUnitExp( s->m_charUID, s->m_loggedInUid,
+                                             newExp );
+                    s->m_charLevel = UnitDB::CheckLevelUp( newExp );
+                }
+            }
+        }
+    }
+
     BroadcastToRoom( room, EGS_NPC_UNIT_DIE_NOT, notPkt );
 }
 
@@ -4129,6 +4381,7 @@ void Session::HandleUserUnitDie( KEvent& ev )
     notPkt.m_MaxDamageKillerUserUnitUID = req.m_MaxDamageKillerUserUnitUID;
     notPkt.m_KilledUserUnitUID = m_charUID;
     BroadcastToRoom( room, EGS_USER_UNIT_DIE_NOT, notPkt );
+    m_die = true;   // RoomUser::SetDie -> result ranks RT_F (ResultProcess)
     fprintf( stderr, "[sess %llu] USER_UNIT_DIE reason=%d\n",
              (unsigned long long)m_id, (int)req.m_ucDieReason );
 }
