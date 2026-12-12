@@ -283,6 +283,14 @@ bool Session::ProcessFrame( const std::vector<unsigned char>& secure )
 
 void Session::Dispatch( KEvent& ev )
 {
+    // Phase 7: ChannelServer connections live in their own event space
+    // (ChannelUser.cpp dispatch) -- no GS FSM involvement.
+    if( m_role == Role::Channel )
+    {
+        DispatchChannel( ev );
+        return;
+    }
+
     switch( ev.m_usEventID )
     {
     case E_HEART_BEAT:
@@ -342,6 +350,9 @@ void Session::Dispatch( KEvent& ev )
         break;
     case EGS_DISCONNECT_FOR_SERVER_SELECT_REQ:    // GSUserSession:3510
         HandleDisconnectForServerSelect( ev );
+        break;
+    case EGS_DISCONNECT_FOR_CHANNEL_CHANGE_REQ:   // EventID_Client.h:1004 (id-only)
+        HandleDisconnectForChannelChange( ev );
         break;
 
     // fire-and-forget client pushes: accept, no reply
@@ -925,6 +936,234 @@ void Session::HandleChannelList( KEvent& ev )
     fprintf( stderr, "[sess %llu] GET_CHANNEL_LIST_REQ (field) -> ACK group=%d channels=%zu\n",
              (unsigned long long)m_id, ack.m_iServerGroupID,
              ack.m_vecChannelInfo.size() );
+}
+
+// ===========================================================================
+// Phase 7 -- ChannelServer (ECH_*): ChannelUser.cpp equivalents. The
+// ChannelServer listener spawns Sessions with Role::Channel; handshake and
+// framing are the shared KNetLayer path (PORTING.md Phase 7).
+// ===========================================================================
+
+// ChannelUser.cpp:140 dispatch -- ECH_* event space only.
+void Session::DispatchChannel( KEvent& ev )
+{
+    switch( ev.m_usEventID )
+    {
+    case E_HEART_BEAT:
+        break;
+    case E_ACCEPT_CONNECTION_NOT:
+        break;
+    case ECH_VERIFY_ACCOUNT_REQ:        // ChannelUser.cpp:539 (S_INIT)
+        HandleChVerifyAccountReq( ev );
+        break;
+    case ECH_GET_CHANNEL_LIST_REQ:      // :1085 noparam (S_LOGINED)
+        HandleChGetChannelList( ev );
+        break;
+    case ECH_GET_SERVERGROUP_LIST_REQ:  // SERVER_GROUP_UI_ADVANCED (S_LOGINED)
+        HandleChGetServerGroupList( ev );
+        break;
+    case ECH_DISCONNECT_REQ:            // noparam (S_INIT | S_LOGINED)
+        HandleChDisconnect( ev );
+        break;
+    case ECH_HACKING_TOOL_LIST_ACK:     // server-initiated scan reply: accept
+        fprintf( stderr, "[sess %llu] CH HACKING_TOOL_LIST_ACK (ignored)\n",
+                 (unsigned long long)m_id );
+        break;
+    default:
+        fprintf( stderr, "[sess %llu] CH unhandled event %u\n",
+                 (unsigned long long)m_id, ev.m_usEventID );
+        break;
+    }
+}
+
+// ChannelUser.cpp:539 IMPL_ON_FUNC( ECH_VERIFY_ACCOUNT_REQ ) -- the
+// SERV_GLOBAL_AUTH path simplified to local accounts (P_MUser_SEL_Auth via
+// AuthDB, same autoCreate as EGS_VERIFY): no publisher/OTP hops, no IP
+// allowlist, no ChannelServer dup-login registry (PORTING.md deviations).
+void Session::HandleChVerifyAccountReq( KEvent& ev )
+{
+    if( m_chState != 0 )   // VERIFY_STATE( (1, KCHFSM::S_INIT) )
+    {
+        fprintf( stderr, "[sess %llu] CH VERIFY dropped: state=%d (want S_INIT)\n",
+                 (unsigned long long)m_id, m_chState );
+        return;
+    }
+    if( m_authDB == nullptr )
+    {
+        fprintf( stderr, "[sess %llu] CH VERIFY: no AuthDB configured\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KECH_VERIFY_ACCOUNT_REQ req;
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] CH VERIFY_ACCOUNT_REQ parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    fprintf( stderr, "[sess %llu] CH VERIFY id='%ls' login=%d chCode=%d\n",
+             (unsigned long long)m_id, req.m_wstrID.c_str(),
+             (int)req.m_bLogin, req.m_iChannelingCode );
+
+    KECH_VERIFY_ACCOUNT_ACK ack;
+    // injection guard (same g_szInvalidMark port as the GS path)
+    if( IsInvalidMarkIn( req.m_wstrID ) )
+    {
+        fprintf( stderr, "[sess %llu] CH VERIFY rejected: invalid mark in ID\n",
+                 (unsigned long long)m_id );
+        ack.m_iOK = ERR_ODBC_00_P2;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, ECH_VERIFY_ACCOUNT_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+
+    AuthResult r = m_authDB->Authenticate( req.m_wstrID, req.m_wstrPassword,
+                                           m_autoCreate );
+    ack.m_iOK = r.iOK;                   // NET_OK_P2 == 0
+    ack.m_iUserUID = r.kAccountInfo.m_nUserUID;
+    ack.m_wstrPassport = L"passport";    // unused by our in-process GameServer
+    ack.m_iChannelingCode = 0;           // GLOBAL_AUTH: Nexon channeling code
+    {                                    // MASSFILE time fill (:707 CTime fmt)
+        time_t now = time( nullptr );
+        struct tm tmv;
+        localtime_r( &now, &tmv );
+        char buf[32];
+        strftime( buf, sizeof( buf ), "%Y-%m-%d %H:%M:%S", &tmv );
+        ack.m_wstrCurrentTime = Utf8ToW( buf );
+    }
+    ack.m_wstrUserID = req.m_wstrID;     // KOG_OTP echo
+    ack.m_wstrPurchaseTok.clear();       // PURCHASE_TOKEN placeholder
+
+    if( r.iOK == NET_OK_P2 )
+        m_chState = 1;                   // I_TO_AUTHENTICATED -> S_LOGINED
+
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, ECH_VERIFY_ACCOUNT_ACK, ack );
+    SendEvent( out );
+    fprintf( stderr, "[sess %llu] CH VERIFY %s uid=%lld -> state=%d\n",
+             (unsigned long long)m_id,
+             ( r.iOK == NET_OK_P2 ) ? "ok" : "failed",
+             (long long)ack.m_iUserUID, m_chState );
+}
+
+// Same live KChannelInfo as the EGS channel-list ACKs: this process is the
+// single game server the channel points at (HandleChannelList values).
+KChannelInfo Session::MakeChannelInfo() const
+{
+    KChannelInfo ch{};
+    ch.m_iServerUID = 1;
+    ch.m_iChannelID = m_channelID;
+    ch.m_wstrChannelName = Utf8ToW( "\xEC\xB1\x84\xEB\x84\x90" "1" );  // "channel1"
+    ch.m_iServerGroupID = 0;            // SEnum::SGI_SOLES = 0
+    ch.m_wstrIP = Utf8ToW( m_serverIP );
+    ch.m_usMasterPort = (unsigned short)m_serverTcpPort;
+    ch.m_usNCUDPPort = (unsigned short)m_udpPort;
+    ch.m_iMaxUser = 30;
+    ch.m_iCurrentUser = 1;
+    ch.m_iCurPartyCount = 0;
+    ch.m_iPlayGamePartyCount = 0;
+    return ch;
+}
+
+// ChannelUser.cpp:1085 IMPL_ON_FUNC_NOPARAM( ECH_GET_CHANNEL_LIST_REQ ) --
+// S_LOGINED: ACK{OK} then SendChannelList() = the NOT. Wait-queue system
+// (SERV_WAIT_QUEUE_SYSTEM active) collapsed to its WQ_NONE pass-through.
+void Session::HandleChGetChannelList( KEvent& ev )
+{
+    (void)ev;
+    if( m_chState != 1 )   // VERIFY_STATE( (1, KCHFSM::S_LOGINED) )
+    {
+        fprintf( stderr, "[sess %llu] CH GET_CHANNEL_LIST dropped: state=%d\n",
+                 (unsigned long long)m_id, m_chState );
+        return;
+    }
+
+    KECH_GET_CHANNEL_LIST_ACK ack;
+    ack.m_iOK = 0;                      // NetError::NET_OK
+    KEvent outAck;
+    outAck.SetData( PI_GS_USER, nullptr, ECH_GET_CHANNEL_LIST_ACK, ack );
+    SendEvent( outAck );
+
+    KECH_GET_CHANNEL_LIST_NOT notPkt;
+    notPkt.m_iServerGroupID = 0;        // SEnum::SGI_SOLES
+    notPkt.m_mapChannelList.emplace( m_channelID, MakeChannelInfo() );
+    // m_mapChannelBonusList stays empty (no bonus events configured)
+    KEvent outNot;
+    outNot.SetData( PI_GS_USER, nullptr, ECH_GET_CHANNEL_LIST_NOT, notPkt );
+    SendEvent( outNot );
+    fprintf( stderr, "[sess %llu] CH GET_CHANNEL_LIST -> ACK + NOT group=%d channels=%zu\n",
+             (unsigned long long)m_id, notPkt.m_iServerGroupID,
+             notPkt.m_mapChannelList.size() );
+}
+
+// ChannelUser.cpp IMPL_ON_FUNC_NOPARAM( ECH_GET_SERVERGROUP_LIST_REQ ) --
+// SERVER_GROUP_UI_ADVANCED (active in TWHK): ACK{OK} + NOT. Single group;
+// values mirror HandleGetServerSetData / SELECT_SERVER_SET.
+void Session::HandleChGetServerGroupList( KEvent& ev )
+{
+    (void)ev;
+    if( m_chState != 1 )
+    {
+        fprintf( stderr, "[sess %llu] CH GET_SERVERGROUP_LIST dropped: state=%d\n",
+                 (unsigned long long)m_id, m_chState );
+        return;
+    }
+
+    KECH_GET_SERVERGROUP_LIST_ACK ack;
+    ack.m_iOK = 0;
+    KEvent outAck;
+    outAck.SetData( PI_GS_USER, nullptr, ECH_GET_SERVERGROUP_LIST_ACK, ack );
+    SendEvent( outAck );
+
+    KECH_GET_SERVERGROUP_LIST_NOT notPkt;
+    KServerGroupInfo g{};
+    g.m_iOrder = 0;
+    g.m_iServerGroupUID = 0;
+    g.m_wstrServerGroupName = Utf8ToW( "\xEC\x86\x94\xEB\xA0\x88\xEC\x8A\xA4" );  // "sol-les"
+    g.m_kServerIP = Utf8ToW( m_serverIP );
+    g.m_usMasterPort = (unsigned short)m_serverTcpPort;
+    g.m_usNCUDPPort = (unsigned short)m_udpPort;
+    g.m_bEnable = true;
+    notPkt.m_mapServerGroupList.emplace( 0, g );
+    KEvent outNot;
+    outNot.SetData( PI_GS_USER, nullptr, ECH_GET_SERVERGROUP_LIST_NOT, notPkt );
+    SendEvent( outNot );
+    fprintf( stderr, "[sess %llu] CH GET_SERVERGROUP_LIST -> ACK + NOT groups=%zu\n",
+             (unsigned long long)m_id, notPkt.m_mapServerGroupList.size() );
+}
+
+// ChannelUser.cpp IMPL_ON_FUNC_NOPARAM( ECH_DISCONNECT_REQ ) -- id-only ACK
+// (S_INIT | S_LOGINED accepted; wait-queue teardown skipped).
+void Session::HandleChDisconnect( KEvent& ev )
+{
+    (void)ev;
+    fprintf( stderr, "[sess %llu] CH DISCONNECT (state=%d)\n",
+             (unsigned long long)m_id, m_chState );
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, ECH_DISCONNECT_ACK );   // id-only
+    SendEvent( out );
+}
+
+// EventID_Client.h:1004 -- id-only REQ/ACK (no DECL_PACKET in
+// ClientPacket.h), same family as DISCONNECT_FOR_SERVER_SELECT.
+void Session::HandleDisconnectForChannelChange( KEvent& ev )
+{
+    (void)ev;
+    KPacketOK ack{};
+    ack.m_iOK = 0;
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_DISCONNECT_FOR_CHANNEL_CHANGE_ACK,
+                 ack );
+    SendEvent( out );
+    fprintf( stderr, "[sess %llu] DISCONNECT_FOR_CHANNEL_CHANGE -> ACK\n",
+             (unsigned long long)m_id );
 }
 
 // GSUserGameCommon.cpp:106 EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ (noparam)

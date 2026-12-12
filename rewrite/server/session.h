@@ -21,6 +21,7 @@
 #include "packets.h"
 #include "wire3.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo (field presence)
+#include "wire7.h"    // Phase 7: ChannelServer ECH_* types
 #include "unitdb.h"
 
 class AuthDB;
@@ -32,6 +33,12 @@ public:
 
     explicit Session( int fd );
     ~Session();
+
+    // Phase 7: one process plays both roles -- GameServer (default) or
+    // ChannelServer (separate listen port, ECH_* event space, ChannelUser
+    // FSM S_INIT -> S_LOGINED). Handshake/framing are identical (KNetLayer).
+    enum class Role { Game, Channel };
+    void SetRole( Role r )              { m_role = r; }
 
     // Server side of the handshake: create SA, send E_ACCEPT_CONNECTION_NOT
     // with SPI=0 default SA, then switch session SPI (Session.cpp:577).
@@ -71,6 +78,15 @@ private:
     void Dispatch( KEvent& ev );
     void HandleConnectReq( KEvent& ev );
     void HandleVerifyAccountReq( KEvent& ev );
+
+    // ---- Phase 7: ChannelServer (ChannelUser.cpp equivalents) ----
+    void DispatchChannel( KEvent& ev );               // ECH_* only
+    void HandleChVerifyAccountReq( KEvent& ev );      // :539 VERIFY_STATE(S_INIT)
+    void HandleChGetChannelList( KEvent& ev );        // :1085 -> ACK + NOT
+    void HandleChGetServerGroupList( KEvent& ev );    // :?    -> ACK + NOT
+    void HandleChDisconnect( KEvent& ev );            // noparam ACK
+    KChannelInfo MakeChannelInfo() const;             // same KChannelInfo as EGS
+    void HandleDisconnectForChannelChange( KEvent& ev ); // GS: id-only ACK
 
     // ---- Phase 3: 進村鏈 handlers (GSUserSession/GSUserGameCommon/GSUserField
     // equivalents; see PORTING.md Phase 3 for deviations) ----
@@ -199,6 +215,11 @@ private:
     AuthDB*         m_authDB = nullptr;
     bool            m_autoCreate = true;
     int64_t         m_loggedInUid = 0;   // registered in dup-login registry
+
+    // Phase 7: ChannelServer role + ChannelUser FSM (KCHFSM: S_INIT=0,
+    // S_LOGINED after ECH_VERIFY_ACCOUNT; wait-queue system skipped)
+    Role            m_role = Role::Game;
+    int             m_chState = 0;       // 0 = S_INIT, 1 = S_LOGINED
 
     // Phase 3 session identity (filled by VERIFY success)
     int64_t         m_accountUid = 0;

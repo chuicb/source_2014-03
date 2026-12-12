@@ -28,6 +28,7 @@
 #include "wire3.h"
 #include "wire4.h"
 #include "wire5.h"
+#include "wire7.h"    // Phase 7: ChannelServer ECH_* types
 #include "third_party/sqlite/sqlite3.h"
 
 using namespace KncSecurity;
@@ -248,6 +249,7 @@ static int g_fail = 0;
 } while( 0 )
 
 static const char* g_host = "127.0.0.1";
+static int         g_chPort = 9414;   // Phase 7 ChannelServer (ECH_*)
 static int         g_port = 9410;
 // wire truth from GameServer/config/TW/config_gs.ini (A1): same string the
 // original x2.exe puts in KEGS_CONNECT_REQ.m_wstrVersion
@@ -2011,6 +2013,160 @@ static void Test_P5_PartyTradePvp()
     }
 }
 
+// ---------------------------------------------------------------------------
+// Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
+// ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
+// GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
+// state gate (GET_CHANNEL_LIST before VERIFY must get no reply).
+static void Test_P7_ChannelServer()
+{
+    printf( "\n[P7] ChannelServer ECH_* flow (port %d)\n", g_chPort );
+    int fd = TcpConnect( g_host, g_chPort );
+    if( fd < 0 )
+    {
+        CHECK( false, "P7 connect ch-port" );
+        return;
+    }
+
+    SpiType spi = 0;
+    bool ok = DoHandshake( fd, spi );
+    CHECK( ok, "P7 handshake" );
+    if( !ok )
+    {
+        ::close( fd );
+        return;
+    }
+
+    // -- ECH_VERIFY_ACCOUNT_REQ -> ACK (ChannelUser.cpp:539, S_INIT gate)
+    {
+        KEvent reqEv;
+        KECH_VERIFY_ACCOUNT_REQ req;
+        req.m_bLogin = true;
+        req.m_wstrID = L"phase2user";
+        req.m_wstrPassword = L"s3cret!";
+        req.m_iChannelingCode = 0;
+        req.m_strMachineID.clear();
+        req.m_bIDVerified = false;
+        reqEv.SetData( PI_GS_USER, nullptr, ECH_VERIFY_ACCOUNT_REQ, req );
+        ok = SendEvent( fd, spi, reqEv );
+
+        KEvent ackEv;
+        KECH_VERIFY_ACCOUNT_ACK ack{};
+        ok = ok && RecvEvent( fd, spi, ackEv ) &&
+             ackEv.m_usEventID == ECH_VERIFY_ACCOUNT_ACK;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ackEv.m_kbuff );
+            ok = ks.Get( ack );
+            ks.EndReading();
+        }
+        CHECK( ok && ack.m_iOK == 0 && ack.m_iUserUID > 0,
+               "P7 CH VERIFY ok (iOK=0, uid>0)" );
+        CHECK( ok && !ack.m_wstrPassport.empty() &&
+               ack.m_wstrCurrentTime.size() >= 19 &&
+               ack.m_wstrUserID == L"phase2user",
+               "P7 CH VERIFY passport + time + OTP id" );
+    }
+
+    // -- ECH_GET_CHANNEL_LIST_REQ (id-only) -> ACK{OK} + NOT (live channel)
+    {
+        ok = SendSimple( fd, spi, ECH_GET_CHANNEL_LIST_REQ );
+        KEvent ev;
+        KPacketOK aok{};
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == ECH_GET_CHANNEL_LIST_ACK;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            ok = ks.Get( aok );
+            ks.EndReading();
+        }
+        CHECK( ok && aok.m_iOK == 0, "P7 CH GET_CHANNEL_LIST ACK" );
+
+        KECH_GET_CHANNEL_LIST_NOT notPkt{};
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == ECH_GET_CHANNEL_LIST_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            ok = ks.Get( notPkt );
+            ks.EndReading();
+        }
+        auto it = notPkt.m_mapChannelList.begin();
+        CHECK( ok && notPkt.m_iServerGroupID == 0 &&
+               !notPkt.m_mapChannelList.empty() &&
+               !it->second.m_wstrIP.empty() &&
+               it->second.m_usMasterPort == (unsigned short)g_port,
+               "P7 CH NOT carries live channel (ip + GS port)" );
+    }
+
+    // -- ECH_GET_SERVERGROUP_LIST_REQ -> ACK{OK} + NOT (SERVER_GROUP_UI_ADVANCED)
+    {
+        ok = SendSimple( fd, spi, ECH_GET_SERVERGROUP_LIST_REQ );
+        KEvent ev;
+        KPacketOK aok{};
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == ECH_GET_SERVERGROUP_LIST_ACK;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            ok = ks.Get( aok );
+            ks.EndReading();
+        }
+        CHECK( ok && aok.m_iOK == 0, "P7 CH GET_SERVERGROUP_LIST ACK" );
+
+        KECH_GET_SERVERGROUP_LIST_NOT notPkt{};
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == ECH_GET_SERVERGROUP_LIST_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            ok = ks.Get( notPkt );
+            ks.EndReading();
+        }
+        auto it = notPkt.m_mapServerGroupList.begin();
+        CHECK( ok && !notPkt.m_mapServerGroupList.empty() &&
+               it->second.m_bEnable &&
+               it->second.m_usMasterPort == (unsigned short)g_port,
+               "P7 CH NOT carries enabled server group" );
+    }
+
+    // -- ECH_DISCONNECT_REQ (id-only) -> id-only ACK
+    {
+        ok = SendSimple( fd, spi, ECH_DISCONNECT_REQ );
+        KEvent ev;
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == ECH_DISCONNECT_ACK;
+        CHECK( ok, "P7 CH DISCONNECT ACK" );
+    }
+    ::close( fd );
+
+    // -- state gate: GET_CHANNEL_LIST on a fresh S_INIT connection -> no reply
+    {
+        int fd2 = TcpConnect( g_host, g_chPort );
+        SpiType spi2 = 0;
+        bool ok2 = fd2 >= 0 && DoHandshake( fd2, spi2 );
+        if( ok2 )
+        {
+            ok2 = SendSimple( fd2, spi2, ECH_GET_CHANNEL_LIST_REQ );
+            KEvent ev;
+            bool gotReply = ok2 && RecvEvent( fd2, spi2, ev );
+            CHECK( !gotReply,
+                   "P7 CH GET_CHANNEL_LIST gated at S_INIT (no reply)" );
+        }
+        else
+        {
+            CHECK( false, "P7 negative-path connect" );
+        }
+        if( fd2 >= 0 ) ::close( fd2 );
+    }
+}
+
 int main( int argc, char** argv )
 {
     const char* host = g_host;
@@ -2020,7 +2176,8 @@ int main( int argc, char** argv )
         auto arg = [&]( const char* s ) { return strcmp( argv[i], s ) == 0; };
         if( arg( "--host" ) && i + 1 < argc ) host = argv[++i];
         else if( arg( "--port" ) && i + 1 < argc ) port = atoi( argv[++i] );
-        else { fprintf( stderr, "usage: %s [--host H] [--port N]\n", argv[0] ); return 2; }
+        else if( arg( "--ch-port" ) && i + 1 < argc ) g_chPort = atoi( argv[++i] );
+        else { fprintf( stderr, "usage: %s [--host H] [--port N] [--ch-port N]\n", argv[0] ); return 2; }
     }
     g_host = host;
     g_port = port;
@@ -2045,10 +2202,13 @@ int main( int argc, char** argv )
     // Phase 5
     Test_P5_PartyTradePvp();
 
+    // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
+    Test_P7_ChannelServer();
+
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

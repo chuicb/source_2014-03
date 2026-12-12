@@ -25,8 +25,9 @@
 static void Usage( const char* argv0 )
 {
     fprintf( stderr,
-        "usage: %s [--port N] [--version STR] [--udp-port N] [--channel N]\n"
+        "usage: %s [--port N] [--ch-port N] [--version STR] [--udp-port N] [--channel N]\n"
         "  --port        listen port            (default 9410, Game01-like)\n"
+        "  --ch-port     ChannelServer port      (default 9414, ECH_*; 0=off)\n"
         "  --version     MainVersion string      (must match client Config lua)\n"
         "  --udp-port    EGS_CONNECT_ACK.m_UDPPort (default 0)\n"
         "  --channel     EGS_CONNECT_ACK.m_iChannelID (default 1)\n"
@@ -38,6 +39,7 @@ static void Usage( const char* argv0 )
 int main( int argc, char** argv )
 {
     int port = 9410;
+    int chPort = 9414;   // Phase 7 ChannelServer (ECH_*, ChannelUser FSM)
     int udpPort = 0;
     int channel = 1;
     // A1 wire truth: KncWX2Server/GameServer/config/TW/config_gs.ini
@@ -54,6 +56,7 @@ int main( int argc, char** argv )
     {
         auto arg = [&]( const char* s ) { return strcmp( argv[i], s ) == 0; };
         if( arg( "--port" ) && i + 1 < argc )        port = atoi( argv[++i] );
+        else if( arg( "--ch-port" ) && i + 1 < argc ) chPort = atoi( argv[++i] );
         else if( arg( "--version" ) && i + 1 < argc ) version = argv[++i];
         else if( arg( "--udp-port" ) && i + 1 < argc ) udpPort = atoi( argv[++i] );
         else if( arg( "--channel" ) && i + 1 < argc )  channel = atoi( argv[++i] );
@@ -114,6 +117,61 @@ int main( int argc, char** argv )
         return 1;
     }
 
+    // Phase 7: ChannelServer listener (ECH_* event space, same KNetLayer
+    // handshake). Runs in its own thread; channel info points at the GS.
+    if( chPort > 0 )
+    {
+        int lfdCh = ::socket( AF_INET, SOCK_STREAM, 0 );
+        if( lfdCh < 0 ) { perror( "socket(ch)" ); return 1; }
+        ::setsockopt( lfdCh, SOL_SOCKET, SO_REUSEADDR, &one, sizeof( one ) );
+        sockaddr_in addrCh;
+        memset( &addrCh, 0, sizeof( addrCh ) );
+        addrCh.sin_family = AF_INET;
+        addrCh.sin_addr.s_addr = htonl( INADDR_ANY );
+        addrCh.sin_port = htons( (uint16_t)chPort );
+        if( ::bind( lfdCh, (sockaddr*)&addrCh, sizeof( addrCh ) ) < 0 )
+        { perror( "bind(ch)" ); return 1; }
+        if( ::listen( lfdCh, 16 ) < 0 ) { perror( "listen(ch)" ); return 1; }
+        fprintf( stderr, "channel-server listening on 0.0.0.0:%d (ECH_*)\n",
+                 chPort );
+
+        std::thread( [lfdCh, wversion, udpPort, channel, port, one,
+                      autoCreate, serverAddr, &authDB]() {
+            std::vector<std::thread> pool;   // CH sessions (process lifetime)
+            for( ;; )
+            {
+                sockaddr_in cli;
+                socklen_t cl = sizeof( cli );
+                int cfd = ::accept( lfdCh, (sockaddr*)&cli, &cl );
+                if( cfd < 0 )
+                {
+                    if( errno == EINTR ) continue;
+                    perror( "accept(ch)" );
+                    break;
+                }
+                ::setsockopt( cfd, IPPROTO_TCP, TCP_NODELAY, &one,
+                              sizeof( one ) );
+                char ip[32];
+                ::inet_ntop( AF_INET, &cli.sin_addr, ip, sizeof( ip ) );
+                fprintf( stderr, "accepted [ch] %s:%d\n", ip,
+                         ntohs( cli.sin_port ) );
+                pool.emplace_back( [cfd, wversion, udpPort, channel, port,
+                                    autoCreate, serverAddr,
+                                    &authDB]() {
+                    Session s( cfd );
+                    s.SetRole( Session::Role::Channel );
+                    s.SetMainVersion( wversion );
+                    s.SetUDPPort( udpPort );
+                    s.SetChannelID( channel );
+                    s.SetAuthDB( &authDB, autoCreate );
+                    s.SetServerAddr( serverAddr, port );  // channel -> GS
+                    if( !s.OnAcceptConnection() ) { s.Close(); return; }
+                    s.Run();
+                } );
+            }
+        }).detach();
+    }
+
     std::vector<std::thread> threads;
     for( ;; )
     {
@@ -129,7 +187,7 @@ int main( int argc, char** argv )
         ::setsockopt( cfd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof( one ) );
         char ip[32];
         ::inet_ntop( AF_INET, &cli.sin_addr, ip, sizeof( ip ) );
-        fprintf( stderr, "accepted %s:%d\n", ip, ntohs( cli.sin_port ) );
+        fprintf( stderr, "accepted [gs] %s:%d\n", ip, ntohs( cli.sin_port ) );
 
         threads.emplace_back( [cfd, wversion, udpPort, channel, port,
                                &authDB, &unitDB, autoCreate, serverAddr]() {

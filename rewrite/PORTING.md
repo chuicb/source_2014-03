@@ -543,3 +543,76 @@ and live pose relay. This closes the Phase-3 deviation
 2. a timed-out `recvEvent` left its waiter registered — the stale waiter
    then swallowed the next arrival for a caller that had already given up;
    the timeout now removes itself.
+
+---
+
+## Phase 7 — ChannelServer（ECH_*，2026-12-12）
+
+The original deployment runs `KncWX2Server/ChannelServer/` as a separate
+listener; the client build carries that flow compiled in (`x2.exe`
+strings `SetChannelServerPort` / `AddChannelServerIP_LUA`; active flags
+`SERVER_GROUP_UI_ADVANCED`, `SERV_CHANNEL_LIST_RENEWAL`,
+`SERV_GLOBAL_AUTH`, `SERV_WAIT_QUEUE_SYSTEM`). Our single
+`rewrite_server` now also listens on `--ch-port` (default **9414**) and
+spawns `Session(Role::Channel)` per connection — identical KNetLayer
+handshake/framing, separate `ECH_*` dispatch (no GS FSM involvement).
+
+### Wire (`wire7.h/.cpp`, 7 types via `tools/gen_phase7.py`)
+
+| Type | Original decl | Notes |
+|---|---|---|
+| `KECH_VERIFY_ACCOUNT_REQ` | ClientPacket.h:5612 | TWHK-active fields: bLogin, id, password, channelingCode, machineID, bIDVerified (PASSWORD_TOKEN / DLL_LIST / SERVER_SN inactive) |
+| `KECH_VERIFY_ACCOUNT_ACK` | ClientPacket.h:5716 | iOK, uid, passport, channelingCode, currentTime (MASSFILE), userID (KOG_OTP), purchaseTok (PURCHASE_TOKEN) |
+| `KECH_GET_CHANNEL_LIST_ACK` | typedef KPacketOK (ClientPacket.h:274) | |
+| `KECH_GET_CHANNEL_LIST_NOT` | ClientPacket.h:276 | group + `map<int,KChannelInfo>` + bonus map (RENEWAL active) |
+| `KECH_GET_SERVERGROUP_LIST_ACK/NOT` | ClientPacket_Global.h:378/380 | `map<int,KServerGroupInfo>` (SERVER_GROUP_UI_ADVANCED) |
+| `KServerGroupInfo` | CommonPacket_Global.h:261 | order / uid / name / ip / masterPort / ncUDPPort / enable |
+
+Event IDs (event_ids.h): VERIFY 639/640, CHANNEL_LIST 62/63/64,
+DISCONNECT 579/580, SERVERGROUP 1218/1219/1220, HACKING_TOOL 866/867.
+
+### Semantics (session.cpp `DispatchChannel`, mirrors ChannelUser.cpp)
+
+- `ECH_VERIFY_ACCOUNT_REQ` — `VERIFY_STATE(S_INIT)`; local `AuthDB`
+  authenticate (same autoCreate + injection guard as EGS_VERIFY) → ACK
+  {iOK, uid, passport, channelingCode=0, time `%Y-%m-%d %H:%M:%S`, OTP
+  id} → `I_TO_AUTHENTICATED` (S_LOGINED).
+- `ECH_GET_CHANNEL_LIST_REQ` (noparam) — S_LOGINED gate → ACK{0} + NOT
+  with the live channel (`MakeChannelInfo()`: group 0, this process's
+  ip / GS port / UDP port — same values as the EGS channel-list ACKs).
+  Wait-queue (`SERV_WAIT_QUEUE_SYSTEM`) collapsed to its WQ_NONE
+  pass-through.
+- `ECH_GET_SERVERGROUP_LIST_REQ` (noparam) — S_LOGINED gate → ACK{0} +
+  NOT with one enabled group ("솔레스", ip=server-addr, ports = GS TCP/UDP).
+- `ECH_DISCONNECT_REQ` (noparam) → id-only ACK.
+- `ECH_HACKING_TOOL_LIST_ACK` accepted + ignored (server-initiated scan;
+  we never send the REQ).
+- GS side: `EGS_DISCONNECT_FOR_CHANNEL_CHANGE_REQ` (id-only — no
+  DECL_PACKET anywhere in ClientPacket.h, same family as
+  DISCONNECT_FOR_SERVER_SELECT) → id-only ACK.
+
+### Deviations
+
+1. No publisher / OTP / MachineID / ServerSN hops — local accounts only
+   (same decision as EGS_VERIFY, Phase 2).
+2. No ChannelServer dup-login registry (original `KChannelUser` keeps
+   its own; the GS registry still covers game sessions).
+3. No 60s periodic `ECH_GET_CHANNEL_LIST_NOT` push (ChannelUser Tick
+   `TM_CHANNEL_LIST`) — the list rides on the client's REQ, which is
+   what the UI flow sends.
+4. `ECH_GET_SERVER_TIME_REQ` unsupported — `SERV_SERVER_TIME_GET` is
+   not in `active_flags_tw.txt` (its ACK decl lives behind that flag).
+5. `CheckIP` allowlist and the wait-queue admission system are skipped.
+6. For the A1 run the client config must point `SetChannelServerPort`
+   at `--ch-port` (default 9414); the config lua lives inside the
+   client KOM (not present in the material repo root).
+
+### Phase 7 test results (all green)
+
+`./build/rewrite_testclient` → +10 checks (`[P7]`): handshake, VERIFY
+(iOK / uid / passport / time / OTP id), GET_CHANNEL_LIST ACK + NOT
+(live channel ip + GS port), SERVERGROUP ACK + NOT (enabled group),
+DISCONNECT ACK, and the S_INIT state gate (GET_CHANNEL_LIST before
+VERIFY gets no reply). Full suite green (Phases 1-5 + 7); e2e /
+e2e:field (TCP+WS) / e2e:p5 / golden / art green against the restarted
+server (9410 GS + 9414 CH).
