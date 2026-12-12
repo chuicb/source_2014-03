@@ -1895,6 +1895,50 @@ static void Test_P5_PartyTradePvp()
             KEvent ev;
             uint64_t roomUID = 0;
 
+            // --- OPEN_PVP first: the real lobby flow channels both sessions
+            // (FREE id=3 auto-selected -> listID=3) before create/list ---
+            {
+                auto openPvp = [&]( int fd, SpiType spi, const char* who ) {
+                    CHECK( SendSimple( fd, spi, EGS_OPEN_PVP_ROOM_LIST_REQ ),
+                           who );
+                    bool ok = RecvUntil( fd, spi,
+                                         EGS_OPEN_PVP_ROOM_LIST_ACK, &ev );
+                    int code = -1;
+                    size_t chans = 0;
+                    unsigned connect = 0;
+                    bool hasFree = false, hasPlay = false;
+                    if( ok )
+                    {
+                        KSerializer ks;
+                        ks.BeginReading( &ev.m_kbuff );
+                        KEGS_OPEN_PVP_ROOM_LIST_ACK ack;
+                        ks.Get( ack );
+                        ks.EndReading();
+                        code = ack.m_iOK;
+                        chans = ack.m_vecChannel.size();
+                        connect = ack.m_iConnectChannelID;
+                        for( const auto& c : ack.m_vecChannel )
+                        {
+                            if( c.m_iChannelID == 3 &&
+                                c.m_cPVPChannelClass ==
+                                    KPVPChannelInfo::PCC_FREE &&
+                                c.m_iMinRating == 0 &&
+                                c.m_iMaxRating == 100000000 )
+                                hasFree = true;
+                            if( c.m_iChannelID == 5 &&
+                                c.m_cPVPChannelClass ==
+                                    KPVPChannelInfo::PCC_PLAY )
+                                hasPlay = true;
+                        }
+                    }
+                    CHECK( ok && code == 0 && chans == 2 && connect == 3 &&
+                           hasFree && hasPlay,
+                           "P5c OPEN channels [PLAY5, FREE3] connect=3" );
+                };
+                openPvp( fd1, spi1, "P5c fd1 send OPEN_PVP_ROOM_LIST" );
+                openPvp( fd2, spi2, "P5c fd2 send OPEN_PVP_ROOM_LIST" );
+            }
+
             // --- CREATE_ROOM RT_PVP (real path, Phase 5) ---
             {
                 KEGS_CREATE_ROOM_REQ req;
@@ -1927,55 +1971,69 @@ static void Test_P5_PartyTradePvp()
                        "P5c CREATE_ROOM RT_PVP iOK==0" );
             }
 
-            // --- ROOM_LIST pages the new room in ---
+            // --- ROOM_LIST pages the new room in (viewer on the same
+            // channel; game-type bucket: room is PGT_TEAM_DEATH=1) ---
             {
-                KEGS_ROOM_LIST_REQ req;
-                req.m_nViewPage = 1;
-                req.m_cPVPGameType = 0;
-                P5_Send( fd2, spi2, EGS_ROOM_LIST_REQ, req );
-                bool ok = RecvUntil( fd2, spi2, EGS_ROOM_LIST_ACK, &ev );
-                bool found = false;
-                unsigned total = 0;
-                if( ok )
-                {
-                    KSerializer ks;
-                    ks.BeginReading( &ev.m_kbuff );
-                    KEGS_ROOM_LIST_ACK ack;
-                    ks.Get( ack );
-                    ks.EndReading();
-                    total = ack.m_nTotalPage;
-                    for( const auto& r : ack.m_vRoomInfo )
-                        if( (uint64_t)r.m_RoomUID == roomUID )
-                            found = true;
-                }
-                CHECK( ok && found && total >= 1,
-                       "P5c ROOM_LIST contains the pvp room" );
+                auto listPage = [&]( char gameType, bool expectFound ) {
+                    KEGS_ROOM_LIST_REQ req;
+                    req.m_nViewPage = 1;
+                    req.m_cPVPGameType = gameType;
+                    P5_Send( fd2, spi2, EGS_ROOM_LIST_REQ, req );
+                    bool ok = RecvUntil( fd2, spi2, EGS_ROOM_LIST_ACK, &ev );
+                    bool found = false;
+                    unsigned total = 0;
+                    if( ok )
+                    {
+                        KSerializer ks;
+                        ks.BeginReading( &ev.m_kbuff );
+                        KEGS_ROOM_LIST_ACK ack;
+                        ks.Get( ack );
+                        ks.EndReading();
+                        total = ack.m_nTotalPage;
+                        for( const auto& r : ack.m_vRoomInfo )
+                            if( (uint64_t)r.m_RoomUID == roomUID )
+                                found = true;
+                    }
+                    return ok && found == expectFound && total >= 1;
+                };
+                CHECK( listPage( 1, true ),
+                       "P5c ROOM_LIST (PGT_TEAM_DEATH) contains the room" );
+                CHECK( listPage( 0, false ),
+                       "P5c ROOM_LIST (PGT_TEAM) filters the room out" );
             }
 
-            // --- pvp channel list (level >= 3 seeded) + channel switch ---
+            // --- channel switch validation ---
             {
-                CHECK( SendSimple( fd2, spi2, EGS_OPEN_PVP_ROOM_LIST_REQ ),
-                       "P5c send OPEN_PVP_ROOM_LIST" );
-                bool ok = RecvUntil( fd2, spi2, EGS_OPEN_PVP_ROOM_LIST_ACK, &ev );
+                unsigned int bad = 9999;
+                P5_Send( fd2, spi2, EGS_CHANGE_PVP_ROOM_LIST_REQ, bad );
+                bool ok = RecvUntil( fd2, spi2, EGS_CHANGE_PVP_ROOM_LIST_ACK, &ev );
                 int code = -1;
-                size_t chans = 0;
                 if( ok )
                 {
                     KSerializer ks;
                     ks.BeginReading( &ev.m_kbuff );
-                    KEGS_OPEN_PVP_ROOM_LIST_ACK ack;
+                    KPacketOK ack;
                     ks.Get( ack );
                     ks.EndReading();
                     code = ack.m_iOK;
-                    chans = ack.m_vecChannel.size();
                 }
-                CHECK( ok && code == 0 && chans >= 1,
-                       "P5c OPEN_PVP_ROOM_LIST channels" );
+                CHECK( ok && code == 43 /*ERR_CHANNEL_04*/,
+                       "P5c CHANGE_PVP unknown channel -> 43" );
 
                 unsigned int ch = 3;
                 P5_Send( fd2, spi2, EGS_CHANGE_PVP_ROOM_LIST_REQ, ch );
                 ok = RecvUntil( fd2, spi2, EGS_CHANGE_PVP_ROOM_LIST_ACK, &ev );
-                CHECK( ok, "P5c CHANGE_PVP_ROOM_LIST ACK" );
+                code = -1;
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KPacketOK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                }
+                CHECK( ok && code == 0, "P5c CHANGE_PVP_ROOM_LIST ACK" );
             }
 
             // --- room owner invites the field player ---

@@ -248,6 +248,11 @@ private:
 
     // Phase 5: party / trade membership (0 = none)
     uint64_t        m_partyUID = 0;
+    // P5 lobby (RoomListData.lua): current channel list the user is
+    // browsing (OPEN_PVP auto-enters FREE=3; CHANGE_PVP switches it;
+    // CREATE_ROOM stamps it onto the room, ROOM_LIST pages it, JOIN_ROOM
+    // gate-rejects mismatched channels). 0 = no lobby selected.
+    unsigned int    m_roomListID = 0;
     uint64_t        m_candidatePartyUID = 0;  // invited; not a member yet
     uint64_t        m_tradeUID = 0;           // active personal trade session
     int64_t         m_tradeReqFrom = 0;       // pending trade request (unit uid)

@@ -391,6 +391,24 @@ async function main(): Promise<void> {
     check("P5c both sessions in field", a.uid > 0n && b.uid > 0n, `uidA=${a.uid} uidB=${b.uid}`);
     seed(); // level-3 gate for OPEN_PVP_ROOM_LIST
 
+    // --- OPEN_PVP first: the real lobby flow channels both sessions
+    // (PLAY id=5 + FREE id=3, connect=3 auto-selects listID=3) ---
+    const openChannels = async (c: typeof a, who: string) => {
+      c.client.sendEvent(ID.EGS_OPEN_PVP_ROOM_LIST_REQ);
+      const pc = readKEGS_OPEN_PVP_ROOM_LIST_ACK(
+        new Reader((await c.client.recvUntil(ID.EGS_OPEN_PVP_ROOM_LIST_ACK)).payload.data));
+      const free = pc.m_vecChannel.find((ch) => ch.m_iChannelID === 3 &&
+        ch.m_cPVPChannelClass === 9 /* PCC_FREE */ && ch.m_iMaxRating === 100000000);
+      const play = pc.m_vecChannel.find((ch) => ch.m_iChannelID === 5 &&
+        ch.m_cPVPChannelClass === 11 /* PCC_PLAY */);
+      check(`P5c OPEN_PVP ${who} channels [PLAY5, FREE3] connect=3`,
+        pc.m_iOK === 0 && pc.m_vecChannel.length === 2 &&
+        pc.m_iConnectChannelID === 3 && !!free && !!play,
+        `iOK=${pc.m_iOK} ch=${pc.m_vecChannel.length} connect=${pc.m_iConnectChannelID}`);
+    };
+    await openChannels(a, "A");
+    await openChannels(b, "B");
+
     // --- CREATE_ROOM RT_PVP (real multi-slot path) ---
     const createReq = defaultKEGS_CREATE_ROOM_REQ();
     createReq.m_bObserver = false;
@@ -410,23 +428,30 @@ async function main(): Promise<void> {
       cr.m_iOK === 0 && cr.m_vecSlot.length === 1 && roomUID > 0n,
       `iOK=${cr.m_iOK} slots=${cr.m_vecSlot.length} room=${roomUID}`);
 
-    // --- ROOM_LIST pages the new room in ---
-    b.client.sendEvent(ID.EGS_ROOM_LIST_REQ, payloadOf((w) =>
-      writeKEGS_ROOM_LIST_REQ(w, { m_nViewPage: 1, m_cPVPGameType: 0 })));
-    const rl = readKEGS_ROOM_LIST_ACK(
-      new Reader((await b.client.recvUntil(ID.EGS_ROOM_LIST_ACK)).payload.data));
-    const found = rl.m_vRoomInfo.some((r) => r.m_RoomUID === roomUID);
-    check("P5c ROOM_LIST contains the pvp room",
-      found && rl.m_nTotalPage >= 1,
-      `found=${found} pages=${rl.m_nTotalPage} rooms=${rl.m_vRoomInfo.length}`);
+    // --- ROOM_LIST pages the new room in (same channel, game-type bucket:
+    // the room is PGT_TEAM_DEATH=1, so a TEAM tab must not show it) ---
+    const listPage = async (gameType: number) => {
+      b.client.sendEvent(ID.EGS_ROOM_LIST_REQ, payloadOf((w) =>
+        writeKEGS_ROOM_LIST_REQ(w, { m_nViewPage: 1, m_cPVPGameType: gameType })));
+      return readKEGS_ROOM_LIST_ACK(
+        new Reader((await b.client.recvUntil(ID.EGS_ROOM_LIST_ACK)).payload.data));
+    };
+    const rl1 = await listPage(1);
+    const found = rl1.m_vRoomInfo.some((r) => r.m_RoomUID === roomUID);
+    check("P5c ROOM_LIST (PGT_TEAM_DEATH) contains the room",
+      found && rl1.m_nTotalPage >= 1,
+      `found=${found} pages=${rl1.m_nTotalPage} rooms=${rl1.m_vRoomInfo.length}`);
+    const rl0 = await listPage(0);
+    const foundTeam = rl0.m_vRoomInfo.some((r) => r.m_RoomUID === roomUID);
+    check("P5c ROOM_LIST (PGT_TEAM) filters the room out",
+      !foundTeam, `found=${foundTeam}`);
 
-    // --- pvp channel list (level >= 3 seeded) + channel switch ---
-    b.client.sendEvent(ID.EGS_OPEN_PVP_ROOM_LIST_REQ);
-    const pc = readKEGS_OPEN_PVP_ROOM_LIST_ACK(
-      new Reader((await b.client.recvUntil(ID.EGS_OPEN_PVP_ROOM_LIST_ACK)).payload.data));
-    check("P5c OPEN_PVP_ROOM_LIST channels",
-      pc.m_iOK === 0 && pc.m_vecChannel.length >= 1,
-      `iOK=${pc.m_iOK} channels=${pc.m_vecChannel.length}`);
+    // --- channel switch validation: unknown id -> ERR_CHANNEL_04 (43) ---
+    b.client.sendEvent(ID.EGS_CHANGE_PVP_ROOM_LIST_REQ, payloadOf((w) => w.u32(9999)));
+    const chBad = readKPacketOK(new Reader(
+      (await b.client.recvUntil(ID.EGS_CHANGE_PVP_ROOM_LIST_ACK)).payload.data));
+    check("P5c CHANGE_PVP unknown channel -> 43",
+      chBad.m_iOK === 43, `iOK=${chBad.m_iOK}`);
 
     b.client.sendEvent(ID.EGS_CHANGE_PVP_ROOM_LIST_REQ, payloadOf((w) => w.u32(3)));
     await b.client.recvUntil(ID.EGS_CHANGE_PVP_ROOM_LIST_ACK);

@@ -412,8 +412,24 @@ ODBC 175, ROOM_LIST_03 51, ROOM_16/30/43/46 67/80/89/92, SEARCH_UNIT_04 179).
 
 1. **No real Center/Global processes** — all relays are in-process
    (A1 single-server decision, same as P3/P4 GS-internal hops).
-2. **ROOM_LIST only lists live RT_PVP rooms** — the original RLT_* static
-   lists (RoomListData.lua) were never extracted; empty list otherwise.
+2. **Room lists follow the original RLT_* template flow** (closed
+   2026-12-12): `RoomListData.lua` (TW) templates extracted into
+   `kRoomListTempls` — ids 3-10 (FREE / TOURNAMENT / PLAY +
+   RECRUIT / E1-E3 / OFFICIAL with PVP_EMBLEM VP ranges). OPEN_PVP
+   returns [PLAY id5, FREE id3] with `m_iConnectChannelID=3` and
+   auto-selects the session's current list (SetRoomListID); the
+   TOURNAMENT channel is skipped (no event manager). CHANGE_PVP
+   validates template type / class / current list
+   (ERR_CHANNEL_04/02/09 = 43/42/47). CREATE_ROOM stamps
+   `GetRoomListID()` onto the room (GSUserRoomCommon.cpp:70). ROOM_LIST
+   pages only that list with the PGT_TEAM/DEATH/SURVIVAL bucket filter
+   (listID 0 → empty zero-page ACK; only RT_PVP rooms), and JOIN_ROOM
+   rejects cross-channel joins (ERR_ROOM_16 = 67, :477). OPEN_PVP also
+   performs the original SendLeaveField + SendLeaveParty side effects.
+   Remaining gaps: the RLT_SQUARE (id1) square-list packet
+   (`EGS_SQUARE_LIST_*`) is unimplemented, the official-channel join
+   block (`SERV_FIX_JOIN_OFFICIAL_PVP_ROOM`) is not enforced, and the
+   tournament event is modeled only as ERR_CHANNEL_09.
 3. **Dungeon min-level check on PARTY_START is skipped**
    (`ERR_CHANGE_PARTY_MIN_LEVEL_CHECK_FAILE`=887 recorded, unused);
    LIMIT_LEVEL/CHECK_MIN_LEVEL flags are stored but not enforced.
@@ -452,9 +468,11 @@ DB) / 136 PASS (fresh DB), 0 FAIL** — three sub-tests in
 - **P5b trade**: REQUEST → CREATE + USER_INFO both → ED offer/overflow 263 →
   OFFER/APPROVE both → ED moves 1000/500 → 950/550, verified in
   `elsword.db` via sqlite; seeds `units.ed` (1000/500) at sub-test start.
-- **P5c PvP**: CREATE_ROOM RT_PVP → ROOM_LIST contains it → OPEN_PVP
-  channels (seeds `units.exp=1900` for the level ≥ 3 gate) → CHANGE_PVP →
-  INVITE_PVP ACK + NOT.
+- **P5c PvP** (lobby flow, seeds `units.exp=1900` for the level ≥ 3
+  gate): OPEN_PVP both sessions (asserts [PLAY5, FREE3] + connect=3) →
+  CREATE_ROOM RT_PVP (PGT_TEAM_DEATH=1, stamped listID=3) →
+  ROOM_LIST type=1 contains it / type=0 filters it out →
+  CHANGE_PVP unknown id → 43, id 3 → OK → INVITE_PVP ACK + NOT.
 
 Run recipe: server from **repo root**
 `./rewrite/build/rewrite_server --db rewrite/elsword.db --udp-port 9411`

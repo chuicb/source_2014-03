@@ -1152,6 +1152,13 @@ btn("btnTradeApprove").addEventListener("click", () =>
 btn("btnPvpCreate").addEventListener("click", () =>
   p5Action("create PvP room", async () => {
     if (!session) return;
+    // lobby flow: enter the FREE channel first (sets this session's
+    // listID=3) so the room lands in the browsable list no matter the
+    // button click order (server stamps GetRoomListID() onto the room)
+    session.client.sendEvent(ID.EGS_OPEN_PVP_ROOM_LIST_REQ);
+    await session.client.recvUntil(ID.EGS_OPEN_PVP_ROOM_LIST_ACK);
+    session.client.sendEvent(ID.EGS_CHANGE_PVP_ROOM_LIST_REQ, payloadOf((w) => w.u32(3)));
+    await session.client.recvUntil(ID.EGS_CHANGE_PVP_ROOM_LIST_ACK);
     const req = defaultKEGS_CREATE_ROOM_REQ();
     req.m_bObserver = false;
     req.m_RoomInfo.m_RoomType = 0; // RT_PVP
@@ -1188,8 +1195,9 @@ btn("btnPvpChannels").addEventListener("click", () =>
     session.client.sendEvent(ID.EGS_OPEN_PVP_ROOM_LIST_REQ);
     const ack = readKEGS_OPEN_PVP_ROOM_LIST_ACK(new Reader(
       (await session.client.recvUntil(ID.EGS_OPEN_PVP_ROOM_LIST_ACK)).payload.data));
-    check("OPEN_PVP_ROOM_LIST", ack.m_iOK === 0 && ack.m_vecChannel.length >= 1,
-      `iOK=${ack.m_iOK} channels=${ack.m_vecChannel.length}`);
+    check("OPEN_PVP_ROOM_LIST", ack.m_iOK === 0 && ack.m_vecChannel.length >= 1 &&
+      ack.m_iConnectChannelID === 3,
+      `iOK=${ack.m_iOK} channels=${ack.m_vecChannel.length} connect=${ack.m_iConnectChannelID}`);
     session.client.sendEvent(ID.EGS_CHANGE_PVP_ROOM_LIST_REQ, payloadOf((w) => w.u32(3)));
     await session.client.recvUntil(ID.EGS_CHANGE_PVP_ROOM_LIST_ACK);
     append("sys", `pvp channels: ${ack.m_vecChannel.length} — switched to channel 3`);

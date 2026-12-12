@@ -1864,6 +1864,7 @@ void Session::HandleDisconnectForServerSelect( KEvent& ev )
 namespace
 {
 constexpr int P4_NET_OK           = 0;
+constexpr int P4_ERR_ROOM_16      = 67;   // room vanished / wrong channel list
 constexpr int P4_ERR_ROOM_10      = 61;   // not everyone ready (start gate)
 constexpr int P4_ERR_ROOM_30      = 80;   // not a single-play dungeon
 constexpr int P4_ERR_ROOM_46      = 92;   // CREATE_ROOM with RT_DUNGEON
@@ -1985,7 +1986,7 @@ void Session::HandleCreateRoom( KEvent& ev )
         }
 
         KRoomInfo info = req.m_RoomInfo;
-        info.m_uiRoomListID = 0;
+        info.m_uiRoomListID = m_roomListID;  // original: GetRoomListID() (GSUserRoomCommon.cpp:70)
         info.m_RoomState = (char)RS_WAIT;
         if( info.m_RoomName.empty() )
             info.m_RoomName = L"pvp";
@@ -2097,7 +2098,7 @@ void Session::HandleCreateTutorialRoom( KEvent& ev )
     // KERM_OPEN_ROOM_REQ fill (DungeonRoom.cpp:3030 ERM_OPEN_ROOM_REQ):
     // the room owns RoomUID/State, the rest comes from the client's request.
     KRoomInfo info = req.m_RoomInfo;
-    info.m_uiRoomListID = 0;                 // GetRoomListID() (no lobby yet)
+    info.m_uiRoomListID = m_roomListID;             // original GetRoomListID() (:275)
     info.m_RoomState = (char)RS_WAIT;        // INIT->WAIT after creator enter
     info.m_RoomName = L"solo";               // original keeps the client name
 
@@ -2188,6 +2189,18 @@ void Session::HandleJoinRoom( KEvent& ev )
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_ACK, ack );
         SendEvent( out );
+        return;
+    }
+    // wrong-channel join prevention (GSUserRoomCommon.cpp:477)
+    if( room->Info().m_uiRoomListID != m_roomListID )
+    {
+        ack.m_iOK = P4_ERR_ROOM_16;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_ACK, ack );
+        SendEvent( out );
+        fprintf( stderr, "[sess %llu] JOIN_ROOM rejected: room list=%u viewer list=%u\n",
+                 (unsigned long long)m_id,
+                 room->Info().m_uiRoomListID, m_roomListID );
         return;
     }
 
@@ -3101,6 +3114,42 @@ static constexpr int P5_NET_OK             = 0;
 static constexpr int P5_ERR_SEARCH_UNIT_04 = 179;  // no such nickname
 static constexpr int P5_ERR_ODBC_00        = 175;  // invalid mark in nick
 static constexpr int P5_ERR_ROOM_LIST_03   = 51;   // below PVP level (3)
+// NetError_def.h enum order (cross-checked: ROOM_LIST_03 = 51 above)
+static constexpr int P5_ERR_CHANNEL_00     = 41;   // no PVP channel for level
+static constexpr int P5_ERR_CHANNEL_02     = 42;   // current list invalid
+static constexpr int P5_ERR_CHANNEL_04     = 43;   // channel move failed
+static constexpr int P5_ERR_CHANNEL_09     = 47;   // no tournament running
+
+// RoomListData.lua (TW) -- g_pRoomListManager:AddRoomListTemplet table.
+// PVP_EMBLEM (XSLUnit.h:382): RECRUIT=0 GUARDS=1500 MERCENARY=10000
+// KNIGHTS=125000 END=100000000; PVP_CHANNEL_CLASS (ClientPacket.h:1315).
+// RLT values from KRoomList (RoomList.h:44).
+static constexpr int RLT_PVP_T       = 1;
+static constexpr int RLT_FREE_PVP_T  = 2;
+struct RoomListTempl
+{
+    unsigned int id;
+    int          type;      // KRoomList::ROOM_LIST_TYPE
+    int          pvpClass;  // KPVPChannelInfo::PVP_CHANNEL_CLASS
+    int          minVS;
+    int          maxVS;
+};
+static const RoomListTempl kRoomListTempls[] = {
+    { 3, RLT_FREE_PVP_T,  9 /*PCC_FREE*/,       0, 100000000 },
+    { 4, RLT_FREE_PVP_T, 10 /*PCC_TOURNAMENT*/, 0, 100000000 },
+    { 5, RLT_FREE_PVP_T, 11 /*PCC_PLAY*/,       0, 100000000 },
+    { 6, RLT_PVP_T,       0 /*PCC_RECRUIT*/,    0, 1499      },
+    { 7, RLT_PVP_T,       1 /*PCC_E1*/,         0, 9999      },
+    { 8, RLT_PVP_T,       2 /*PCC_E2*/,      1500, 124999    },
+    { 9, RLT_PVP_T,       3 /*PCC_E3*/,     10000, 99999999  },
+    {10, RLT_PVP_T,      12 /*PCC_OFFICIAL*/,   0, 99999999  },
+};
+static const RoomListTempl* FindRoomListTempl( unsigned int id )
+{
+    for( const RoomListTempl& t : kRoomListTempls )
+        if( t.id == id ) return &t;
+    return nullptr;
+}
 static constexpr int P5_ERR_ROOM_16        = 67;   // room not found
 static constexpr int P5_ERR_ROOM_30        = 80;   // bad channel class
 static constexpr int P5_ERR_ROOM_43        = 89;   // not a PVP room
@@ -3743,7 +3792,7 @@ void Session::HandlePartyOpinionReply( KEvent& ev )
     info.m_bPublic         = true;
     info.m_MaxSlot         = p->Info().m_MaxSlot;
     info.m_JoinSlot        = static_cast<char>( p->JoinedCount() );
-    info.m_uiRoomListID    = 0;
+    info.m_uiRoomListID    = m_roomListID;   // GetRoomListID() of the starter
     info.m_iDungeonID      = p->Info().m_iDungeonID;
     info.m_DifficultyLevel = p->Info().m_DifficultyLevel;
     info.m_cDungeonMode    = p->Info().m_cDungeonMode;
@@ -4473,9 +4522,12 @@ void Session::HandleBreakTrade( KEvent& ev )
 // ---- room list / pvp channel list / pvp room invite (GSUserRoomCommon /
 // GSUserPvp) ---------------------------------------------------------------
 
-// GSUserRoomCommon.cpp:1634 EGS_ROOM_LIST_REQ -- original pages the dedicated
-// PVP room lists (RLT_PVP / RLT_FREE_PVP, PVP_PAGE_NUM = 12); we page every
-// live RT_PVP room instead (no lobby lists yet -- PORTING.md deviation).
+// GSUserRoomCommon.cpp:1634 EGS_ROOM_LIST_REQ -- original pages the user's
+// CURRENT channel list (GetRoomListID() > 0, RoomListManager GetRoomInfoPage
+// per RLT template from RoomListData.lua); listID 0 = no lobby -> empty ACK
+// with zero pages. Per-type filter: PGT_TEAM/DEATH/SURVIVAL (0/1/2) pages
+// that bucket, anything else pages all of the list's rooms (PVPList.cpp:322).
+// Only RT_PVP rooms are listed (dungeon/party rooms never join a PVP list).
 void Session::HandleRoomList( KEvent& ev )
 {
     if( !CheckState( "ROOM_LIST", { GS_S_FIELD_MAP } ) )
@@ -4487,10 +4539,30 @@ void Session::HandleRoomList( KEvent& ev )
     ks.EndReading();
 
     static constexpr unsigned int kPageNum = 12;   // RoomListManager.h:15
+
+    KEGS_ROOM_LIST_ACK ack{};
+    ack.m_iOK = P5_NET_OK;
+
+    if( m_roomListID == 0 )
+    {
+        // original: GetRoomInfoPage skipped -> default ACK (0 pages)
+        P5Send( this, EGS_ROOM_LIST_ACK, ack );
+        fprintf( stderr, "[sess %llu] ROOM_LIST: no channel list selected\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+
     std::vector<KRoomInfo> rooms;
     for( Room* r : RoomManager::Get().Snapshot() )
-        if( r->Info().m_RoomType == 0 /* RT_PVP */ )
-            rooms.push_back( r->Info() );
+    {
+        const KRoomInfo& info = r->Info();
+        if( info.m_RoomType != 0 /* RT_PVP */ ) continue;
+        if( info.m_uiRoomListID != m_roomListID ) continue;
+        if( req.m_cPVPGameType >= 0 && req.m_cPVPGameType <= 2 &&
+            info.m_PVPGameType != req.m_cPVPGameType )
+            continue;
+        rooms.push_back( info );
+    }
 
     unsigned int total = static_cast<unsigned int>( rooms.size() ) / kPageNum;
     if( total == 0 )
@@ -4501,23 +4573,25 @@ void Session::HandleRoomList( KEvent& ev )
     if( view < 1 ) view = 1;
     if( view > total ) view = total;
 
-    KEGS_ROOM_LIST_ACK ack{};
-    ack.m_iOK       = P5_NET_OK;
     ack.m_nTotalPage = total;
     ack.m_nViewPage  = view;
     const size_t begin = kPageNum * ( view - 1 );
     for( size_t i = begin; i < begin + kPageNum && i < rooms.size(); ++i )
         ack.m_vRoomInfo.push_back( rooms[i] );
     P5Send( this, EGS_ROOM_LIST_ACK, ack );
-    fprintf( stderr, "[sess %llu] ROOM_LIST page=%u/%u rooms=%zu\n",
-             (unsigned long long)m_id, view, total, rooms.size() );
+    fprintf( stderr, "[sess %llu] ROOM_LIST list=%u type=%d page=%u/%u rooms=%zu\n",
+             (unsigned long long)m_id, m_roomListID,
+             (int)req.m_cPVPGameType, view, total, rooms.size() );
 }
 
-// GSUserPvp.cpp:40 EGS_OPEN_PVP_ROOM_LIST_REQ (noparam).  Level gate
-// PE_PVP_LIMIT_LEVEL = 3; the channel table comes from RoomListData.lua in
-// the original (FREE id=3 + event-gated tournament id=4) -- we answer one
-// placeholder FREE channel (PORTING.md deviation).  Side effect: leaving the
-// party, like the original's LeaveParty call.
+// GSUserPvp.cpp:40 EGS_OPEN_PVP_ROOM_LIST_REQ (noparam). Level gate
+// PE_PVP_LIMIT_LEVEL = 3 -> ERR_ROOM_LIST_03 (51). Channel set from
+// RoomListData.lua templates (RoomListManager::OpenPVPRoomList:65): the
+// loop pushes PCC_PLAY (id5; TOURNAMENT id4 needs the event manager and is
+// skipped, RLT_PVP lists are not lobby channels), then the FREE channel
+// (id3) is always appended and becomes m_iConnectChannelID + the session's
+// current list. Side effects on success: leave field + party (original
+// SendLeaveField / SendLeaveParty).
 void Session::HandleOpenPvpRoomList( KEvent& ev )
 {
     (void)ev;
@@ -4534,21 +4608,42 @@ void Session::HandleOpenPvpRoomList( KEvent& ev )
                  (unsigned long long)m_id, m_charLevel );
         return;
     }
-    DoLeaveParty( 0 );
 
     KEGS_OPEN_PVP_ROOM_LIST_ACK ack{};
     ack.m_iOK = P5_NET_OK;
-    ack.m_iConnectChannelID = 0;
-    KPVPChannelInfo ch{};
-    ch.m_iChannelID     = 3;                             // CTI_PVP (lua)
-    ch.m_cPVPChannelClass = (char)KPVPChannelInfo::PCC_FREE;
-    ch.m_iMinRating     = 0;
-    ch.m_iMaxRating     = 9999;
-    ack.m_vecChannel.push_back( ch );
+
+    // PLAY channel first (lua id CTI_PVP+2 = 5), then FREE (id CTI_PVP = 3)
+    auto push = [&ack]( const RoomListTempl& t ) {
+        KPVPChannelInfo ch{};
+        ch.m_iChannelID       = (int)t.id;
+        ch.m_cPVPChannelClass = (char)t.pvpClass;
+        ch.m_iMinRating       = t.minVS;
+        ch.m_iMaxRating       = t.maxVS;
+        ack.m_vecChannel.push_back( ch );
+    };
+    if( const RoomListTempl* play = FindRoomListTempl( 5 ) ) push( *play );
+    if( const RoomListTempl* freeCh = FindRoomListTempl( 3 ) )
+    {
+        push( *freeCh );
+        ack.m_iConnectChannelID = (unsigned int)freeCh->id;  // 3
+        m_roomListID = freeCh->id;                           // SetRoomListID
+    }
+
+    // original end_proc side effects (GSUserPvp.cpp:64-70)
+    FieldLeave();
+    DoLeaveParty( 0 );
+
     P5Send( this, EGS_OPEN_PVP_ROOM_LIST_ACK, ack );
+    fprintf( stderr, "[sess %llu] OPEN_PVP_ROOM_LIST channels=%zu connect=%u listID=%u\n",
+             (unsigned long long)m_id, ack.m_vecChannel.size(),
+             ack.m_iConnectChannelID, m_roomListID );
 }
 
 // GSUserPvp.cpp:85 EGS_CHANGE_PVP_ROOM_LIST_REQ (payload = UINT channel id)
+// -> RoomListManager::ChangePVPRoomList:180: target must be an RLT_PVP /
+// RLT_FREE_PVP template whose class is FREE/PLAY/TOURNAMENT (else
+// ERR_CHANNEL_04=43), the user's CURRENT list must exist (else
+// ERR_CHANNEL_02=42), TOURNAMENT needs the event (else ERR_CHANNEL_09=47).
 void Session::HandleChangePvpRoomList( KEvent& ev )
 {
     if( !CheckState( "CHANGE_PVP_ROOM_LIST", { GS_S_FIELD_MAP } ) )
@@ -4561,9 +4656,34 @@ void Session::HandleChangePvpRoomList( KEvent& ev )
 
     KPacketOK ack{};
     ack.m_iOK = P5_NET_OK;
+
+    const RoomListTempl* target = FindRoomListTempl( channelID );
+    if( target == nullptr ||
+        ( target->type != RLT_PVP_T && target->type != RLT_FREE_PVP_T ) )
+    {
+        ack.m_iOK = P5_ERR_CHANNEL_04;
+    }
+    else if( target->pvpClass != 9  /*PCC_FREE*/ &&
+             target->pvpClass != 11 /*PCC_PLAY*/ &&
+             target->pvpClass != 10 /*PCC_TOURNAMENT*/ )
+    {
+        ack.m_iOK = P5_ERR_CHANNEL_04;   // non-lobby channel classes
+    }
+    else if( FindRoomListTempl( m_roomListID ) == nullptr )
+    {
+        ack.m_iOK = P5_ERR_CHANNEL_02;   // current list invalid (no OPEN yet)
+    }
+    else if( target->pvpClass == 10 /*PCC_TOURNAMENT*/ )
+    {
+        ack.m_iOK = P5_ERR_CHANNEL_09;   // no tournament event manager
+    }
+
+    if( ack.m_iOK == P5_NET_OK )
+        m_roomListID = channelID;
+
     P5Send( this, EGS_CHANGE_PVP_ROOM_LIST_ACK, ack );
-    fprintf( stderr, "[sess %llu] CHANGE_PVP_ROOM_LIST channel=%u\n",
-             (unsigned long long)m_id, channelID );
+    fprintf( stderr, "[sess %llu] CHANGE_PVP_ROOM_LIST channel=%u -> iOK=%d listID=%u\n",
+             (unsigned long long)m_id, channelID, ack.m_iOK, m_roomListID );
 }
 
 // GSUserPvp.cpp:100 EGS_INVITE_PVP_ROOM_REQ -- in-process stand-in for the
