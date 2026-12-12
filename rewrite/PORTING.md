@@ -688,7 +688,7 @@ client would wait until timeout on those flows). Triaged into:
   CHANGE_INVENTORY_SLOT_ITEM (vec-only, no iOK), USE_ITEM_IN_INVENTORY,
   USE_QUICK_SLOT. Plus `EGS_CHECK_NICK_NAME_REQ` (plain `[wstr]` variant)
   routed into `HandleCheckNickName` with dual-layout parse.
-- **Remaining ~161** need real payload decls or game semantics
+- **Remaining** need real payload decls or game semantics
   (TALK_WITH_NPC/KQuestAck, QUEST_COMPLETE nested KCompleteQuestInfo,
   GET_SKILL/KGetSkillInfo, SEARCH/WATCH_UNIT/KConnectionUnitInfo,
   CONNECT_CHANNEL_CHANGE, CHARACTER_LIST, guild/cash/post/…): out of
@@ -712,6 +712,23 @@ stubs, all chains verified against x2.exe PutInto:**
   has no delete yet), `CHARACTER_LIST` with **real data** (unit rows via
   BuildUnitInfo, slot map `{SGI_SOLES: 5}`, `m_strUserID = m_accountName`
   -- ServerSelect sends this before unit select).
+
+**Tier D (2026-12-11, third dispatch pass) — dungeon-death / shop /
+item-system ACKs (chains verified vs x2.exe), `wire8.h`:**
+`RESURRECT_TO_CONTINUE_DUNGEON` (AP_RESTONE on), `USER_UNIT_RE_BIRTH_POS`
+(no source struct -- replies KPacketOK, safest for id-only readers),
+`STOP_DUNGEON_CONTINUE_TIME`, `DUNGEON_SECRET_STAGE_ENTER_CHECK`
+(honestly `bCanEnterSecretStage=false`), `USE_DEFENCE_DUNGEON_QUICK_SLOT`,
+`USE_FINALITY_SKILL`, `START_CHECK_POWER` + `2014_EVENT_MISSION_COMPLETE`
+(KPacketOK typedefs found only in `Common/OnlyGlobal/Packet/*.h` -- the
+first audit glob missed that dir), `CHECK_EXIST_MONSTER_UID`,
+`INTRUDE_START`/`QUICK_JOIN` (**iOK=1 fail-fast** -- a phantom room would
+desync the room FSM), `BUY_ED_ITEM`/`SELL_ED_ITEM`/`CHECK_BALANCE`
+(KGlobalCashInfo = 4x u32; balance 0 makes the shop honestly refuse),
+`CHECK_SUM`, `OPEN_RANDOM_ITEM`, `REPAIR_ITEM`, `DELETE_ITEM`,
+`GET_TEMP_ITEM`/`DELETE_TEMP_ITEM`, `2013_EVENT_MISSION_COMPLETE`.
+Convention: iOK=0 success-empty (single-player tolerates the missing
+server mutation until the next inventory sync).
 
 **EGS_CHAT_REQ relay (real feature, not a stub):** `HandleChat` parses
 `[cChatType][cRoomChatType][ToUID][recvNick][msg]`, broadcasts

@@ -183,6 +183,11 @@ run) — the protocol and state machine are the contract; art is data.
   CHANGE_NICK_NAME/DELETE_UNIT/CHARACTER_LIST with real unit rows) and a
   working EGS_CHAT relay (field/party/whisper). e2e smokes all of it;
   battery green. Details: PORTING §A1 dispatch-gap section.
+- A1 Tier D: dungeon-death/shop/item-system ACK stubs (resurrect, shop
+  buy/sell/balance, cube open, repair, temp items, quick-join/intrude
+  fail-fast) + 2 KPacketOK typedefs found only under
+  `Common/OnlyGlobal/Packet/`. Blocking-unanswered now down to ~129
+  (mostly guild/cash/post/wedding/out-of-scope features).
 - C6 `recvUntil` semantics changed: with no `onUnmatched` dispatcher a
   skipped packet is re-queued (tail) + one macrotask yield per skip instead
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e

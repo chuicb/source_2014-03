@@ -512,3 +512,292 @@ SERIALIZE_DEFINE_GET( KEGS_CHAT_NOT, obj, ks )
         && ks.Get( obj. m_wstrMsg )
     ;
 }
+SERIALIZE_DEFINE_PUT( KEGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iDungeonID )
+        && ks.Put( obj. m_iNumResurrectionStone )
+        && ks.Put( obj. m_iNumAutoPaymentResStone )
+        && ks.Put( obj. m_bUseCash )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iDungeonID )
+        && ks.Get( obj. m_iNumResurrectionStone )
+        && ks.Get( obj. m_iNumAutoPaymentResStone )
+        && ks.Get( obj. m_bUseCash )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_STOP_DUNGEON_CONTINUE_TIME_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_bIsStop )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_STOP_DUNGEON_CONTINUE_TIME_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_bIsStop )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_DUNGEON_SECRET_STAGE_ENTER_CHECK_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_bCanEnterSecretStage )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_DUNGEON_SECRET_STAGE_ENTER_CHECK_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_bCanEnterSecretStage )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_InventorySlotInfo )
+        && ks.Put( obj. m_iItemID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_InventorySlotInfo )
+        && ks.Get( obj. m_iItemID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_USE_FINALITY_SKILL_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+        && ks.Put( obj. m_bNoConsume )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_USE_FINALITY_SKILL_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+        && ks.Get( obj. m_bNoConsume )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHECK_EXIST_MONSTER_UID_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecNotExistNpcUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHECK_EXIST_MONSTER_UID_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecNotExistNpcUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_INTRUDE_START_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_INTRUDE_START_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_QUICK_JOIN_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_RoomInfo )
+        && ks.Put( obj. m_vecSlot )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_QUICK_JOIN_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_RoomInfo )
+        && ks.Get( obj. m_vecSlot )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_BUY_ED_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_iAPoint )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_BUY_ED_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_iAPoint )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_SELL_ED_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_kInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SELL_ED_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_kInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KGlobalCashInfo, obj, ks )
+{
+    return ks.Put( obj. m_ulCash[0] )
+        && ks.Put( obj. m_ulCash[1] )
+        && ks.Put( obj. m_ulCash[2] )
+        && ks.Put( obj. m_ulCash[3] )
+    ;
+}
+SERIALIZE_DEFINE_GET( KGlobalCashInfo, obj, ks )
+{
+    return ks.Get( obj. m_ulCash[0] )
+        && ks.Get( obj. m_ulCash[1] )
+        && ks.Get( obj. m_ulCash[2] )
+        && ks.Get( obj. m_ulCash[3] )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHECK_BALANCE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_ulBalance )
+        && ks.Put( obj. m_bOnlyType )
+        && ks.Put( obj. m_iCashType )
+        && ks.Put( obj. m_GlobalCashInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHECK_BALANCE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_ulBalance )
+        && ks.Get( obj. m_bOnlyType )
+        && ks.Get( obj. m_iCashType )
+        && ks.Get( obj. m_GlobalCashInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHECK_SUM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHECK_SUM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_OPEN_RANDOM_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iRessurectionCount )
+        && ks.Put( obj. m_iRestoreSpirit )
+        && ks.Put( obj. m_mapInsertedItem )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+        && ks.Put( obj. m_iED )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_OPEN_RANDOM_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iRessurectionCount )
+        && ks.Get( obj. m_iRestoreSpirit )
+        && ks.Get( obj. m_mapInsertedItem )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+        && ks.Get( obj. m_iED )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_REPAIR_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_iAPoint )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_REPAIR_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_iAPoint )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_DELETE_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_kInventoryItemInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_DELETE_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_kInventoryItemInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_GET_TEMP_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iItemID )
+        && ks.Put( obj. m_iTempItemUID )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_TEMP_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iItemID )
+        && ks.Get( obj. m_iTempItemUID )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_DELETE_TEMP_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iTempItemUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_DELETE_TEMP_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iTempItemUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_2013_EVENT_MISSION_COMPLETE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iRewardedLevel )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_2013_EVENT_MISSION_COMPLETE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iRewardedLevel )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+

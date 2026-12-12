@@ -10,6 +10,7 @@
 // semantics. Real implementations replace them per feature.
 
 #include "wire3.h"   // KPacketOK, KInventoryItemInfo, UidType
+#include "wire4.h"   // KRoomInfo, KRoomSlotInfo (QUICK_JOIN)
 
 // ---- Tier A: source `typedef KPacketOK <ACK>` (50) ----
 using KEGS_ADMIN_CHANGE_AUTH_LEVEL_ACK = KPacketOK;
@@ -364,3 +365,170 @@ struct KEGS_CHAT_NOT
     std::wstring m_wstrMsg;
 };
 SERIALIZE_DEFINE_TAG( KEGS_CHAT_NOT, eTAG_USERCLASS );
+
+// ---- Tier D: dungeon death/shop/item-system ACKs (exe chains) ----
+// Convention: iOK=0 success-empty (single-player tolerates the missing
+// server-side mutation until the next inventory sync); QUICK_JOIN and
+// INTRUDE_START reply iOK=1 (fail-fast -- a phantom room would desync
+// the room FSM).
+
+struct KEGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK
+{
+    int  m_iOK;
+    int  m_iDungeonID;
+    int  m_iNumResurrectionStone;
+    int  m_iNumAutoPaymentResStone;   // AP_RESTONE on in exe
+    bool m_bUseCash;
+};
+SERIALIZE_DEFINE_TAG( KEGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK, eTAG_USERCLASS );
+
+// no source struct exists (bare comment at ClientPacket.h:1298); the
+// client's handler only DeleteServerPackets -- KPacketOK is the safest
+// reply (extra bytes are ignored by id-only readers).
+using KEGS_USER_UNIT_RE_BIRTH_POS_ACK = KPacketOK;
+
+struct KEGS_STOP_DUNGEON_CONTINUE_TIME_ACK
+{
+    int  m_iOK;
+    bool m_bIsStop;
+};
+SERIALIZE_DEFINE_TAG( KEGS_STOP_DUNGEON_CONTINUE_TIME_ACK, eTAG_USERCLASS );
+
+struct KEGS_DUNGEON_SECRET_STAGE_ENTER_CHECK_ACK
+{
+    int  m_iOK;
+    bool m_bCanEnterSecretStage;
+};
+SERIALIZE_DEFINE_TAG( KEGS_DUNGEON_SECRET_STAGE_ENTER_CHECK_ACK, eTAG_USERCLASS );
+
+struct KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK
+{
+    int                 m_iOK;
+    KInventoryItemInfo  m_InventorySlotInfo;
+    int                 m_iItemID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK, eTAG_USERCLASS );
+
+struct KEGS_USE_FINALITY_SKILL_ACK
+{
+    int                                      m_iOK;
+    std::vector< KInventoryItemInfo >        m_vecKInventorySlotInfo;
+    bool                                     m_bNoConsume;  // BALANCE_FINALITY on
+};
+SERIALIZE_DEFINE_TAG( KEGS_USE_FINALITY_SKILL_ACK, eTAG_USERCLASS );
+
+struct KEGS_CHECK_EXIST_MONSTER_UID_ACK
+{
+    int                     m_iOK;
+    std::vector< int >      m_vecNotExistNpcUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHECK_EXIST_MONSTER_UID_ACK, eTAG_USERCLASS );
+
+struct KEGS_INTRUDE_START_ACK
+{
+    int m_iOK;    // stub replies 1 (cannot intrude a running game)
+};
+SERIALIZE_DEFINE_TAG( KEGS_INTRUDE_START_ACK, eTAG_USERCLASS );
+
+struct KEGS_QUICK_JOIN_ACK
+{
+    int                         m_iOK;   // stub replies 1 (no quick-join)
+    KRoomInfo                   m_RoomInfo;
+    std::vector< KRoomSlotInfo > m_vecSlot;
+};
+SERIALIZE_DEFINE_TAG( KEGS_QUICK_JOIN_ACK, eTAG_USERCLASS );
+
+struct KEGS_BUY_ED_ITEM_ACK
+{
+    int                                      m_iOK;
+    int                                      m_iED;
+    int                                      m_iAPoint;   // PVP_NEW on
+    std::vector< KInventoryItemInfo >        m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_BUY_ED_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_SELL_ED_ITEM_ACK
+{
+    int                 m_iOK;
+    int                 m_iED;
+    KInventoryItemInfo  m_kInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SELL_ED_ITEM_ACK, eTAG_USERCLASS );
+
+// KGlobalCashInfo (CommonPacket_Global.h:10) -- 4 x u32 cash balances.
+struct KGlobalCashInfo
+{
+    uint32_t m_ulCash[4];
+};
+SERIALIZE_DEFINE_TAG( KGlobalCashInfo, eTAG_USERCLASS );
+
+struct KEGS_CHECK_BALANCE_ACK
+{
+    int              m_iOK;
+    uint32_t         m_ulBalance;
+    bool             m_bOnlyType;
+    int              m_iCashType;
+    KGlobalCashInfo  m_GlobalCashInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHECK_BALANCE_ACK, eTAG_USERCLASS );
+
+struct KEGS_CHECK_SUM_ACK
+{
+    int m_iOK;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHECK_SUM_ACK, eTAG_USERCLASS );
+
+struct KEGS_OPEN_RANDOM_ITEM_ACK
+{
+    int                               m_iOK;
+    int                               m_iRessurectionCount;
+    int                               m_iRestoreSpirit;
+    std::map< int, int >              m_mapInsertedItem;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+    int                               m_iED;   // CUBE_OPEN_ED_CONDITION on
+};
+SERIALIZE_DEFINE_TAG( KEGS_OPEN_RANDOM_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_REPAIR_ITEM_ACK
+{
+    int                               m_iOK;
+    int                               m_iED;
+    int                               m_iAPoint;   // PVP_NEW on
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_REPAIR_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_DELETE_ITEM_ACK
+{
+    int                 m_iOK;
+    KInventoryItemInfo  m_kInventoryItemInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_DELETE_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_GET_TEMP_ITEM_ACK
+{
+    int                               m_iOK;
+    int                               m_iItemID;
+    int                               m_iTempItemUID;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_GET_TEMP_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_DELETE_TEMP_ITEM_ACK
+{
+    int m_iOK;
+    int m_iTempItemUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_DELETE_TEMP_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_2013_EVENT_MISSION_COMPLETE_ACK
+{
+    int                               m_iOK;
+    int                               m_iRewardedLevel;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_2013_EVENT_MISSION_COMPLETE_ACK, eTAG_USERCLASS );
+
+// KPacketOK typedefs found only in Common/OnlyGlobal/Packet/*.h
+using KEGS_START_CHECK_POWER_ACK = KPacketOK;
+using KEGS_2014_EVENT_MISSION_COMPLETE_ACK = KPacketOK;

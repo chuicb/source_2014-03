@@ -640,6 +640,192 @@ bool Session::TryA1StubAck( const KEvent& ev )
         SendEvent( out );
         return true;
     }
+
+    // ---- Tier D: dungeon death / shop / item systems (wire8.h) ----
+    case EGS_RESURRECT_TO_CONTINUE_DUNGEON_REQ:
+    {
+        KEGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK ack{};   // iOK=0, stones 0
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_RESURRECT_TO_CONTINUE_DUNGEON_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_USER_UNIT_RE_BIRTH_POS_REQ:
+    {
+        KPacketOK ack{};   // no source struct; safest shape (see wire8.h)
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_USER_UNIT_RE_BIRTH_POS_ACK,
+                     ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_STOP_DUNGEON_CONTINUE_TIME_REQ:
+    {
+        KEGS_STOP_DUNGEON_CONTINUE_TIME_ACK ack{};
+        ack.m_iOK = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_STOP_DUNGEON_CONTINUE_TIME_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_DUNGEON_SECRET_STAGE_ENTER_CHECK_REQ:
+    {
+        // honest answer: no secret stage in our dungeon scripts
+        KEGS_DUNGEON_SECRET_STAGE_ENTER_CHECK_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_bCanEnterSecretStage = false;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_DUNGEON_SECRET_STAGE_ENTER_CHECK_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_REQ:
+    {
+        KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_USE_FINALITY_SKILL_REQ:
+    {
+        KEGS_USE_FINALITY_SKILL_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_USE_FINALITY_SKILL_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_START_CHECK_POWER_REQ:
+    {
+        KPacketOK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_START_CHECK_POWER_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHECK_EXIST_MONSTER_UID_REQ:
+    {
+        KEGS_CHECK_EXIST_MONSTER_UID_ACK ack{};   // empty = all present
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_CHECK_EXIST_MONSTER_UID_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_INTRUDE_START_REQ:
+    {
+        // fail-fast: no intrude support (phantom room would desync)
+        KEGS_INTRUDE_START_ACK ack{};
+        ack.m_iOK = 1;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_INTRUDE_START_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_QUICK_JOIN_REQ:
+    {
+        // fail-fast: no quick-join backend
+        KEGS_QUICK_JOIN_ACK ack{};
+        ack.m_iOK = 1;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_QUICK_JOIN_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_BUY_ED_ITEM_REQ:
+    {
+        KEGS_BUY_ED_ITEM_ACK ack{};   // iOK=0, empty vec (no grant)
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_SELL_ED_ITEM_REQ:
+    {
+        KEGS_SELL_ED_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_SELL_ED_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHECK_BALANCE_REQ:
+    {
+        KEGS_CHECK_BALANCE_ACK ack{};   // balance 0 = "broke" -> shop blocks
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHECK_BALANCE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHECK_SUM_REQ:
+    {
+        KEGS_CHECK_SUM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHECK_SUM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_OPEN_RANDOM_ITEM_REQ:
+    {
+        KEGS_OPEN_RANDOM_ITEM_ACK ack{};   // empty cube roll
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_OPEN_RANDOM_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_REPAIR_ITEM_REQ:
+    {
+        KEGS_REPAIR_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_REPAIR_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_DELETE_ITEM_REQ:
+    {
+        KEGS_DELETE_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_DELETE_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_GET_TEMP_ITEM_REQ:
+    {
+        KEGS_GET_TEMP_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_DELETE_TEMP_ITEM_REQ:
+    {
+        KEGS_DELETE_TEMP_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_DELETE_TEMP_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_2013_EVENT_MISSION_COMPLETE_REQ:
+    {
+        KEGS_2013_EVENT_MISSION_COMPLETE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_2013_EVENT_MISSION_COMPLETE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_2014_EVENT_MISSION_COMPLETE_REQ:
+    {
+        KPacketOK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_2014_EVENT_MISSION_COMPLETE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
     default:
         break;
     }
