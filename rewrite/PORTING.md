@@ -638,17 +638,45 @@ m_bEGS_VERIFY_ACCOUNT_ACK && GetMyUser()!=NULL`.
    (interface + `readAccountInfo`). Everything else in AccountInfo
    (incl. `m_kAccountBlockInfo`) matches the exe verbatim.
 
-**Audit tool** — `rewrite/tools/a1_audit.py --all` diffs field order of
-27 A1-path structs between the Hex-Rays decompile (`x2.exe.c`) and our
-`packets/event/wire*` sources (handles the `(unsigned int *)obj` /
-`(wstring*)obj` first-member idioms, inlined nested structs, typedef
-aliases like `KECH_*_LIST_ACK = KPacketOK`, noparam REQs):
-**27 structs, 0 mismatched**. Run it after any wire change that touches
-the login path.
+**Audit tool** — `rewrite/tools/a1_audit.py [--all] [struct...]` diffs
+field order between the Hex-Rays decompile (`x2.exe.c`) and our
+`packets/event/wire*` sources. Handles: the `(unsigned int *)obj` /
+`(wstring*)obj` first-member idioms, Hex-Rays alias locals (`v2 = obj`),
+stale-IDB `&obj[1]` offset tails (count-only compare), inlined nested
+structs (flattened via our decl), vector-element serializers printed out
+of order, lowercase fields (`KServerSetData`), `using X = Y` aliases,
+space-tolerant `SERIALIZE_DEFINE_PUT( X , obj, ks )`.
 
-**Battery (all green):** testclient P1–P5+P7 (ENX asserted ×11), golden,
+**Full-surface run (2026-12-11): all 217 serialized structs —
+OK=198, TRIAGED=14, VERIFIED=5, BAD=0.** The triage buckets (reasons
+inlined in the script's `TRIAGED` / `VERIFIED_MISSING` maps):
+- *element-loop text order* (12): Hex-Rays prints inlined vector-element
+  `do-while` puts at the END of the body — e.g. `KBuffFactor`'s extra
+  `m_uiType/m_vecValues` are `KBuffBehaviorFactor`'s fields, not ours.
+- *stale IDB type* (2): `KEGS_SELECT_UNIT_1_NOT` and `KRoomUserInfo` —
+  the IDB's struct type lacks fields the CODE writes (renders them at
+  shifted offsets like `&obj[1].m_iOwnerUserUID`); op sequence verified
+  to equal our layout (incl. `m_mapInventorySlotSize`, `m_mapItem`,
+  `m_bIsNewUnitTradeBlock`, `m_mapSpecialItem`).
+- *missing symbol* (5): inlined into handlers (`KECH_GET_SERVERGROUP_LIST_NOT`,
+  `KEGS_ENTRY_POINT_GET_CHANNEL_LIST_ACK`, `KPerformerInfo`) or empty
+  structs (`GAME_LOADING_ALL_UNIT_OK_NOT`, `PARTY_BAN_USER_NOT`).
+
+**Wire bug found by the full-surface run (fixed):**
+`KItemInfo` had an extra `m_iGoldTicketKeyUID` (`SERV_GOLD_TICKET` is in
+`active_flags_tw.txt` — that list is the **server's** `ServerDefine.h`
+preprocessor dump, not the client's!). x2.exe's
+`PutInto/GetFrom(KItemInfo)` is a clean 13-field chain
+`… wstrExpirationDate → byteExpandedSocketNum` and the field name has
+**0 hits in the whole decompile** — every inventory read on the A1
+client would have shifted by 8 bytes. Removed from `wire3.h/.cpp`
+(decl/ctor/copycon/Put/Get) + `wire.ts` regenerated. Lesson recorded:
+`active_flags_tw.txt` ≠ client flags; the exe body is the only client
+truth — always run `a1_audit.py` after touching wire structs.
+
+**Battery (all green):** testclient P1–P5+P7 (ENX asserted), golden,
 e2e, e2e:p5, e2e:field, art 7/7, tsc, build; server log shows
-`V4.0313.7` ×78 and `ENX_USER_LOGIN_NOT sent` ×62.
+`V4.0313.7` and `ENX_USER_LOGIN_NOT sent` lines.
 
 ## Phase 6 — field presence + unit sync（場上同步，2026-12-11）
 

@@ -75,7 +75,6 @@ SERIALIZE_DEFINE_PUT( KItemInfo, obj, ks )
 		
 		&& ks.Put( obj. m_sPeriod )
 		&& ks.Put( obj. m_wstrExpirationDate )
-		&& ks.Put( obj. m_iGoldTicketKeyUID )
 		&& ks.Put( obj. m_byteExpandedSocketNum )
 		;
 }
@@ -95,7 +94,6 @@ SERIALIZE_DEFINE_GET( KItemInfo, obj, ks )
 		
 		&& ks.Get( obj. m_sPeriod )
 		&& ks.Get( obj. m_wstrExpirationDate )
-		&& ks.Get( obj. m_iGoldTicketKeyUID )
 		&& ks.Get( obj. m_byteExpandedSocketNum )
 		;
 }

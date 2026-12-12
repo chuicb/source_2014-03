@@ -166,6 +166,13 @@ run) — the protocol and state machine are the contract; art is data.
   `KUserAuthenticateReq` is 7 fields (no ChannelRandomKey/ServerSN) and
   `KAccountInfo` has no `m_iChannelRandomKey` — both flags off in the
   TW build. Details: PORTING.md §A1 execution hardening.
+- A1 full-surface wire audit (2026-12-11): `tools/a1_audit.py` now covers
+  **all 217 serialized structs** vs `x2.exe.c` — OK=198 / TRIAGED=14
+  (decompiler artifacts, reasons in-script) / VERIFIED=5 / **BAD=0**.
+  Found + fixed one more real bug: `KItemInfo.m_iGoldTicketKeyUID` was
+  server-flag-only (`active_flags_tw.txt` = ServerDefine dump, NOT client
+  flags) — the exe has no such field; removed from wire3 + wire.ts
+  regen. Battery green after the fix.
 - C6 `recvUntil` semantics changed: with no `onUnmatched` dispatcher a
   skipped packet is re-queued (tail) + one macrotask yield per skip instead
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e

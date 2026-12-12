@@ -49,6 +49,47 @@ A1_STRUCTS = [
     'KEGS_SELECT_UNIT_REQ', 'KEGS_SELECT_UNIT_ACK',
 ]
 
+# Manually triaged mismatches (2026-12-11 full-surface run). Every entry
+# was verified against the raw decompile + source decl; the "mismatch" is a
+# decompiler artifact, not a wire difference:
+TRIAGED = {
+    # vector-element serializers are INLINED and Hex-Rays PRINTS the element
+    # do-while loop at the END of the body -- text order != wire order.
+    # Extra exe tokens = the element struct's own fields.
+    'KBuffFactor': 'KBuffBehaviorFactor element loop printed at body end',
+    'KEGS_NPC_UNIT_CREATE_NOT': 'KNPCUnitNot element inlined after vec',
+    'KEGS_OPEN_PVP_ROOM_LIST_ACK': 'KPVPChannelInfo element inlined after vec',
+    'KEGS_SELECT_UNIT_3_NOT': 'KTitleInfo element loop at body end',
+    'KEGS_SELECT_UNIT_4_NOT': 'KTutorialDBUnitInfo/KConnectTimeEventInfo loops',
+    'KEGS_TRADE_USER_INFO_NOT': 'KTradeUserInfo element inlined after vec',
+    'KFieldUserInfo': 'KPetInfo element loop at body end',
+    'KGamePlayNetworkInfoPackage': 'KGamePlayNetworkInfo element inlined',
+    'KMessengerInfo': 'KFriendMessageInfo element loop at body end',
+    'KMissionInstance': 'KSubMissionInstance element inlined after vec',
+    'KQuestInstance': 'KSubQuestInstance element inlined after vec',
+    'KUserPShopAgencyInfo': 'KSellPShopItemBackupData element inlined',
+    # IDB type library is STALE for these (fields exist in code, names do
+    # not): serialization ops verified present at shifted offsets.
+    'KEGS_SELECT_UNIT_1_NOT':
+        'stale IDB type -- slotSize/item/trade-block ops verified in body',
+    'KRoomUserInfo':
+        'stale IDB type -- 2nd map<int,InvItem> put = m_mapSpecialItem',
+}
+
+# No standalone SerializeHelper symbol in the exe, manually verified:
+VERIFIED_MISSING = {
+    'KECH_GET_SERVERGROUP_LIST_NOT':
+        'GetFrom inlined in Handler_ECH_GET_SERVERGROUP_LIST_NOT; body = '
+        '[m_mapServerGroupList] == ours',
+    'KEGS_ENTRY_POINT_GET_CHANNEL_LIST_ACK':
+        'GetFrom inlined in handler; source ClientPacket.cpp:15062 == our '
+        'wire3 (4 channel maps)',
+    'KEGS_GAME_LOADING_ALL_UNIT_OK_NOT': 'empty struct -- no fields',
+    'KEGS_PARTY_BAN_USER_NOT': 'empty struct -- no fields',
+    'KPerformerInfo':
+        'inlined in KEvent GetFrom; Event.h registers the same TAG',
+}
+
 # known typedefs in the original ClientPacket.h / our wire7.h
 ALIASES = {'KECH_GET_CHANNEL_LIST_ACK', 'KECH_GET_SERVERGROUP_LIST_ACK',
            'KEGS_GET_CHANNEL_LIST_REQ'}
@@ -70,7 +111,15 @@ def decl_fields(struct, depth=0):
         m = re.search(r'(?:struct|using)\s+%s\b[^;{]*\{(.*?)\n\};' % struct,
                       txt, re.S)
         if m:
-            return re.findall(r'\b(m_\w+)\b', m.group(1))
+            body = m.group(1)
+            # field names in declaration order: `m_foo;`, `m_foo[ 4 ];`,
+            # `m_foo = 0;` (ctor init as last resort) + KServerSetData's
+            # lowercase trio. First match = first declared field.
+            fields = re.findall(
+                r'\b(m_\w+|serverSetID|serverSetName|userCountLevel)'
+                r'\s*(?:\[\s*\d+\s*\])?\s*[;=]', body)
+            if fields:
+                return fields
         m = re.search(r'using\s+%s\s*=\s*(\w+)' % struct, txt)
         if m and depth < 3:
             return decl_fields(m.group(1), depth + 1)
@@ -102,12 +151,29 @@ def exe_funcs(struct):
             out[kind] = None
             continue
         body = m.group(1)
+        # drop vector/map-clear preamble lines: Hex-Rays renders element
+        # dtors as bogus `::~pair(...(NoticeInfo *)&Myfirst->m_field)` calls
+        body = '\n'.join(ln for ln in body.splitlines()
+                         if '::~' not in ln and 'NoticeInfo' not in ln)
         fields = []
         # raw/cast first-member idioms: `Get(ks, (unsigned int *)obj)` or
         # `Put(ks, (wstring*)obj)` -- both read/write the FIRST member
         if re.search(r'(?:Get|Put)\(\s*ks,\s*\(.*?\)\s*obj\)', body, re.S):
             fields.append('__RAW_FIRST__')
-        fields += re.findall(r'obj->(m_\w+(?:\.m_\w+)*)', body)
+        # any `->field` chain (Hex-Rays aliases locals as v2 = obj),
+        # filtered to plausible struct fields (drop STL internals like
+        # _Mypair/_Parent and map-node-cast noise not in our decl)
+        ours = set(decl_fields(struct) or [])
+        for tok in re.findall(r'->((?:m_)?\w+(?:\.m_\w+)*)', body):
+            base = tok.split('.')[0]
+            if base.startswith('m_') or base in ours:
+                if tok not in fields:
+                    fields.append(tok)
+        # IDB-stale struct tails render as `&obj[1]...` offsets: count the
+        # trailing Get/Put calls and mark them (names unavailable)
+        tail_n = sum(1 for ln in body.splitlines() if 'obj[1]' in ln)
+        if tail_n:
+            fields.append('__TAIL_%d__' % tail_n)
         seen, seq = set(), []
         for f in fields:
             if f not in seen:
@@ -117,7 +183,23 @@ def exe_funcs(struct):
     return out['PutInto'], out['GetFrom']
 
 
+def our_alias(struct):
+    """`using X = Y;` in our headers -> Y (e.g. KPacketOK aliases)"""
+    for path in DECLS:
+        try:
+            txt = _read(path)
+        except OSError:
+            continue
+        m = re.search(r'using\s+%s\s*=\s*(\w+)\s*;' % struct, txt)
+        if m:
+            return m.group(1)
+    return None
+
+
 def our_funcs(struct):
+    alias = our_alias(struct)
+    if alias:
+        return our_funcs(alias)
     put = gett = None
     for path in SRCS:
         try:
@@ -125,12 +207,19 @@ def our_funcs(struct):
         except OSError:
             continue
         for kind, pat in (
-            ('PUT', r'SERIALIZE_DEFINE_PUT\( %s, obj, ks \)\s*\{(.*?)\n\}' % struct),
-            ('GET', r'SERIALIZE_DEFINE_GET\( %s, obj, ks \)\s*\{(.*?)\n\}' % struct),
+            ('PUT', r'SERIALIZE_DEFINE_PUT\(\s*%s\s*, obj, ks \)\s*\{(.*?)\n\}' % struct),
+            ('GET', r'SERIALIZE_DEFINE_GET\(\s*%s\s*, obj, ks \)\s*\{(.*?)\n\}' % struct),
         ):
             m = re.search(pat, src, re.S)
             if m:
-                fields = re.findall(r'obj\.\s*(m_\w+(?:\.m_\w+)*)', m.group(1))
+                decl = set(decl_fields(struct) or [])
+                fields = []
+                for tok in re.findall(
+                        r'obj\.\s*((?:m_)?\w+(?:\.m_\w+)*)', m.group(1)):
+                    base = tok.split('.')[0]
+                    if (base.startswith('m_') or base in decl) \
+                            and tok not in fields:
+                        fields.append(tok)
                 seen, seq = set(), []
                 for f in fields:
                     if f not in seen:
@@ -189,33 +278,63 @@ def audit(struct):
     if o_put is None and o_get is None:
         return 'MISSING-IN-OURS', struct, None
     problems = []
-    if e_put is not None and o_get is not None:
-        _, our_flat = flatten_pair(e_put, o_get)
-        if e_put != our_flat:
-            problems.append('REQ  exe.Put != our.Get\n'
-                            '       exe: %s\n       our: %s'
-                            % (e_put, our_flat))
-    if e_get is not None and o_put is not None:
-        _, our_flat = flatten_pair(e_get, o_put)
-        if e_get != our_flat[:len(e_get)]:
-            problems.append('ACK  exe.Get != our.Put[:n]\n'
-                            '       exe: %s\n       our: %s'
-                            % (e_get, our_flat))
+    def cmp_dir(label, exe_seq, our_seq):
+        if exe_seq is None or our_seq is None:
+            return None
+        _, our_flat = flatten_pair(exe_seq, our_seq)
+        # stale-IDB tail: compare prefix, then count-only for the tail
+        if exe_seq and isinstance(exe_seq[-1], str) \
+                and exe_seq[-1].startswith('__TAIL_'):
+            n = int(exe_seq[-1].split('_')[3])
+            head = exe_seq[:-1]
+            if our_flat[:len(head)] != head:
+                return '%s  exe != our (head)\n       exe: %s\n       our: %s' % (
+                    label, head, our_flat)
+            if len(our_flat) != len(head) + n:
+                return '%s  tail count: exe %d vs our %d extra\n'                        '       exe: %s\n       our: %s' % (
+                           label, n, len(our_flat) - len(head),
+                           exe_seq, our_flat)
+            return None
+        if exe_seq != (our_flat if label.startswith('REQ')
+                       else our_flat[:len(exe_seq)]):
+            return '%s  exe != our\n       exe: %s\n       our: %s' % (
+                label, exe_seq, our_flat)
+        return None
+
+    p1 = cmp_dir('REQ', e_put, o_get)
+    p2 = cmp_dir('ACK', e_get, o_put)
+    if p1:
+        problems.append(p1)
+    if p2:
+        problems.append(p2)
     if problems:
         return 'MISMATCH', struct, problems
     return 'OK', struct, None
 
 
 def main():
-    structs = A1_STRUCTS if (len(sys.argv) < 2 or sys.argv[1] == '--all') \
-        else sys.argv[1:]
+    args = [a for a in sys.argv[1:] if not a.startswith('--')]
+    structs = A1_STRUCTS if (not args or args[0] == '--all') else args
     bad = 0
     for s in structs:
         status, name, probs = audit(s)
         if status in ('OK', 'N/A'):
             print('%-8s %s' % (status, name))
+        elif status in ('MISSING-IN-EXE', 'MISSING-IN-OURS') \
+                and name in VERIFIED_MISSING:
+            print('VERIFIED %s' % name)
+            print('         (%s)' % VERIFIED_MISSING[name])
         elif status.startswith('MISSING'):
             print('%-8s %s' % (status, name))
+        elif name in TRIAGED:
+            print('TRIAGED  %s' % name)
+            if '--verbose' in sys.argv:
+                print('         (%s)' % TRIAGED[name])
+                for p in probs:
+                    for line in p.splitlines():
+                        print('    %s' % line)
+            else:
+                print('         (%s)' % TRIAGED[name])
         else:
             bad += 1
             print('MISMATCH %s' % name)

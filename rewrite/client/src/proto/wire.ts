@@ -165,7 +165,6 @@ export interface KItemInfo {
   m_cItemState: number;
   m_sPeriod: number;
   m_wstrExpirationDate: string;
-  m_iGoldTicketKeyUID: bigint;
   m_byteExpandedSocketNum: number;
 }
 
@@ -183,7 +182,6 @@ export function readKItemInfo(r: Reader): KItemInfo {
     m_cItemState: r.i8(),
     m_sPeriod: r.i16(),
     m_wstrExpirationDate: r.wstr(),
-    m_iGoldTicketKeyUID: r.i64(),
     m_byteExpandedSocketNum: r.u8(),
   };
 }
@@ -201,7 +199,6 @@ export function writeKItemInfo(w: Writer, v: KItemInfo): void {
   w.i8(v.m_cItemState);
   w.i16(v.m_sPeriod);
   w.wstr(v.m_wstrExpirationDate);
-  w.i64(v.m_iGoldTicketKeyUID);
   w.u8(v.m_byteExpandedSocketNum);
 }
 
@@ -219,7 +216,6 @@ export function defaultKItemInfo(): KItemInfo {
     m_cItemState: 0,
     m_sPeriod: 0,
     m_wstrExpirationDate: "",
-    m_iGoldTicketKeyUID: 0n,
     m_byteExpandedSocketNum: 0,
   };
 }

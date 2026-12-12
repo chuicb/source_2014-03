@@ -176,8 +176,9 @@ struct KItemInfo
     short						m_sPeriod;
     std::wstring				m_wstrExpirationDate;
 
-	UidType						m_iGoldTicketKeyUID;
-
+	// A1: no m_iGoldTicketKeyUID -- SERV_GOLD_TICKET is a server-only define;
+	// x2.exe PutInto/GetFrom(KItemInfo) goes wstrExpirationDate ->
+	// byteExpandedSocketNum directly (0 hits for the field in the exe).
 	unsigned char						m_byteExpandedSocketNum;
 
     KItemInfo()
@@ -193,8 +194,6 @@ struct KItemInfo
 		
         m_sPeriod			 = 0;
 		m_wstrExpirationDate = L"";
-
-		m_iGoldTicketKeyUID	= 0;
 
 		m_byteExpandedSocketNum = 0;
 	}
@@ -213,9 +212,8 @@ struct KItemInfo
 		m_vecRandomSocket	 = right.m_vecRandomSocket;
 		m_cItemState		 = right.m_cItemState;
 		
-		m_sPeriod			 = right.m_sPeriod;
+		m_sPeriod		 = right.m_sPeriod;
 		m_wstrExpirationDate = right.m_wstrExpirationDate;
-		m_iGoldTicketKeyUID	 = right.m_iGoldTicketKeyUID;
 		m_byteExpandedSocketNum = right.m_byteExpandedSocketNum;
 
 		return *this;
