@@ -173,6 +173,11 @@ run) — the protocol and state machine are the contract; art is data.
   server-flag-only (`active_flags_tw.txt` = ServerDefine dump, NOT client
   flags) — the exe has no such field; removed from wire3 + wire.ts
   regen. Battery green after the fix.
+- A1 dispatch-gap run: 278 client AddServerPacket expectations vs our
+  switches -> 222 unhandled REQs; shipped 61 unblocking stub-ACKs
+  (51 KPacketOK + 10 exe-verified layouts, `server/wire8.*` +
+  `Session::TryA1StubAck`) with e2e smoke checks. ~161 remain for
+  feature-by-feature work (listed in PORTING §A1).
 - C6 `recvUntil` semantics changed: with no `onUnmatched` dispatcher a
   skipped packet is re-queued (tail) + one macrotask yield per skip instead
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e

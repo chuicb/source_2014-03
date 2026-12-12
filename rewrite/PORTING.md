@@ -674,6 +674,28 @@ client would have shifted by 8 bytes. Removed from `wire3.h/.cpp`
 `active_flags_tw.txt` ≠ client flags; the exe body is the only client
 truth — always run `a1_audit.py` after touching wire structs.
 
+**Dispatch-gap run (2026-12-11, second half):** the exe registers
+`AddServerPacket(<ACK>, timeout)` for **278** distinct ACKs; after REQ↔ACK
+name mapping, **222 REQs** have no handler in our GS/CH switches (the
+client would wait until timeout on those flows). Triaged into:
+- **Tier A — 51 stubs shipped** (`wire8.h`): source
+  `typedef KPacketOK <ACK>` (+ `NPC_UNIT_CREATE_ACK` which is
+  `// -> KPacketOK` at ClientPacket.h:1460). `Session::TryA1StubAck`
+  (called from `Dispatch` default) replies `{m_iOK = 0}`.
+- **Tier B — 10 stubs shipped** with **exe-verified PutInto layouts**
+  (flag truth): RECOMMEND_USER, UPDATE_QUEST, CHANGE_MAP, EQUIP_TITLE,
+  NEW_USER_JOIN, WARP_BY_BUTTON, SORT_CATEGORY_ITEM,
+  CHANGE_INVENTORY_SLOT_ITEM (vec-only, no iOK), USE_ITEM_IN_INVENTORY,
+  USE_QUICK_SLOT. Plus `EGS_CHECK_NICK_NAME_REQ` (plain `[wstr]` variant)
+  routed into `HandleCheckNickName` with dual-layout parse.
+- **Remaining ~161** need real payload decls or game semantics
+  (TALK_WITH_NPC/KQuestAck, QUEST_COMPLETE nested KCompleteQuestInfo,
+  GET_SKILL/KGetSkillInfo, SEARCH/WATCH_UNIT/KConnectionUnitInfo,
+  CONNECT_CHANNEL_CHANGE, CHARACTER_LIST, guild/cash/post/…): out of
+  A1's normal flow — each replaces a stub when its feature lands.
+Stubs are success-empty **unblocking** replies with no state effects;
+`e2e` smoke-tests one Tier A + one Tier B ACK (iOK==0).
+
 **Battery (all green):** testclient P1–P5+P7 (ENX asserted), golden,
 e2e, e2e:p5, e2e:field, art 7/7, tsc, build; server log shows
 `V4.0313.7` and `ENX_USER_LOGIN_NOT sent` lines.

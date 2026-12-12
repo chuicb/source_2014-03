@@ -83,6 +83,7 @@ SERVER_SRCS := server/main.cpp server/session.cpp server/event.cpp \
                server/packets.cpp server/authdb.cpp server/unitdb.cpp \
                server/udpecho.cpp server/wire3.cpp server/wire4.cpp \
                server/wire5.cpp server/wire6.cpp server/wire7.cpp \
+               server/wire8.cpp \
                server/room.cpp server/party.cpp server/trade.cpp
 CLIENT_SRCS := testclient/testclient.cpp server/event.cpp server/packets.cpp
 INC_SERVER  := $(INC) -Iserver -I.

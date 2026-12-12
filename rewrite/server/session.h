@@ -22,6 +22,7 @@
 #include "wire3.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo (field presence)
 #include "wire7.h"    // Phase 7: ChannelServer ECH_* types
+#include "wire8.h"    // A1 stub-ACK surface (dispatch-gap run)
 #include "unitdb.h"
 
 class AuthDB;
@@ -98,6 +99,8 @@ private:
     void HandleMyUnitList( KEvent& ev );                // GSUserGameCommon.cpp:106
     void HandleCreateUnit( KEvent& ev );                // GSUserGameCommon.cpp:324
     void HandleCheckNickName( KEvent& ev );             // GSUserGameCommon.cpp:10836
+    // A1 stub ACKs for unimplemented REQs (wire8.h) -- true = replied.
+    bool TryA1StubAck( const KEvent& ev );
     void HandleCreateTodayCount( KEvent& ev );          // GSUserGameCommon.cpp:10929
     void HandleSelectUnit( KEvent& ev );                // GSUserGameCommon.cpp:805
     void HandleGetMyInventory( KEvent& ev );            // GSUserGameCommon.cpp:1158

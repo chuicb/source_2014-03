@@ -281,6 +281,190 @@ bool Session::ProcessFrame( const std::vector<unsigned char>& secure )
     return !m_closed;
 }
 
+// ---------------------------------------------------------------------------
+// A1 stub ACKs -- the exe client registers AddServerPacket(<ACK>, timeout)
+// before sending many REQs we do not implement; without a reply the flow
+// stalls until timeout. Reply success-empty (layouts: wire8.h, verified
+// against x2.exe PutInto chains). No game-state semantics: real feature
+// handlers replace these case-by-case.
+bool Session::TryA1StubAck( const KEvent& ev )
+{
+    switch( ev.m_usEventID )
+    {
+    case EGS_RECOMMEND_USER_REQ:
+    {
+        KEGS_RECOMMEND_USER_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_iRewardResurrectionStone = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_RECOMMEND_USER_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_UPDATE_QUEST_REQ:
+    {
+        KEGS_UPDATE_QUEST_ACK ack{};
+        ack.m_iOK = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_UPDATE_QUEST_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHANGE_MAP_REQ:
+    {
+        KEGS_CHANGE_MAP_ACK ack{};
+        ack.m_iOK = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_MAP_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_EQUIP_TITLE_REQ:
+    {
+        KEGS_EQUIP_TITLE_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_iTitleID = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_EQUIP_TITLE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_NEW_USER_JOIN_REQ:
+    {
+        KEGS_NEW_USER_JOIN_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_iUserUID = m_accountUid;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_NEW_USER_JOIN_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_WARP_BY_BUTTON_REQ:
+    {
+        KEGS_WARP_BY_BUTTON_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_iED = 0;
+        ack.m_iWarpPointMapID = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_WARP_BY_BUTTON_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_SORT_CATEGORY_ITEM_REQ:
+    {
+        KEGS_SORT_CATEGORY_ITEM_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_iCategoryType = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_SORT_CATEGORY_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ:
+    {
+        KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK ack{};
+        // empty vec = no slots changed
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_USE_ITEM_IN_INVENTORY_REQ:
+    {
+        KEGS_USE_ITEM_IN_INVENTORY_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_iUsedItemID = 0;
+        ack.m_iWarpPointMapID = 0;
+        ack.m_iED = 0;
+        ack.m_iTempCode = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_USE_ITEM_IN_INVENTORY_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_USE_QUICK_SLOT_REQ:
+    {
+        KEGS_USE_QUICK_SLOT_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_iItemID = 0;   // zeroed KInventoryItemInfo
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_USE_QUICK_SLOT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    default:
+        break;
+    }
+
+    // Tier A: ACK typedef'd to KPacketOK -> {m_iOK = 0}.
+    static const struct { unsigned short req; unsigned short ack; } kStubOk[] = {
+        { EGS_ADMIN_CHANGE_AUTH_LEVEL_REQ, EGS_ADMIN_CHANGE_AUTH_LEVEL_ACK },
+        { EGS_ADMIN_CHANGE_COUPLE_DATE_REQ, EGS_ADMIN_CHANGE_COUPLE_DATE_ACK },
+        { EGS_ADMIN_CHANGE_ED_REQ, EGS_ADMIN_CHANGE_ED_ACK },
+        { EGS_ADMIN_INIT_SKILL_TREE_REQ, EGS_ADMIN_INIT_SKILL_TREE_ACK },
+        { EGS_ADMIN_KICK_USER_REQ, EGS_ADMIN_KICK_USER_ACK },
+        { EGS_APPLY_COUPON_REQ, EGS_APPLY_COUPON_ACK },
+        { EGS_APPLY_JOIN_GUILD_REQ, EGS_APPLY_JOIN_GUILD_ACK },
+        { EGS_BATTLE_FIELD_NPC_LOAD_COMPLETE_REQ, EGS_BATTLE_FIELD_NPC_LOAD_COMPLETE_ACK },
+        { EGS_BOSS_FIELD_INTRUDE_RESTRICTION_REQ, EGS_BOSS_FIELD_INTRUDE_RESTRICTION_ACK },
+        { EGS_BREAK_PERSONAL_SHOP_REQ, EGS_BREAK_PERSONAL_SHOP_ACK },
+        { EGS_BREAK_UP_REQ, EGS_BREAK_UP_ACK },
+        { EGS_BUY_PERSONAL_SHOP_ITEM_REQ, EGS_BUY_PERSONAL_SHOP_ITEM_ACK },
+        { EGS_CALL_MY_LOVER_REQ, EGS_CALL_MY_LOVER_ACK },
+        { EGS_CANCEL_AUTO_PARTY_MAKING_REQ, EGS_CANCEL_AUTO_PARTY_MAKING_ACK },
+        { EGS_CANCEL_MATCH_MAKING_REQ, EGS_CANCEL_MATCH_MAKING_ACK },
+        { EGS_CHANGE_GUILD_MESSAGE_REQ, EGS_CHANGE_GUILD_MESSAGE_ACK },
+        { EGS_CHANGE_LOVE_WORD_REQ, EGS_CHANGE_LOVE_WORD_ACK },
+        { EGS_CHANGE_PITIN_REQ, EGS_CHANGE_PITIN_ACK },
+        { EGS_CHANGE_PLAY_TIME_LIMIT_REQ, EGS_CHANGE_PLAY_TIME_LIMIT_ACK },
+        { EGS_CHANGE_PVP_ITEMMODE_REQ, EGS_CHANGE_PVP_ITEMMODE_ACK },
+        { EGS_CHANGE_SECOND_SECURITY_PW_REQ, EGS_CHANGE_SECOND_SECURITY_PW_ACK },
+        { EGS_CHANGE_WINNING_NUM_KILL_REQ, EGS_CHANGE_WINNING_NUM_KILL_ACK },
+        { EGS_CHAT_OPTION_INFO_WRITE_REQ, EGS_CHAT_OPTION_INFO_WRITE_ACK },
+        { EGS_CHECK_CHANNEL_CHANGE_REQ, EGS_CHECK_CHANNEL_CHANGE_ACK },
+        { EGS_COMPARE_SECOND_SECURITY_PW_REQ, EGS_COMPARE_SECOND_SECURITY_PW_ACK },
+        { EGS_CREATE_SECOND_SECURITY_REQ, EGS_CREATE_SECOND_SECURITY_ACK },
+        { EGS_DELETE_APPLY_JOIN_GUILD_REQ, EGS_DELETE_APPLY_JOIN_GUILD_ACK },
+        { EGS_DELETE_SECOND_SECURITY_REQ, EGS_DELETE_SECOND_SECURITY_ACK },
+        { EGS_DELETE_SECOND_SECURITY_VERIFY_REQ, EGS_DELETE_SECOND_SECURITY_VERIFY_ACK },
+        { EGS_DEL_TUTORIAL_REQ, EGS_DEL_TUTORIAL_ACK },
+        { EGS_DISBAND_GUILD_REQ, EGS_DISBAND_GUILD_ACK },
+        { EGS_GET_GUILD_SKILL_REQ, EGS_GET_GUILD_SKILL_ACK },
+        { EGS_INVITE_GUILD_REPLY_REQ, EGS_INVITE_GUILD_REPLY_ACK },
+        { EGS_JOIN_FIELD_CHANNEL_CHANGE_REQ, EGS_JOIN_FIELD_CHANNEL_CHANGE_ACK },
+        { EGS_KEYBOARD_MAPPING_INFO_WRITE_REQ, EGS_KEYBOARD_MAPPING_INFO_WRITE_ACK },
+        { EGS_KNM_INVITE_REQ, EGS_KNM_INVITE_ACK },
+        { EGS_LEAVE_GAME_REQ, EGS_LEAVE_GAME_ACK },
+        { EGS_LEAVE_PERSONAL_SHOP_REQ, EGS_LEAVE_PERSONAL_SHOP_ACK },
+        { EGS_LEAVE_SQUARE_REQ, EGS_LEAVE_SQUARE_ACK },
+        { EGS_LEAVE_WEDDING_HALL_REQ, EGS_LEAVE_WEDDING_HALL_ACK },
+        { EGS_NEW_QUEST_REQ, EGS_NEW_QUEST_ACK },
+        { EGS_PVP_NPC_UNIT_INFO_TO_SERVER_REQ, EGS_PVP_NPC_UNIT_INFO_TO_SERVER_ACK },
+        { EGS_PVP_NPC_UNIT_RE_BIRTH_POS_REQ, EGS_PVP_NPC_UNIT_RE_BIRTH_POS_ACK },
+        { EGS_PVP_PARTY_CHANGE_MATCH_INFO_REQ, EGS_PVP_PARTY_CHANGE_MATCH_INFO_ACK },
+        { EGS_REQUEST_MATCH_MAKING_REQ, EGS_REQUEST_MATCH_MAKING_ACK },
+        { EGS_REQUEST_TUTORIAL_REQ, EGS_REQUEST_TUTORIAL_ACK },
+        { EGS_SET_TC_REMAINING_TIME_REQ, EGS_SET_TC_REMAINING_TIME_ACK },
+        { EGS_STATE_CHANGE_GAME_INTRUDE_REQ, EGS_STATE_CHANGE_GAME_INTRUDE_ACK },
+        { EGS_STOP_SALE_PSHOP_AGENCY_REQ, EGS_STOP_SALE_PSHOP_AGENCY_ACK },
+        { EGS_SYNC_BATTLE_FIELD_DAMAGED_MAP_REQ, EGS_SYNC_BATTLE_FIELD_DAMAGED_MAP_ACK },
+        { EGS_NPC_UNIT_CREATE_REQ, EGS_NPC_UNIT_CREATE_ACK },
+    };
+    for( const auto& e : kStubOk )
+    {
+        if( ev.m_usEventID == e.req )
+        {
+            KPacketOK ack{};
+            ack.m_iOK = 0;
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, e.ack, ack );
+            SendEvent( out );
+            return true;
+        }
+    }
+    return false;
+}
+
 void Session::Dispatch( KEvent& ev )
 {
     // Phase 7: ChannelServer connections live in their own event space
@@ -331,6 +515,7 @@ void Session::Dispatch( KEvent& ev )
         HandleCreateUnit( ev );
         break;
     case EGS_ENTRY_POINT_CHECK_NICK_NAME_REQ:     // :10836
+    case EGS_CHECK_NICK_NAME_REQ:                 // plain variant (char-create UI)
         HandleCheckNickName( ev );
         break;
     case EGS_GET_CREATE_UNIT_TODAY_COUNT_REQ:     // :10929
@@ -524,6 +709,10 @@ void Session::Dispatch( KEvent& ev )
         break;
 
     default:
+        // A1 stub-ACKs: reply success to REQs we do not implement yet
+        // (the client registered a timeout wait for the ACK).
+        if( TryA1StubAck( ev ) )
+            break;
         fprintf( stderr, "[sess %llu] unhandled event %u (destPI=0x%x)\n",
                  (unsigned long long)m_id, ev.m_usEventID,
                  ev.m_kDestPerformer.m_dwPerformerID );
@@ -1285,17 +1474,30 @@ void Session::HandleCreateUnit( KEvent& ev )
 // GSUserGameCommon.cpp:10836 EGS_ENTRY_POINT_CHECK_NICK_NAME_REQ
 void Session::HandleCheckNickName( KEvent& ev )
 {
-    KSerializer ks;
-    ks.BeginReading( &ev.m_kbuff );
+    // Two REQ shapes: ENTRY_POINT = [iServerGroup][wstr],
+    // plain EGS_CHECK_NICK_NAME_REQ = [wstr] (exe PutInto chains).
     KEGS_ENTRY_POINT_CHECK_NICK_NAME_REQ req{};
-    if( !ks.Get( req ) )
     {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        bool ok = ks.Get( req );
         ks.EndReading();
-        fprintf( stderr, "[sess %llu] CHECK_NICK_NAME parse failed\n",
-                 (unsigned long long)m_id );
-        return;
+        if( !ok )
+        {
+            KEGS_CHECK_NICK_NAME_REQ plain{};
+            KSerializer ks2;
+            ks2.BeginReading( &ev.m_kbuff );
+            ok = ks2.Get( plain );
+            ks2.EndReading();
+            if( !ok )
+            {
+                fprintf( stderr, "[sess %llu] CHECK_NICK_NAME parse failed\n",
+                         (unsigned long long)m_id );
+                return;
+            }
+            req.m_wstrNickName = plain.m_wstrNickName;
+        }
     }
-    ks.EndReading();
 
     KEGS_CHECK_NICK_NAME_ACK ack{};
     ack.m_iUnitUID = 0;

@@ -345,6 +345,19 @@ async function main(): Promise<void> {
     writeKEGS_LEAVE_ROOM_REQ(w, defaultKEGS_LEAVE_ROOM_REQ())));
   await client.recvUntil(ID.EGS_LEAVE_ROOM_ACK);
 
+  // A1 stub-ACK surface (wire8.h): REQs we do not implement get
+  // success-empty ACKs so the exe client's AddServerPacket waits resolve.
+  client.sendEvent(ID.EGS_NEW_QUEST_REQ);          // Tier A: ACK == KPacketOK
+  const stubA = new Reader(
+    (await client.recvUntil(ID.EGS_NEW_QUEST_ACK)).payload.data).i32();
+  check("stub ACK EGS_NEW_QUEST (KPacketOK) iOK==0", stubA === 0,
+    `iOK=${stubA}`);
+  client.sendEvent(ID.EGS_CHANGE_MAP_REQ, payloadOf((w) => w.i32(0)));
+  const stubB = new Reader(
+    (await client.recvUntil(ID.EGS_CHANGE_MAP_ACK)).payload.data).i32();
+  check("stub ACK EGS_CHANGE_MAP (Tier B layout) iOK==0", stubB === 0,
+    `iOK=${stubB}`);
+
   clearTimeout(guard);
   closeTransport();
 
