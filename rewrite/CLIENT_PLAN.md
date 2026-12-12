@@ -95,6 +95,8 @@ from the same codec).
 | **C4 ✅ (2026-12-11)** | P5 party/trade/PvP via web UI (two browser tabs = two sessions) | ✅ `npm run e2e:p5` green against live server with TWO sessions (webuser1+webuser2): **P5a** invite→join(2 users)→host/guest error paths(231/225)→ready/dungeon/item-type NOTs→QUICK_START→opinion poll→PARTY_GAME_START(2 slots)→handoff GAME_START→PLAY_START; **P5b** request→accept→ED offers(100/50/overflow 263)→offer×2→approve×2→COMPLETE(A=950,B=550)+sqlite rows verified; **P5c** CREATE_ROOM RT_PVP→ROOM_LIST contains it→OPEN_PVP channels(level≥3 seeded via node:sqlite)→CHANGE channel→INVITE_PVP(nick)+NOT: **34 PASS / 0 FAIL**, green on TCP and ws (dup-login race on rapid re-login handled by entry retry); golden + build + testclient green; browser gains a P5 panel — account inputs per tab, uid/nick published to localStorage for peer discovery, pending-invite Accept/Decline buttons fed by `GameClient.onUnmatched`, party quick-start/opinion/start/loading, trade ED/offer/approve with COMPLETE readout, PvP create/rooms/channels/invite |
 | **C5 ✅ (2026-12-11)** | real assets: KOM → textures/`three.js` models (via existing `tools/kom.py`), lua data tables, minimal field rendering | ✅ field shows KOM-sourced art: `tools/extract_art.py` decodes named TGAs (type2 + type10 RLE,24/32bpp bottom-up BGR(A)) out of the2014-03 `data/*.kom` through `kom.Kom` and writes **7 PNGs** (stdlib zlib/CRC encoder, no PIL) to `client/public/art/` — Dragon_Road_Scarp ground512², Altera sun glow64², sp1a-2 stone floor256², Besma stage emblem256², HP/MP potion icons64², Elsword face128²; `src/art.ts` preloads them and `renderVillage`/`renderDungeon`/HUD draw them over the procedural fallbacks (scene repaints in place as images land); ExpTable.lua (`march_exptable.tsv` → `tools/gen_exp_table.py` → `src/data/exp_table.ts`) renders the server's real `m_iEXP` as a village EXP bar (seed parity lv3=1900); `npm run test:art` (7/7). three.js `.x`/DDS deferred — see §5. Regenerate with `python3 rewrite/tools/extract_art.py && python3 rewrite/tools/gen_exp_table.py` |
 
+| **C6 (2026-12-11)** | field presence + unit sync — two sessions see each other in the village (closes the Phase-3 場上同步 deviation) | ✅ `npm run e2e:field` green TCP+ws: join/leave `EGS_CHANGE_USER_LIST_IN_SECTOR_NOT` both directions (KFieldUserInfo nick/level/pos), pose relay `EGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT` (uid/pos/frames), disconnect → `m_vecDelUserList`. wire=`gen_phase6.py`→wire6 (7 types), server=FieldJoin/FieldLeave/FieldSyncRelay registry, client=village markers + WASD/arrows push sync NOTs; `recvUntil` skip now re-queues (was dropping) + timed-out waiters self-remove — both fixes in PORTING.md Phase 6 |
+
 Rendering is canvas2D with procedural placeholders underneath the KOM
 textures (art loads async; fallbacks stay visible if extraction was not
 run) — the protocol and state machine are the contract; art is data.
@@ -155,3 +157,8 @@ run) — the protocol and state machine are the contract; art is data.
   KVersionCounter — full evidence chain in PORTING.md §A1). Corrected in
   `server/main.cpp`, `testclient`, `entry.ts`, `e2e.ts`; full battery green
   on the wire-truth value.
+- C6 `recvUntil` semantics changed: with no `onUnmatched` dispatcher a
+  skipped packet is re-queued (tail) + one macrotask yield per skip instead
+  of being dropped, and a timed-out `recvEvent` removes its waiter. e2e
+  consumers (p5/field) rely on this for async NOTs that overtake a chain
+  target; the browser keeps the dispatcher path unchanged.

@@ -6732,6 +6732,286 @@ export function defaultKEGS_CHANGE_TRADE_NOT(): KEGS_CHANGE_TRADE_NOT {
   };
 }
 
+export interface KFieldPetInfo {
+  m_iPetUID: bigint;
+  m_iPetID: number;
+  m_wstrPetName: string;
+  m_cEvolutionStep: number;
+  m_iIntimacy: number;
+}
+
+export function readKFieldPetInfo(r: Reader): KFieldPetInfo {
+  return {
+    m_iPetUID: r.i64(),
+    m_iPetID: r.i32(),
+    m_wstrPetName: r.wstr(),
+    m_cEvolutionStep: r.i8(),
+    m_iIntimacy: r.i32(),
+  };
+}
+
+export function writeKFieldPetInfo(w: Writer, v: KFieldPetInfo): void {
+  w.i64(v.m_iPetUID);
+  w.i32(v.m_iPetID);
+  w.wstr(v.m_wstrPetName);
+  w.i8(v.m_cEvolutionStep);
+  w.i32(v.m_iIntimacy);
+}
+
+export function defaultKFieldPetInfo(): KFieldPetInfo {
+  return {
+    m_iPetUID: 0n,
+    m_iPetID: 0,
+    m_wstrPetName: "",
+    m_cEvolutionStep: 0,
+    m_iIntimacy: 0,
+  };
+}
+
+export interface KInventoryItemSimpleInfo {
+  m_iItemUID: bigint;
+  m_iItemID: number;
+  m_cSlotCategory: number;
+  m_sSlotID: number;
+  m_EnchantLevel: number;
+  m_kAttribEnchantInfo: KItemAttributeEnchantInfo;
+}
+
+export function readKInventoryItemSimpleInfo(r: Reader): KInventoryItemSimpleInfo {
+  return {
+    m_iItemUID: r.i64(),
+    m_iItemID: r.i32(),
+    m_cSlotCategory: r.i8(),
+    m_sSlotID: r.i16(),
+    m_EnchantLevel: r.i8(),
+    m_kAttribEnchantInfo: readKItemAttributeEnchantInfo(r),
+  };
+}
+
+export function writeKInventoryItemSimpleInfo(w: Writer, v: KInventoryItemSimpleInfo): void {
+  w.i64(v.m_iItemUID);
+  w.i32(v.m_iItemID);
+  w.i8(v.m_cSlotCategory);
+  w.i16(v.m_sSlotID);
+  w.i8(v.m_EnchantLevel);
+  writeKItemAttributeEnchantInfo(w, v.m_kAttribEnchantInfo);
+}
+
+export function defaultKInventoryItemSimpleInfo(): KInventoryItemSimpleInfo {
+  return {
+    m_iItemUID: 0n,
+    m_iItemID: 0,
+    m_cSlotCategory: 0,
+    m_sSlotID: 0,
+    m_EnchantLevel: 0,
+    m_kAttribEnchantInfo: defaultKItemAttributeEnchantInfo(),
+  };
+}
+
+export interface KFieldUserInfo {
+  m_iUnitUID: bigint;
+  m_wstrNickName: string;
+  m_cUnitClass: number;
+  m_ucLevel: number;
+  m_cRank: number;
+  m_vecEquippedItem: ReadonlyArray<KInventoryItemSimpleInfo>;
+  m_iTitleID: number;
+  m_vPos: VECTOR3;
+  m_iPartyUID: bigint;
+  m_wstrGuildName: string;
+  m_vecPet: ReadonlyArray<KFieldPetInfo>;
+  m_iED: number;
+  m_bInvisible: boolean;
+  m_iRidingPetUID: bigint;
+  m_usRidingPetID: number;
+  m_iLoverUnitUID: bigint;
+  m_iEventQuestClearCount: number;
+  m_iExchangeCount: number;
+}
+
+export function readKFieldUserInfo(r: Reader): KFieldUserInfo {
+  return {
+    m_iUnitUID: r.i64(),
+    m_wstrNickName: r.wstr(),
+    m_cUnitClass: r.i8(),
+    m_ucLevel: r.u8(),
+    m_cRank: r.i8(),
+    m_vecEquippedItem: readArray(r, () => readKInventoryItemSimpleInfo(r)),
+    m_iTitleID: r.i32(),
+    m_vPos: readVECTOR3(r),
+    m_iPartyUID: r.i64(),
+    m_wstrGuildName: r.wstr(),
+    m_vecPet: readArray(r, () => readKFieldPetInfo(r)),
+    m_iED: r.i32(),
+    m_bInvisible: r.bool(),
+    m_iRidingPetUID: r.i64(),
+    m_usRidingPetID: r.u16(),
+    m_iLoverUnitUID: r.i64(),
+    m_iEventQuestClearCount: r.i32(),
+    m_iExchangeCount: r.i32(),
+  };
+}
+
+export function writeKFieldUserInfo(w: Writer, v: KFieldUserInfo): void {
+  w.i64(v.m_iUnitUID);
+  w.wstr(v.m_wstrNickName);
+  w.i8(v.m_cUnitClass);
+  w.u8(v.m_ucLevel);
+  w.i8(v.m_cRank);
+  writeArray(w, v.m_vecEquippedItem, (it) => writeKInventoryItemSimpleInfo(w, it));
+  w.i32(v.m_iTitleID);
+  writeVECTOR3(w, v.m_vPos);
+  w.i64(v.m_iPartyUID);
+  w.wstr(v.m_wstrGuildName);
+  writeArray(w, v.m_vecPet, (it) => writeKFieldPetInfo(w, it));
+  w.i32(v.m_iED);
+  w.bool(v.m_bInvisible);
+  w.i64(v.m_iRidingPetUID);
+  w.u16(v.m_usRidingPetID);
+  w.i64(v.m_iLoverUnitUID);
+  w.i32(v.m_iEventQuestClearCount);
+  w.i32(v.m_iExchangeCount);
+}
+
+export function defaultKFieldUserInfo(): KFieldUserInfo {
+  return {
+    m_iUnitUID: 0n,
+    m_wstrNickName: "",
+    m_cUnitClass: 0,
+    m_ucLevel: 0,
+    m_cRank: 0,
+    m_vecEquippedItem: [],
+    m_iTitleID: 0,
+    m_vPos: defaultVECTOR3(),
+    m_iPartyUID: 0n,
+    m_wstrGuildName: "",
+    m_vecPet: [],
+    m_iED: 0,
+    m_bInvisible: false,
+    m_iRidingPetUID: 0n,
+    m_usRidingPetID: 0,
+    m_iLoverUnitUID: 0n,
+    m_iEventQuestClearCount: 0,
+    m_iExchangeCount: 0,
+  };
+}
+
+export interface KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT {
+  m_vecNewUserList: ReadonlyArray<KFieldUserInfo>;
+  m_vecDelUserList: ReadonlyArray<bigint>;
+}
+
+export function readKEGS_CHANGE_USER_LIST_IN_SECTOR_NOT(r: Reader): KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT {
+  return {
+    m_vecNewUserList: readArray(r, () => readKFieldUserInfo(r)),
+    m_vecDelUserList: readArray(r, () => r.i64()),
+  };
+}
+
+export function writeKEGS_CHANGE_USER_LIST_IN_SECTOR_NOT(w: Writer, v: KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT): void {
+  writeArray(w, v.m_vecNewUserList, (it) => writeKFieldUserInfo(w, it));
+  writeArray(w, v.m_vecDelUserList, (it) => w.i64(it));
+}
+
+export function defaultKEGS_CHANGE_USER_LIST_IN_SECTOR_NOT(): KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT {
+  return {
+    m_vecNewUserList: [],
+    m_vecDelUserList: [],
+  };
+}
+
+export interface KFieldFrameInfo {
+  m_StateID: number;
+  m_FrameCount: number;
+}
+
+export function readKFieldFrameInfo(r: Reader): KFieldFrameInfo {
+  return {
+    m_StateID: r.u8(),
+    m_FrameCount: r.u8(),
+  };
+}
+
+export function writeKFieldFrameInfo(w: Writer, v: KFieldFrameInfo): void {
+  w.u8(v.m_StateID);
+  w.u8(v.m_FrameCount);
+}
+
+export function defaultKFieldFrameInfo(): KFieldFrameInfo {
+  return {
+    m_StateID: 0,
+    m_FrameCount: 0,
+  };
+}
+
+export interface KEGS_FIELD_UNIT_SYNC_DATA_NOT {
+  m_vPos: VECTOR3;
+  m_vecFieldFrame: ReadonlyArray<KFieldFrameInfo>;
+  m_bIsRight: boolean;
+  m_ucLastTouchLineIndex: number;
+  m_usLastPosValue: number;
+}
+
+export function readKEGS_FIELD_UNIT_SYNC_DATA_NOT(r: Reader): KEGS_FIELD_UNIT_SYNC_DATA_NOT {
+  return {
+    m_vPos: readVECTOR3(r),
+    m_vecFieldFrame: readArray(r, () => readKFieldFrameInfo(r)),
+    m_bIsRight: r.bool(),
+    m_ucLastTouchLineIndex: r.u8(),
+    m_usLastPosValue: r.u16(),
+  };
+}
+
+export function writeKEGS_FIELD_UNIT_SYNC_DATA_NOT(w: Writer, v: KEGS_FIELD_UNIT_SYNC_DATA_NOT): void {
+  writeVECTOR3(w, v.m_vPos);
+  writeArray(w, v.m_vecFieldFrame, (it) => writeKFieldFrameInfo(w, it));
+  w.bool(v.m_bIsRight);
+  w.u8(v.m_ucLastTouchLineIndex);
+  w.u16(v.m_usLastPosValue);
+}
+
+export function defaultKEGS_FIELD_UNIT_SYNC_DATA_NOT(): KEGS_FIELD_UNIT_SYNC_DATA_NOT {
+  return {
+    m_vPos: defaultVECTOR3(),
+    m_vecFieldFrame: [],
+    m_bIsRight: false,
+    m_ucLastTouchLineIndex: 0,
+    m_usLastPosValue: 0,
+  };
+}
+
+export interface KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT {
+  m_UnitUID: bigint;
+  m_vPos: VECTOR3;
+  m_vecFieldFrame: ReadonlyArray<KFieldFrameInfo>;
+  m_bIsRight: boolean;
+}
+
+export function readKEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT(r: Reader): KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT {
+  return {
+    m_UnitUID: r.i64(),
+    m_vPos: readVECTOR3(r),
+    m_vecFieldFrame: readArray(r, () => readKFieldFrameInfo(r)),
+    m_bIsRight: r.bool(),
+  };
+}
+
+export function writeKEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT(w: Writer, v: KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT): void {
+  w.i64(v.m_UnitUID);
+  writeVECTOR3(w, v.m_vPos);
+  writeArray(w, v.m_vecFieldFrame, (it) => writeKFieldFrameInfo(w, it));
+  w.bool(v.m_bIsRight);
+}
+
+export function defaultKEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT(): KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT {
+  return {
+    m_UnitUID: 0n,
+    m_vPos: defaultVECTOR3(),
+    m_vecFieldFrame: [],
+    m_bIsRight: false,
+  };
+}
+
 export type KEGS_FIELD_LOADING_COMPLETE_ACK = KPacketOK;
 export const readKEGS_FIELD_LOADING_COMPLETE_ACK = readKPacketOK;
 export const writeKEGS_FIELD_LOADING_COMPLETE_ACK = writeKPacketOK;

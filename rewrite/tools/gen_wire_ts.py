@@ -22,6 +22,7 @@ SRCS = [
     ROOT / "server" / "wire3.h",
     ROOT / "server" / "wire4.h",
     ROOT / "server" / "wire5.h",
+    ROOT / "server" / "wire6.h",
 ]
 DST = ROOT / "client" / "src" / "proto" / "wire.ts"
 

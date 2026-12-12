@@ -13,6 +13,7 @@
 #include "room.h"
 #include "party.h"
 #include "trade.h"
+#include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
 
 using namespace KncSecurity;
 
@@ -87,6 +88,8 @@ void Session::Close()
             m_roomUID = 0;
             m_roomSlot = -1;
         }
+        // Phase 6: drop field presence first so peers get the del NOT
+        FieldLeave();
         // Phase 5: leave the party / break the trade before teardown
         // (KNewPartyListManager::OnSessionDestroy + EGS_BREAK_TRADE on
         // disconnect -- PORTING.md Phase 5).
@@ -343,6 +346,8 @@ void Session::Dispatch( KEvent& ev )
 
     // fire-and-forget client pushes: accept, no reply
     case EGS_FIELD_UNIT_SYNC_DATA_NOT:       // GSUserField:691
+        FieldSyncRelay( ev );                // Phase 6: -> peers as BROAD_NOT
+        break;
     case EGS_UPDATE_PLAY_STATUS_NOT:         // sent on STATE_CHANGE ACK
         break;
 
@@ -1331,12 +1336,189 @@ void Session::HandleStateChangeField( KEvent& ev )
         m_roomSlot = -1;
     }
 
+    FieldLeave();                           // Phase 6: leaving the old field
     m_mapID = req.m_iMapID;
     KEvent out;
     out.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_FIELD_ACK, ack );
     SendEvent( out );
     fprintf( stderr, "[sess %llu] STATE_CHANGE_FIELD map=%d (loading)\n",
              (unsigned long long)m_id, req.m_iMapID );
+}
+
+// ---- Phase 6 (C6): field presence registry -------------------------------
+// In-process KFieldUserManager equivalent: mapID -> (unitUID -> session).
+// KField::JoinField broadcasts KETR_CHANGE_USER_LIST_IN_SECTOR_NOT in both
+// directions (to the joiner: the users already there; to those users: the
+// joiner's KFieldUserInfo); LeaveField sends m_vecDelUserList. The TR layer
+// routing (m_vecUID) collapses to direct per-session sends here.
+static std::mutex g_fieldMu;
+static std::map<int, std::map<int64_t, Session*>> g_fieldRegistry;
+
+KFieldUserInfo Session::MakeFieldUserInfo( const Session* s )
+{
+    KFieldUserInfo u{};
+    u.m_iUnitUID          = s->m_charUID;
+    u.m_wstrNickName      = s->m_charName;
+    u.m_cUnitClass        = static_cast<char>( s->m_charClass );
+    u.m_ucLevel           = static_cast<unsigned char>( s->m_charLevel );
+    u.m_cRank             = 0;
+    u.m_iTitleID          = 0;
+    u.m_vPos.x            = s->m_fieldX;
+    u.m_vPos.y            = s->m_fieldY;
+    u.m_vPos.z            = 0.0f;
+    u.m_iPartyUID         = static_cast<UidType>( s->m_partyUID );
+    u.m_wstrGuildName     = L"";
+    u.m_iED               = 0;
+    u.m_bInvisible        = false;
+    u.m_iRidingPetUID     = 0;
+    u.m_usRidingPetID     = 0;
+    u.m_iLoverUnitUID     = 0;
+    u.m_iEventQuestClearCount = 0;
+    u.m_iExchangeCount    = 0;
+    return u;
+}
+
+void Session::FieldJoin()
+{
+    if( m_charUID == 0 )
+        return;
+
+    std::vector<Session*> others;          // peers to notify about us
+    KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT toJoiner{};
+    {
+        std::lock_guard<std::mutex> lock( g_fieldMu );
+        auto& users = g_fieldRegistry[ m_mapID ];
+        for( const auto& kv : users )
+        {
+            Session* o = kv.second;
+            if( o == this || o->m_closed.load() ||
+                o->m_state != GS_S_FIELD_MAP )
+                continue;
+            toJoiner.m_vecNewUserList.push_back( MakeFieldUserInfo( o ) );
+            others.push_back( o );
+        }
+        users[ m_charUID ] = this;
+        m_inField = true;
+    }
+
+    // tell the joiner who is already here
+    if( !toJoiner.m_vecNewUserList.empty() )
+    {
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_CHANGE_USER_LIST_IN_SECTOR_NOT, toJoiner );
+        SendEvent( out );
+    }
+    // tell everyone here about the joiner
+    KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT toOthers{};
+    toOthers.m_vecNewUserList.push_back( MakeFieldUserInfo( this ) );
+    for( Session* o : others )
+    {
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_CHANGE_USER_LIST_IN_SECTOR_NOT, toOthers );
+        o->SendEvent( out );
+    }
+    fprintf( stderr, "[sess %llu] FIELD join map=%d peers=%zu nick=%ls\n",
+             (unsigned long long)m_id, m_mapID, others.size(),
+             m_charName.c_str() );
+}
+
+void Session::FieldLeave()
+{
+    if( !m_inField )
+        return;
+
+    std::vector<Session*> others;
+    {
+        std::lock_guard<std::mutex> lock( g_fieldMu );
+        auto it = g_fieldRegistry.find( m_mapID );
+        if( it != g_fieldRegistry.end() )
+        {
+            auto& users = it->second;
+            auto ui = users.find( m_charUID );
+            if( ui != users.end() && ui->second == this )
+                users.erase( ui );
+            if( users.empty() )
+                g_fieldRegistry.erase( it );
+        }
+        // remaining peers (snapshot; send outside the lock)
+        it = g_fieldRegistry.find( m_mapID );
+        if( it != g_fieldRegistry.end() )
+        {
+            for( const auto& kv : it->second )
+            {
+                Session* o = kv.second;
+                if( o != this && !o->m_closed.load() &&
+                    o->m_state == GS_S_FIELD_MAP )
+                    others.push_back( o );
+            }
+        }
+        m_inField = false;
+    }
+
+    if( !others.empty() )
+    {
+        KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT del{};
+        del.m_vecDelUserList.push_back( m_charUID );
+        for( Session* o : others )
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr,
+                         EGS_CHANGE_USER_LIST_IN_SECTOR_NOT, del );
+            o->SendEvent( out );
+        }
+    }
+    fprintf( stderr, "[sess %llu] FIELD leave map=%d notified=%zu\n",
+             (unsigned long long)m_id, m_mapID, others.size() );
+}
+
+void Session::FieldSyncRelay( KEvent& ev )
+{
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_FIELD_UNIT_SYNC_DATA_NOT req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        return;
+    }
+    ks.EndReading();
+
+    m_fieldX     = req.m_vPos.x;
+    m_fieldY     = req.m_vPos.y;
+    m_fieldRight = req.m_bIsRight;
+    if( !m_inField )
+        return; // not in the field registry: nothing to relay to
+
+    KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT broad{};
+    broad.m_UnitUID       = m_charUID;
+    broad.m_vPos          = req.m_vPos;
+    broad.m_vecFieldFrame = req.m_vecFieldFrame;
+    broad.m_bIsRight      = req.m_bIsRight;
+
+    std::vector<Session*> others;
+    {
+        std::lock_guard<std::mutex> lock( g_fieldMu );
+        auto it = g_fieldRegistry.find( m_mapID );
+        if( it != g_fieldRegistry.end() )
+        {
+            for( const auto& kv : it->second )
+            {
+                Session* o = kv.second;
+                if( o != this && !o->m_closed.load() &&
+                    o->m_state == GS_S_FIELD_MAP )
+                    others.push_back( o );
+            }
+        }
+    }
+    for( Session* o : others )
+    {
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT, broad );
+        o->SendEvent( out );
+    }
 }
 
 // GSUserField.cpp:395 EGS_FIELD_LOADING_COMPLETE_REQ -> RoomManager join is
@@ -1372,6 +1554,11 @@ void Session::HandleFieldLoadingComplete( KEvent& ev )
     {
         ack.m_iOK = 0;
         m_state = GS_S_FIELD_MAP;            // I_TO_FIELD_MAP
+        // Phase 6 (C6): initial pose + presence exchange with users already
+        // in this field (KField::JoinField ERM_JOIN_FIELD_REQ equivalent)
+        m_fieldX = req.m_vPos.x;
+        m_fieldY = req.m_vPos.y;
+        FieldJoin();
         fprintf( stderr, "[sess %llu] FSM -> FIELD_MAP (village entered) map=%d pos=(%.1f,%d,%d)\n",
                  (unsigned long long)m_id, m_mapID,
                  req.m_vPos.x, (int)req.m_ucLastTouchLineIndex,
@@ -1586,6 +1773,7 @@ void Session::HandleCreateRoom( KEvent& ev )
 
         m_roomUID = roomUID;
         m_roomSlot = slot;
+        FieldLeave();                   // Phase 6: room entry leaves the field
         m_state = GS_S_ROOM;
         fprintf( stderr, "[sess %llu] CREATE_ROOM RT_PVP ok room=%llu slot=%d\n",
                  (unsigned long long)m_id, (unsigned long long)roomUID, slot );
@@ -1709,6 +1897,7 @@ void Session::HandleCreateTutorialRoom( KEvent& ev )
 
     m_roomUID = roomUID;
     m_roomSlot = slot;
+    FieldLeave();                            // Phase 6: room entry leaves the field
     m_state = GS_S_ROOM;                     // GS I_TO_ROOM
     fprintf( stderr, "[sess %llu] CREATE_TUTORIAL_ROOM ok room=%llu slot=%d dungeon=%d\n",
              (unsigned long long)m_id, (unsigned long long)roomUID, slot,
@@ -1776,6 +1965,7 @@ void Session::HandleJoinRoom( KEvent& ev )
 
     m_roomUID = room->UID();
     m_roomSlot = slot;
+    FieldLeave();                            // Phase 6: room entry leaves the field
     m_state = GS_S_ROOM;
 
     // ERM_JOIN_ROOM_NOT -> existing members
@@ -3291,6 +3481,7 @@ void Session::HandlePartyOpinionReply( KEvent& ev )
             sd.s->m_roomUID  = 0;
             sd.s->m_roomSlot = -1;
             sd.s->m_state    = GS_S_FIELD_MAP;
+            sd.s->FieldJoin();          // Phase 6: back to the field on failure
         }
         RoomManager::Get().Destroy( roomUID );
         KEGS_PARTY_GAME_START_FAILED_NOT failed{};
@@ -3343,6 +3534,7 @@ void Session::HandlePartyOpinionReply( KEvent& ev )
         room->SetReady( s->m_id, true );
         s->m_roomUID  = roomUID;
         s->m_roomSlot = slot;
+        s->FieldLeave();               // Phase 6: room entry leaves the field
         s->m_state    = GS_S_ROOM;
         seated.push_back( { s, slot } );
     }

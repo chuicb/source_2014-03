@@ -20,6 +20,7 @@
 #include "frame.h"
 #include "packets.h"
 #include "wire3.h"
+#include "wire6.h"    // Phase 6: KFieldUserInfo (field presence)
 #include "unitdb.h"
 
 class AuthDB;
@@ -86,6 +87,14 @@ private:
     void HandleGetMyInventory( KEvent& ev );            // GSUserGameCommon.cpp:1158
     void HandleStateChangeField( KEvent& ev );          // GSUserField.cpp:42
     void HandleFieldLoadingComplete( KEvent& ev );      // GSUserField.cpp:395
+
+    // Phase 6 (C6): field presence — EGS_CHANGE_USER_LIST_IN_SECTOR_NOT
+    // join/leave exchange + EGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT relay
+    // (KField::JoinField / LeaveField + FieldUnitSync, in-process)
+    void FieldJoin();                                   // register + exchange user lists
+    void FieldLeave();                                  // unregister + broadcast del (idempotent)
+    void FieldSyncRelay( KEvent& ev );                  // parse SYNC_DATA_NOT -> BROAD_NOT to peers
+    static KFieldUserInfo MakeFieldUserInfo( const Session* s );
     void HandleDisconnectForServerSelect( KEvent& ev ); // GSUserSession.cpp:3510
 
     // ---- Phase 4: 地牢一局遊 handlers (GSUserRoomCommon/GSUserDungeon
@@ -221,6 +230,14 @@ private:
     uint64_t        m_candidatePartyUID = 0;  // invited; not a member yet
     uint64_t        m_tradeUID = 0;           // active personal trade session
     int64_t         m_tradeReqFrom = 0;       // pending trade request (unit uid)
+
+    // Phase 6 (C6): field presence — registry membership + last pose
+    // (FIELD_UNIT_SYNC_DATA_NOT updates; initial KFieldUserInfo.m_vPos
+    // comes from the FIELD_LOADING_COMPLETE req)
+    bool            m_inField = false;
+    float           m_fieldX = 0.0f;
+    float           m_fieldY = 0.0f;
+    bool            m_fieldRight = true;
 
     // same-server duplicate login: uid -> live session (OnNexonUserAuthenticateAck
     // double-connect check, ERR_VERIFY_00)

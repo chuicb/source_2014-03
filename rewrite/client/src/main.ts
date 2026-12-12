@@ -30,6 +30,10 @@ import {
   readKEGS_NPC_UNIT_CREATE_NOT,
   readKEGS_PLAY_START_NOT,
   readKPacketOK,
+  readKEGS_CHANGE_USER_LIST_IN_SECTOR_NOT,
+  readKEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT,
+  writeKEGS_FIELD_UNIT_SYNC_DATA_NOT,
+  defaultKEGS_FIELD_UNIT_SYNC_DATA_NOT,
   readKEGS_CREATE_ROOM_ACK,
   readKEGS_CREATE_TRADE_NOT,
   readKEGS_INVITE_PARTY_NOT,
@@ -166,6 +170,119 @@ function peerUnit(): { uid: bigint; nick: string } | null {
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// C6 field presence — EGS_CHANGE_USER_LIST_IN_SECTOR_NOT (who is in the
+// village) + EGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT (their poses). The server
+// relays our EGS_FIELD_UNIT_SYNC_DATA_NOT to the other sessions.
+// ---------------------------------------------------------------------------
+
+interface FieldOther {
+  nick: string;
+  level: number;
+  unitClass: number;
+  x: number;
+  y: number;
+  right: boolean;
+}
+const fieldOthers = new Map<string, FieldOther>();
+// our own pose in canvas coordinates (world units = canvas px here); the
+// server mirrors it into KFieldUserInfo.m_vPos / the sync broad NOT
+const selfPos = { x: 320, y: 300, right: true };
+let lastSyncMs = 0;
+
+function sendFieldSync(s: Session): void {
+  const now = performance.now();
+  if (now - lastSyncMs < 60) return; // throttle key-repeat floods
+  lastSyncMs = now;
+  const pkt = defaultKEGS_FIELD_UNIT_SYNC_DATA_NOT();
+  pkt.m_vPos = { x: selfPos.x, y: selfPos.y, z: 0 };
+  pkt.m_bIsRight = selfPos.right;
+  pkt.m_vecFieldFrame = [{ m_StateID: 0, m_FrameCount: 0 }];
+  s.client.sendEvent(
+    ID.EGS_FIELD_UNIT_SYNC_DATA_NOT,
+    payloadOf((w) => writeKEGS_FIELD_UNIT_SYNC_DATA_NOT(w, pkt)),
+  );
+}
+
+function dispatchField(s: Session, ev: { eventId: number; payload: { data: Uint8Array } }): void {
+  switch (ev.eventId) {
+    case ID.EGS_CHANGE_USER_LIST_IN_SECTOR_NOT: {
+      const n = readKEGS_CHANGE_USER_LIST_IN_SECTOR_NOT(new Reader(ev.payload.data));
+      for (const u of n.m_vecNewUserList) {
+        fieldOthers.set(u.m_iUnitUID.toString(), {
+          nick: u.m_wstrNickName,
+          level: u.m_ucLevel,
+          unitClass: u.m_cUnitClass,
+          x: u.m_vPos.x,
+          y: u.m_vPos.y,
+          right: true,
+        });
+      }
+      for (const uid of n.m_vecDelUserList) fieldOthers.delete(uid.toString());
+      if (n.m_vecNewUserList.length || n.m_vecDelUserList.length) {
+        append(
+          "sys",
+          `field: +${n.m_vecNewUserList.length} −${n.m_vecDelUserList.length} user(s) now ${fieldOthers.size} other(s)`,
+        );
+      }
+      lastRender?.();
+      break;
+    }
+    case ID.EGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT: {
+      const n = readKEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT(new Reader(ev.payload.data));
+      const o = fieldOthers.get(n.m_UnitUID.toString());
+      if (o) {
+        o.x = n.m_vPos.x;
+        o.y = n.m_vPos.y;
+        o.right = n.m_bIsRight;
+        lastRender?.();
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  void s;
+}
+
+// arrow keys / WASD move the village marker and push sync NOTs (C6)
+window.addEventListener("keydown", (e) => {
+  if (!session) return;
+  const step = e.shiftKey ? 12 : 6;
+  let moved = false;
+  switch (e.key) {
+    case "ArrowLeft":
+    case "a":
+      selfPos.x = Math.max(8, selfPos.x - step);
+      selfPos.right = false;
+      moved = true;
+      break;
+    case "ArrowRight":
+    case "d":
+      selfPos.x = Math.min(canvas.width - 8, selfPos.x + step);
+      selfPos.right = true;
+      moved = true;
+      break;
+    case "ArrowUp":
+    case "w":
+      selfPos.y = Math.max(120, selfPos.y - step);
+      moved = true;
+      break;
+    case "ArrowDown":
+    case "s":
+      selfPos.y = Math.min(canvas.height - 40, selfPos.y + step);
+      moved = true;
+      break;
+    default:
+      break;
+  }
+  if (moved) {
+    e.preventDefault();
+    sendFieldSync(session);
+    lastRender?.();
+  }
+});
 
 function dispatchP5(s: Session, ev: { eventId: number; payload: { data: Uint8Array } }): void {
   const r = () => new Reader(ev.payload.data);
@@ -372,8 +489,25 @@ function renderVillage(nick: string, exp: number, level: number): void {
   house(70, 205, 1.1, "#e8d8b0");
   house(260, 215, 0.9, "#d9c7a3");
   house(450, 200, 1.2, "#efe0bd");
-  const cx = W / 2;
-  const cy = 300;
+  // C6: other field users first (own marker draws on top)
+  g.font = "12px ui-monospace, monospace";
+  g.textAlign = "center";
+  for (const o of fieldOthers.values()) {
+    const ox = o.x;
+    const oy = o.y;
+    g.fillStyle = "#c0392b";
+    g.beginPath();
+    g.arc(ox, oy - 18, 9, 0, Math.PI * 2);
+    g.fill();
+    g.fillRect(ox - 8, oy - 10, 16, 22);
+    g.fillStyle = "#1a365d";
+    g.fillRect(ox - 8, oy + 12, 6, 10);
+    g.fillRect(ox + 2, oy + 12, 6, 10);
+    g.fillStyle = "#fff";
+    g.fillText(`${o.nick} Lv.${o.level}`, ox, oy + 36);
+  }
+  const cx = selfPos.x;
+  const cy = selfPos.y;
   g.fillStyle = "#2b6cb0";
   g.beginPath();
   g.arc(cx, cy - 18, 9, 0, Math.PI * 2);
@@ -784,7 +918,10 @@ async function openSession(id: string): Promise<Session> {
   const s: Session = { ws, client, nick: "", id, exp: 0, level: 1 };
   ws.onmessage = (ev) => client.feed(new Uint8Array(ev.data as ArrayBuffer));
   // async NOTs (invites, party/trade broadcasts) drive the P5 UI
-  client.onUnmatched((ev) => dispatchP5(s, ev));
+  client.onUnmatched((ev) => {
+    dispatchP5(s, ev);
+    dispatchField(s, ev);
+  });
   return s;
 }
 
@@ -823,6 +960,9 @@ btnRun.addEventListener("click", async () => {
       localStorage.setItem("elsword.units", JSON.stringify(units));
     } catch { /* private mode — invites will ask for a manual uid */ }
     renderVillage(s.nick, s.exp, s.level);
+    // C6: publish our pose so users already in the field see us (and pick
+    // up their CHANGE_USER_LIST_NOTs via onUnmatched)
+    sendFieldSync(s);
     setStatus("in field — S_FIELD_MAP ✓ (dungeon / P5 ready)", "ok");
     append("sys", "— full field-entry chain green: TS core ↔ rewrite_server —");
     btnDungeon.disabled = false;

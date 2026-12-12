@@ -121,11 +121,18 @@ export class GameClient {
     if (this.rxError) return Promise.reject(this.rxError);
     if (this.rxQueue.length) return Promise.resolve(this.rxQueue.shift()!);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error("recv timeout")), timeoutMs);
-      this.rxWaiters.push((ev) => {
+      // the waiter must be removed on timeout — a stale entry would swallow
+      // the next arrival for a caller that already gave up (C6 field e2e)
+      const waiter = (ev: KEvent): void => {
         clearTimeout(timer);
         resolve(ev);
-      });
+      };
+      const timer = setTimeout(() => {
+        const i = this.rxWaiters.indexOf(waiter);
+        if (i >= 0) this.rxWaiters.splice(i, 1);
+        reject(new Error("recv timeout"));
+      }, timeoutMs);
+      this.rxWaiters.push(waiter);
     });
   }
 
@@ -140,8 +147,17 @@ export class GameClient {
       if (ev.eventId === want) return ev;
       // drain-parse must succeed (mirrors testclient RecvUntil)
       new Reader(ev.payload.data);
-      // skipped packets are still interesting to the UI dispatcher
+      // skipped packets are still interesting to the UI dispatcher; without
+      // a dispatcher they go BACK to the queue tail instead of being dropped
+      // (C6: the field CHANGE_USER_LIST_NOT can overtake a later recvUntil
+      // target during the entry chain and must survive the skip). The yield
+      // is required: re-queued packets would otherwise be re-taken in the
+      // same microtask chain and starve the I/O that carries the target.
       if (this.unmatched) this.unmatched(ev);
+      else {
+        this.rxQueue.push(ev);
+        await new Promise((r) => setTimeout(r, 0));
+      }
     }
     throw new Error(`event ${want} not seen within 32 packets`);
   }

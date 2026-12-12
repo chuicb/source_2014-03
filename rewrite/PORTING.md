@@ -484,3 +484,46 @@ for version strings; the exe's wide-string pool confirms the HK build
 (`Config_HK_SERVICE.lua`, `SetClientVersion_LUA`, `Static_Client_Version`
 UI control) but the value itself lives in the KOM-packed Config lua, which
 is consistent with the INI ground truth above via the KVC lockstep.
+
+## Phase 6 — field presence + unit sync（場上同步，2026-12-11）
+
+Two sessions in the same field now see each other: join/leave user lists
+and live pose relay. This closes the Phase-3 deviation
+「COMMUNITY_USER_LIST 與場上其他玩家同步未實作」.
+
+- **wire** — `tools/gen_phase6.py` → `server/wire6.{h,cpp}` (7 types):
+  `KFieldUserInfo` (CommonPacket.h:6031, TWHK flags incl. GUILD/PET/RANK
+  `m_cRank`, no `SERV_4TH_ANNIVERSARY_EVENT`), `KInventoryItemSimpleInfo`,
+  `KFieldPetInfo`, `KFieldFrameInfo`,
+  `KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT {vecNewUserList, vecDelUserList}`,
+  `KEGS_FIELD_UNIT_SYNC_DATA_NOT {pos, frames, isRight, touchLine, posValue}`,
+  `KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT {uid, pos, frames, isRight}`.
+  Event IDs already pinned: 566 / 567 / 570. Client `wire.ts` regenerated
+  (200 structs total).
+- **server** (`session.cpp`) — in-process `KFieldUserManager` equivalent:
+  `g_fieldRegistry: mapID → (unitUID → Session*)` + `Session::FieldJoin /
+  FieldLeave / FieldSyncRelay`. Join = both directions of
+  `KField::JoinField` (to-joiner gets the users already there, existing
+  users get the joiner's `KFieldUserInfo`); leave (map change, room entry
+  ×4 sites incl. the party open-seating loop, disconnect `Close()`) sends
+  `m_vecDelUserList`; `EGS_FIELD_UNIT_SYNC_DATA_NOT` updates the session
+  pose and relays `BROAD_NOT` to peers in the same map. Poses seeded from
+  the `FIELD_LOADING_COMPLETE_REQ.m_vPos`.
+- **client** (`main.ts`) — `fieldOthers` map drives village rendering
+  (red markers + nick/level); arrow keys / WASD move the own marker and
+  push throttled `FIELD_UNIT_SYNC_DATA_NOT`s; `onUnmatched` dispatches the
+  two NOTs (`dispatchField`).
+- **e2e** — `npm run e2e:field` (`src/e2e_field.ts`), green on TCP and
+  ws-bridge: B's CHANGE contains A's `KFieldUserInfo` (nick+level), A's
+  CHANGE contains B, B's pose lands as `BROAD_NOT` (uid/pos/frames), B's
+  disconnect puts its uid in `m_vecDelUserList` (6 checks).
+
+**Client `recvUntil` fixes uncovered by C6** (both in `proto/client.ts`):
+1. a skipped packet with no `onUnmatched` dispatcher was **dropped** —
+   now re-queued to the tail (the CHANGE can overtake
+   `GET_MY_INVENTORY_ACK` inside the entry chain), with a `setTimeout(0)`
+   yield per skip so the re-queued packets cannot starve the I/O that
+   carries the target (microtask spin would burn the 32-packet cap);
+2. a timed-out `recvEvent` left its waiter registered — the stale waiter
+   then swallowed the next arrival for a caller that had already given up;
+   the timeout now removes itself.

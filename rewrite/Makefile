@@ -82,8 +82,8 @@ clean:
 SERVER_SRCS := server/main.cpp server/session.cpp server/event.cpp \
                server/packets.cpp server/authdb.cpp server/unitdb.cpp \
                server/udpecho.cpp server/wire3.cpp server/wire4.cpp \
-               server/wire5.cpp server/room.cpp server/party.cpp \
-               server/trade.cpp
+               server/wire5.cpp server/wire6.cpp server/room.cpp \
+               server/party.cpp server/trade.cpp
 CLIENT_SRCS := testclient/testclient.cpp server/event.cpp server/packets.cpp
 INC_SERVER  := $(INC) -Iserver -I.
 
@@ -109,7 +109,8 @@ build/rewrite_server: $(patsubst %.cpp,build/server/%.o,$(notdir $(SERVER_SRCS))
 	$(CXX) $(CXXFLAGS) -o $@ $(patsubst %.cpp,build/server/%.o,$(notdir $(SERVER_SRCS))) $(PHASE_DEPS) -pthread
 
 CLIENT_OBJS := build/testclient/testclient.o build/server/event.o build/server/packets.o \
-               build/server/wire3.o build/server/wire4.o build/server/wire5.o
+               build/server/wire3.o build/server/wire4.o build/server/wire5.o \
+               build/server/wire6.o
 build/rewrite_testclient: $(CLIENT_OBJS) $(PHASE_DEPS)
 	$(CXX) $(CXXFLAGS) -o $@ $(CLIENT_OBJS) $(PHASE_DEPS) -pthread
 

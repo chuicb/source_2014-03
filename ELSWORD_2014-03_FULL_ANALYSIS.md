@@ -1092,6 +1092,12 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 | 真值 = `V4.0313.3` | ✅ | `KncWX2Server/GameServer/config/TW/config_gs.ini`（HK 用 TW 目錄）`V4.MMDD.R` = 2014-03-13 build；JP `V4.0312.3`、CN/US `V4.0226.x`、EU `V4.0219.12` 佐證格式；舊 `YYYYMMDD_x`（2007）是工具範例非線路值 |
 | 全線改正 | ✅ | 修正前全線猜值 `20140313`（原版客戶端會吃 `iOK=3 ERR_CONNECT_00`）→ `server/main.cpp` 預設 `--version`、`testclient`、`entry.ts PROTOCOL_VERSION`、`e2e.ts` 全改 `V4.0313.3`；重建後全套回歸綠（golden、e2e TCP+WS、e2e:p5 TCP+WS、testclient Phase1–5、build）；證據鏈全文見 `rewrite/PORTING.md` §A1 |
 
+### 已完成：C6 場上同步（2026-12-11）
+
+| 項目 | 狀態 | 說明 |
+|---|---|---|
+| field presence + unit sync | ✅ | 兩 session 同場互見：`gen_phase6.py`→wire6（`KFieldUserInfo`+CHANGE_USER_LIST/SYNC/BROAD 三包，TWHK flags 全欄位）；server 程序內 FieldUserManager（FieldJoin 雙向 user list、FieldLeave 於換圖/進房×4/斷線、FIELD_UNIT_SYNC_DATA_NOT→BROAD_NOT 中繼）；client 村莊紅點玩家+WASD/方向鍵推 sync；`npm run e2e:field` **TCP+ws 各6 PASS**（join雙向/pose relay/del list）；補修 `recvUntil` 兩個核心 bug（無 dispatcher 跳過即丟→改 re-queue+讓出 I/O、timeout 滯留 waiter→自我移除），全回歸綠（golden、e2e×2、e2e:p5×2、e2e:field×2、testclient、build）；詳見 `rewrite/PORTING.md` Phase 6 |
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）
