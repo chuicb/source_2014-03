@@ -178,6 +178,11 @@ run) — the protocol and state machine are the contract; art is data.
   (51 KPacketOK + 10 exe-verified layouts, `server/wire8.*` +
   `Session::TryA1StubAck`) with e2e smoke checks. ~161 remain for
   feature-by-feature work (listed in PORTING §A1).
+- A1 Tier C + chat: real-payload stubs for the village/dungeon loop
+  (TALK_WITH_NPC/QUEST_COMPLETE/skill-tree/SEARCH-WATCH_UNIT/
+  CHANGE_NICK_NAME/DELETE_UNIT/CHARACTER_LIST with real unit rows) and a
+  working EGS_CHAT relay (field/party/whisper). e2e smokes all of it;
+  battery green. Details: PORTING §A1 dispatch-gap section.
 - C6 `recvUntil` semantics changed: with no `onUnmatched` dispatcher a
   skipped packet is re-queued (tail) + one macrotask yield per skip instead
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e
