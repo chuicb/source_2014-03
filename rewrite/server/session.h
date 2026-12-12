@@ -107,11 +107,14 @@ private:
     void HandleSelectUnit( KEvent& ev );                // GSUserGameCommon.cpp:805
     void HandleGetMyInventory( KEvent& ev );            // GSUserGameCommon.cpp:1158
     void HandleChangeInventorySlotItem( KEvent& ev );   // GSUserInventory.cpp:760
+    void HandleSocketItem( KEvent& ev );                // GSUserInventory.cpp:3523
     void SendUpdateChangeEquippedItem(                  // GSUserFunction.cpp:9370
         const std::vector<KInventoryItemInfo>& vec );
     // Phase 11: equipped-item stat bonuses (GetEquippedStat /
     // CalcCommonItemStat) feeding every KRoomUserInfo / ROOM NOT stat fill.
-    bool GetEquippedAddStat( UnitDB::StatRow& add );
+    // Phase 12: bIsDungeon gates DungeonOnly/PVPOnly socket options
+    // (GetEquippedStat -> CalculateDungeon/PvpUnitStat dispatch).
+    bool GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon );
     void FillRoomUserStat( KStat& out, int roomType, int pvpChannelClass );
     void HandleStateChangeField( KEvent& ev );          // GSUserField.cpp:42
     void HandleFieldLoadingComplete( KEvent& ev );      // GSUserField.cpp:395

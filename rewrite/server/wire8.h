@@ -711,6 +711,16 @@ struct KEGS_ENCHANT_ITEM_ACK
 };
 SERIALIZE_DEFINE_TAG( KEGS_ENCHANT_ITEM_ACK, eTAG_USERCLASS );
 
+// KEGS_SOCKET_ITEM_REQ (ClientPacket.h:4365, SERV_SOCKET_NEW) --
+// uid -> socket-index->stone-uid map -> cheat flag.
+struct KEGS_SOCKET_ITEM_REQ
+{
+    UidType                    m_iItemUID;
+    std::map< int, UidType >    m_mapSocketInfo;
+    bool                        m_bCheat;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SOCKET_ITEM_REQ, eTAG_USERCLASS );
+
 struct KEGS_SOCKET_ITEM_ACK
 {
     int                        m_iOK;

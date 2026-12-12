@@ -1365,3 +1365,105 @@ A/B/C 三表公式）或 flat `m_Stat` 路徑。本章 port 此核心並接到�
 `./build/rewrite_testclient` → **346 PASS / 0 FAIL**（P10 32 + P11 19）；
 `a1_audit` 27/0；`npx tsc --noEmit` 0；golden / art7/7 / e2e / e2e:p5 /
 e2e:field / build 全綠。
+
+## Phase 12 — sockets：裝備 stat socket 段（讀）＋ EGS_SOCKET_ITEM 插入（寫），2026-12-12
+
+原版 socket 鏈分兩側：**讀**＝`GetEquippedStat`（Inventory.cpp:2198）每件
+裝備的 socket 段（step-NEW level-linked 併入預速率 base → rate →
+instance(F) → random(F) → templet(F)；HP-rate 經 `fTotalIncHPRate`
+跨件累積、`uiHP_OnePoint=100+15*(iItemLevel-1)`）＋ common 物品的 socket
+rel 疊進 `CalcCommonItemStat`；**寫**＝`EGS_SOCKET_ITEM_REQ`
+（ClientPacket.h:4363/4369、PUT ClientPacket.cpp:6247）→
+GSUserInventory.cpp:3523 gate 鏈 → Inventory.cpp:13743 `SocketItem`
+（14 步）→ `GetResultItem`（XSLSocketItem.cpp:1036 池 lottery）→
+`Get/SetItemSocketOption`（lazy-grow）→ persist → ACK。
+
+### 真值（recon）
+
+- **OptionItemData**（socket 選項表）：kaze170 HK2014-03-13 `data036.kom`
+  → `OptionItemData.lua`（kom.py 同 CharacterStatTable 解法）→ pipe tsv
+  **`rewrite/tools/data/OptionItemData.src.tsv`**（7078 筆；STAT 序 =
+  AtkP,AtkM,DefP,DefM,HP ≠ KStat 序、REL 同序、F flags = D/P/O/L、
+  HP:x = rate）。**OVER_LAP(O)** 原版 `m_bOverlap` 僅 parse 從未 read
+  → 我們同為不 gate。
+- **SocketItemTable_TW.lua**（UTF-8 BOM）：kSocketRandom（type→group
+  lottery）192 筆＋kSocketGroup（enchant 範圍→option lottery）3574 筆。
+- **`gen_phase12.py` → `server/phase12_data.h`（12071 行）**：7078
+  SocketDataRow（stat/REL 生成端**重排 KStat HP-first** `[v4,v0,v1,
+  v2,v3]`）＋ `FindSocketData`（lower_bound）＋ SDT/MSI enum＋
+  GetSocketDataType/IsMagicStoneItemID/GetSocketCount（TWHK flag
+  resolved）。runtime 驗：511=defP+20、40706=HP rate0.03、109945→SDT1、
+  count NORMAL-w1/RARE-w2/ELITE-d2/IG_NONE→-1。
+- **GetSocketOptionStat**（XSLSocketItem.cpp:1362）：levelLinked subset
+  不符 skip、D/P gate、HP-rate 累積封頂 0.5、flat HP =
+  `(int)((rate+0.0005)*100) * uiHP_OnePoint`、stat flat =
+  `(int)(m_fX * (linked ? level+addLevel : 1))`。
+- **SocketItem 14 步**（Inventory.cpp:13743–14160／handler3523–3700）：
+  trade652→cheat16→find392→bank569→broken386→templet393→noEquip398→
+  slot bounds392→IsMagicStone395→ED394→qty395→GetResultItem roll
+  （fail=1）→扣石→SetItemSocket／SetItemQuantity／DeleteUnitItem／
+  SetUnitED→ACK{iOK,ED,itemUID,vecUpdated}。debug=1 繞過賣家門
+  （handler:831）。
+- **CalcInsertSocketCost**（:1287）：grade factor UNIQUE2.5/ELITE2.0/
+  RARE1.5/NORMAL1.0、fashion=1000×f、空 slot=(int)(price×0.01×1×f)、
+  佔用×3。
+- **GetResultItem**（:1036）：SDT→kSocketRandom group lottery→
+  kSocketGroup→fashion?20:(useLevel==0→8)→enchant range walk→option
+  Decision；result==0(BLANK)→fail。
+
+### 實作（本 Phase）
+
+- **wire8**：`KEGS_SOCKET_ITEM_REQ{m_iItemUID, m_mapSocketInfo, m_bCheat}`
+  ＋ `KEGS_SOCKET_ITEM_ACK{m_iOK, m_iED, m_iItemUID,
+  vector<KInventoryItemInfo>}`（欄序 = ClientPacket.h:4369 驗）。
+- **unitdb**：`item_socket` 表（item_uid → socket int array）＋開機
+  PRAGMA/ALTER、`ItemRow.sockets`、digit-run 解析、`SetItemSocket`。
+- **session.cpp**：anon-ns Phase12 helpers＝`AddSocketRelP12`／
+  `TempletSocketsP12`（kSockOptPool slice）／`SocketOptionStatP12`
+  （上列語意）／`SocketOptionAtP12`（**非 const lazy-grow**，bounds
+  idx∈[0,maxCount)）／`SetSocketOptionAtP12`／`CountAssignedSocketP12`／
+  `SocketRollsP12`（kSocketRandom/kSocketGroup→KLottery 一次建）／
+  `GetResultItemP12`／`CalcInsertSocketCostP12`；**`CalcCommonItemStatP11`
+  +`extraRel` 參數**（instance+templet rel 疊入 common）；
+  **`GetEquippedAddStat(add, bIsDungeon)`** 段序 = 原版（skip
+  end≤0/enchant<0/templet null/level gate → §5 base common/flat →
+  §NEW linked 預速率 → §6 rate（enchant0→1）→ §7 instance(F) → §8a
+  random(F，恒空) → §8b templet(F)；§9 set = D11-2 defer）；
+  `FillRoomUserStat` 兩呼叫點 PVP→`false`、else→`roomType==1`。
+- **`HandleSocketItem`** 全鏈＋dispatch case（CHANGE_INVENTORY_SLOT
+  case 後）＋`session.h` decl。**cheat gate**＝原 UAL_GM → 我方
+  `m_bCheat` 一律拒（ERR 16，D-note），正測走正常 RNG。
+- **socket fill**：`InvSlotFromRow`＋GET_MY_INVENTORY
+  `m_vecItemSocket=r.sockets`；ACK vec 走 InvSlotFromRow（含 sockets）。
+
+### Phase 12 defer（D12）
+
+- **D12-1** set bonus 段⑨（D11-2 維持：SetItem 三路全空）。
+- **D12-2** appraise/identify 鏈 → `m_vecRandomSocket` 恆空、§8a no-op；
+  cash-avatar `ItemTypeSocketList`。
+- **D12-3** EXPAND（EGS_SOCKET_EXPAND_ITEM；material 段 11050+ 未讀）。
+- **D12-4** pet aura／KStatIncreaseRate（`GetSocketOptionIncreaseRate`
+  僅 UserPet.cpp:205 呼叫；rate 欄原版只在 pet 路被消費）。
+- **D12-5** enchant-rate（enchant 恆 0 → rate=1）、PCBang 檢查、
+  inventory-lock guard。
+- **D12-6** level-linked（L flag）選項在 equippable 池**無 fixture**
+  （資料面 0 筆）→ 段⑦⑧b code 照 port、無 golden；OVER_LAP 原版
+  parse-only → 不 gate。
+- **D12-7** UAL_GM cheat 正測不可達 → 全部正測走正常 RNG 路徑。
+
+### Phase 12 test results (all green)
+
+`./build/rewrite_testclient` → **377 PASS / 0 FAIL**（P12 +31）。
+fixture 真值（**Item.lua `m_vecSocketOption` 糾正**：舊掃描聲稱
+30169→511／30167→40706 是錯的，Item.lua 真值 = 2601/2602 全 0
+no-op）→ 改用 **30165**（FACE3 ep19→slot13、flat def 30/30、opt2301
+HP-rate0.01）／**30177**（BODY ep20→slot14、flat atk3/3 def18/18、
+2302 rate0.02）／**30186**（ARM ep22→slot16、flat atk -15/-15
+def10/10、2306 rate0.06）：三件同裝 → HP+1305（=9×145，**共享
+fTotalIncHPRate**）、atkP/atkM −12、defP/defM +58；武器 10040201
+（RARE→2 socket、common393/535 delta 回歸）＋石 109945（qty100→98）；
+negative = 16／395／392；cost 空 slot 336、reroll ×3 = 1008；
+insert 後 equip delta 以 `phase12_data.h` 自算（rolled opt）；
+`item_socket` SQL round-trip。`a1_audit` **29/0**（wire8 納入 DECLS、
++KEGS_SOCKET_ITEM_REQ/ACK 對 x2.exe decompile）；`tsc --noEmit` 0、
+golden、art 7/7、e2e、e2e:p5、e2e:field、build 全綠。

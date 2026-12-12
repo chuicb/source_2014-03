@@ -15,6 +15,7 @@
 #include "settle.h"   // Phase 4b: rank/EXP settlement (ResultData_new.lua port)
 #include "stage_npc.h" // Phase 4c: stage NPC_GROUP lists (deviation #1)
 #include "phase9_data.h" // Phase 9: drop tables + item templets (gen_phase9)
+#include "phase12_data.h" // Phase 12: socket data + roll tables (gen_phase12)
 #include "party.h"
 #include "trade.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
@@ -1146,14 +1147,6 @@ bool Session::TryA1StubAck( const KEvent& ev )
         SendEvent( out );
         return true;
     }
-    case EGS_SOCKET_ITEM_REQ:   // socket
-    {
-        KEGS_SOCKET_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_SOCKET_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
     case EGS_IDENTIFY_ITEM_REQ:   // identify
     {
         KEGS_IDENTIFY_ITEM_ACK ack{};
@@ -1568,6 +1561,9 @@ void Session::Dispatch( KEvent& ev )
         break;
     case EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ: // GSUserInventory.cpp:760
         HandleChangeInventorySlotItem( ev );
+        break;
+    case EGS_SOCKET_ITEM_REQ:               // GSUserInventory.cpp:3523
+        HandleSocketItem( ev );
         break;
     case EGS_STATE_CHANGE_FIELD_REQ:         // GSUserField:42
         HandleStateChangeField( ev );
@@ -2897,6 +2893,7 @@ void Session::HandleGetMyInventory( KEvent& ev )
             info.m_kItemInfo.m_cEnchantLevel = (char)r.enchant;
             info.m_kItemInfo.m_sPeriod = 0;   // remaining period: none
             info.m_kItemInfo.m_cItemState = (char)r.itemState;
+            info.m_kItemInfo.m_vecItemSocket = r.sockets;  // Phase 12
             byCat[r.slotCategory][r.itemUid] = info;
         }
         for( const auto& cat : byCat )
@@ -5259,6 +5256,7 @@ KInventoryItemInfo InvSlotFromRow( const UnitDB::ItemRow& r )
     info.m_kItemInfo.m_sEndurance = (short)r.endurance;
     info.m_kItemInfo.m_ucSealData = 0;                   // never sealed
     info.m_kItemInfo.m_cEnchantLevel = (char)r.enchant;
+    info.m_kItemInfo.m_vecItemSocket = r.sockets;        // Phase 12
     info.m_kItemInfo.m_sPeriod = 0;   // remaining period: normal items = 0
     info.m_kItemInfo.m_cItemState = (char)r.itemState;
     return info;
@@ -5765,10 +5763,13 @@ int CalcHPStatP11( float fSecondJobStat, float fUnitTypeStat,
 // CXSLCharacterStatTable::CalcCommonItemStat (XSLCharacterStatTable.cpp:246):
 // A = 2nd-job class row when the class is in SECOND_CLASS (GetAData ==
 // IsSecondChangeJob) else the unit-type row; B = unit-type row; C =
-// equip-position row. Socket-added RelLevel is 0 (sockets deferred) --
-// the templet's own m_Stat_Relation_Level bytes are folded in here.
+// equip-position row. Phase 12: extraRel = kAddStatRelLevel accumulated
+// from the item's socket vectors (instance + random + templet options,
+// GetEquippedStat step 5); CalcCommonItemStat adds the templet's own
+// m_Stat_Relation_Level bytes on top (:290-295).
 bool CalcCommonItemStatP11( const Phase9::ItemTemplet& t, int unitType,
-                            int unitClass, UnitDB::StatRow& out )
+                            int unitClass, UnitDB::StatRow& out,
+                            const float* extraRel )
 {
     const Phase9::CharStatRow* b = Phase9::FindUnitTypeStat( unitType );
     const Phase9::CharStatRow* a = Phase9::FindClassStat( unitClass );
@@ -5778,16 +5779,226 @@ bool CalcCommonItemStatP11( const Phase9::ItemTemplet& t, int unitType,
     if ( a == nullptr || b == nullptr || c == nullptr )
         return false;   // original LIF-fails + skips; we drop the item
     const float d = static_cast<float>( t.useLevel );
+    const float er[5] = {
+        extraRel ? extraRel[0] : 0.f, extraRel ? extraRel[1] : 0.f,
+        extraRel ? extraRel[2] : 0.f, extraRel ? extraRel[3] : 0.f,
+        extraRel ? extraRel[4] : 0.f };
     out.hp   = CalcHPStatP11( a->hp, b->hp, c->hp, d,
-                              static_cast<float>( t.relHP ) );
+                              static_cast<float>( t.relHP ) + er[0] );
     out.atkP = CalcAtkDefStatP11( a->atkP, b->atkP, c->atkP, d,
-                                  static_cast<float>( t.relAtkP ) );
+                                  static_cast<float>( t.relAtkP ) + er[1] );
     out.atkM = CalcAtkDefStatP11( a->atkM, b->atkM, c->atkM, d,
-                                  static_cast<float>( t.relAtkM ) );
+                                  static_cast<float>( t.relAtkM ) + er[2] );
     out.defP = CalcAtkDefStatP11( a->defP, b->defP, c->defP, d,
-                                  static_cast<float>( t.relDefP ) );
+                                  static_cast<float>( t.relDefP ) + er[3] );
     out.defM = CalcAtkDefStatP11( a->defM, b->defM, c->defM, d,
-                                  static_cast<float>( t.relDefM ) );
+                                  static_cast<float>( t.relDefM ) + er[4] );
+    return true;
+}
+
+}   // namespace
+
+// KInventory::GetEquippedStat (Inventory.cpp:2198) -- Phase 12 adds the
+// socket segments. Helpers first (XSLSocketItem.cpp ports).
+namespace {
+
+// KStatRelationLevel accumulation (GetAndAddStatRelationLevel :2157):
+// every non-zero option id folds its m_kStatRelLVData into rel.
+void AddSocketRelP12( const std::vector<int>& vec, float rel[5] )
+{
+    for( int id : vec )
+    {
+        if( id <= 0 )
+            continue;
+        const Phase12::SocketDataRow* sd = Phase12::FindSocketData( id );
+        if( sd == nullptr )
+            continue;
+        for( int i = 0; i < 5; ++i )
+            rel[i] += sd->rel[i];
+    }
+}
+
+// Templet m_vecSocketOption as an id vector (ItemTemplet.sockOptOff).
+std::vector<int> TempletSocketsP12( const Phase9::ItemTemplet& t )
+{
+    std::vector<int> v;
+    if( t.sockOptOff >= 0 && t.nSockOpt > 0 )
+    {
+        const int32_t* p = Phase9::kSockOptPool + t.sockOptOff;
+        v.assign( p, p + t.nSockOpt );
+    }
+    return v;
+}
+
+// CXSLSocketItem::GetSocketOptionStat (XSLSocketItem.cpp:1362): the
+// levelLinked flag selects the subset, DungeonOnly/PVPOnly gate, the
+// HP-rate 0.5 cap + flat HP conversion (SERV_USE_PERCENT_IN_OPTION_DATA)
+// and the per-stat (int) casts. itemLevel = the original iItemLevel
+// (UseLevel<1 -> unit level); uiHP_OnePoint is recomputed from it inside
+// exactly like :1377-1383 (UPHP_INIT 100 + 15*(level-1)).
+UnitDB::StatRow SocketOptionStatP12( const std::vector<int>& vec,
+                                     bool bIsDungeon,
+                                     float& fTotalIncHPRate,
+                                     int itemLevel, bool levelLinked )
+{
+    UnitDB::StatRow out{};
+    const int uiHP_OnePoint =
+        ( itemLevel <= 0 ) ? 0 : 100 + 15 * ( itemLevel - 1 );
+    for( int id : vec )
+    {
+        if( id == 0 )
+            continue;
+        const Phase12::SocketDataRow* sd = Phase12::FindSocketData( id );
+        if( sd == nullptr )
+            continue;   // original: bSuccess = false, keeps going
+        if( levelLinked != ( sd->levelLinked != 0 ) )
+            continue;
+        if( sd->dungeonOnly && !bIsDungeon )
+            continue;
+        if( sd->pvpOnly && bIsDungeon )
+            continue;
+        float fInc = sd->incHP;
+        if( fTotalIncHPRate + fInc > 0.5f )
+            fInc = 0.5f - fTotalIncHPRate;
+        fTotalIncHPRate += fInc;
+        const int iIncRate = static_cast<int>( ( fInc + 0.0005f ) * 100 );
+        out.hp += static_cast<int>( iIncRate * uiHP_OnePoint );
+        const int mult = sd->levelLinked ? ( itemLevel + sd->addLevel ) : 1;
+        out.hp   += static_cast<int>( sd->stat[0] * mult );
+        out.atkP += static_cast<int>( sd->stat[1] * mult );
+        out.atkM += static_cast<int>( sd->stat[2] * mult );
+        out.defP += static_cast<int>( sd->stat[3] * mult );
+        out.defM += static_cast<int>( sd->stat[4] * mult );
+    }
+    return out;
+}
+
+// KInventoryItem socket-vector semantics (InventoryItem.cpp:1939/:3807):
+// bounds against GetSocketCount(grade,type)+expanded, then lazy-grow with
+// zeros up to the index -- GetItemSocketOption itself grows a fresh
+// item's empty vector before reading (InventoryItem.cpp:1955-1966).
+bool SocketOptionAtP12( std::vector<int>& vec, int idx,
+                        int maxCount, int& out )
+{
+    if( idx < 0 || idx >= maxCount )
+        return false;
+    while( static_cast<int>( vec.size() ) <= idx )
+        vec.push_back( 0 );
+    out = vec[idx];
+    return true;
+}
+
+void SetSocketOptionAtP12( std::vector<int>& vec, int idx, int maxCount,
+                           int value )
+{
+    while( static_cast<int>( vec.size() ) <= idx )
+        vec.push_back( 0 );
+    vec[idx] = value;
+}
+
+int CountAssignedSocketP12( const std::vector<int>& vec )
+{
+    int n = 0;
+    for( int v : vec )
+        if( v > 0 )
+            ++n;
+    return n;
+}
+
+// KLottery tables from SocketItemTable (AddSocketRandomData /
+// AddSocketGroup): type -> group lottery; group -> (enchant range) ->
+// option lottery. Built once (Lot helpers live above, Phase 9).
+struct SocketRollTables
+{
+    std::map<int, Lot> random;
+    std::map<int, std::map<std::pair<int, int>, Lot>> group;
+};
+
+const SocketRollTables& SocketRollsP12()
+{
+    static const SocketRollTables tables = [] {
+        SocketRollTables t;
+        for( const auto& r : Phase12::kSocketRandom )
+            LotAdd( t.random[r.type], r.group, r.rate );
+        for( const auto& r : Phase12::kSocketGroup )
+            LotAdd( t.group[r.group][{ r.beginLv, r.endLv }],
+                    r.option, r.rate );
+        return t;
+    }();
+    return tables;
+}
+
+// CXSLSocketItem::GetResultItem (XSLSocketItem.cpp:1036): stone ->
+// SDT -> group lottery -> enchant range holding iEnchantLevel -> option
+// lottery. Fashion pins the range to MAX_ENCHANT_LEVEL (20); PVP_S2_1:
+// non-fashion UseLevel==0 items pin to 8. iPeriodType is vestigial in
+// the original body (kept for signature parity).
+bool GetResultItemP12( int stoneId, int itemType, int periodType,
+                       int useLevel, bool fashion, int enchantLevel,
+                       int& outOption )
+{
+    (void)periodType;
+    outOption = 0;
+    const int sdt = Phase12::GetSocketDataType( stoneId, itemType );
+    if( sdt == Phase12::SDT_NONE )
+        return false;
+    const SocketRollTables& t = SocketRollsP12();
+    auto itR = t.random.find( sdt );
+    if( itR == t.random.end() )
+        return false;
+    const int groupId = LotDecide( itR->second );
+    if( groupId < 0 )
+        return false;
+    auto itG = t.group.find( groupId );
+    if( itG == t.group.end() )
+        return false;
+    if( fashion )
+        enchantLevel = 20;              // CXSLEnchantItemManager::MAX
+    else if( useLevel == 0 )
+        enchantLevel = 8;               // SERV_2012_PVP_SEASON2_1
+    for( const auto& kv : itG->second )   // ascending (begin,end)
+    {
+        if( enchantLevel < kv.first.first || enchantLevel > kv.first.second )
+            continue;
+        outOption = LotDecide( kv.second );
+        break;
+    }
+    return outOption != 0;   // KLotterySameProb::CASE_BLANK == 0
+}
+
+// CXSLSocketItem::CalcInsertSocketCost (XSLSocketItem.cpp:1287): grade
+// factor from the MAGIC STONE templet; fashion = flat 1000*factor else
+// price*0.01*count*factor (count 0 -> 1); occupied slot x3.
+bool CalcInsertSocketCostP12( int itemId, int stoneId, int assignedCount,
+                              bool emptySlot, int& cost )
+{
+    cost = 0;
+    const Phase9::ItemTemplet* t = Phase9::FindItem( itemId );
+    const Phase9::ItemTemplet* stone = Phase9::FindItem( stoneId );
+    if( t == nullptr || stone == nullptr )
+        return false;
+    double factor = 0.0;
+    switch( stone->itemGrade )
+    {
+    case Phase12::IG_UNIQUE: factor = 2.5; break;
+    case Phase12::IG_ELITE:  factor = 2.0; break;
+    case Phase12::IG_RARE:   factor = 1.5; break;
+    case Phase12::IG_NORMAL: factor = 1.0; break;
+    default: return false;   // IG_NONE / IG_LOW (original logs + false)
+    }
+    if( t->fashion )
+    {
+        cost = static_cast<int>( 1000.0 * factor );
+        if( !emptySlot )
+            cost *= 3;
+        return true;
+    }
+    if( assignedCount == 0 )
+        assignedCount = 1;
+    cost = static_cast<int>( ( static_cast<double>( t->price ) * 0.01 ) *
+                             assignedCount * factor );
+    if( !emptySlot )
+        cost *= 3;
     return true;
 }
 
@@ -5796,8 +6007,12 @@ bool CalcCommonItemStatP11( const Phase9::ItemTemplet& t, int unitType,
 // KInventory::GetEquippedStat (Inventory.cpp:2198) over this unit's
 // ST_E_EQUIP rows: skip rules (endurance / broken / level gate), flat
 // m_Stat path vs common-item CalcCommonItemStat path, enchant rate = 1
-// (enchant always 0 in the rewrite). Sockets/sets deferred.
-bool Session::GetEquippedAddStat( UnitDB::StatRow& add )
+// (enchant always 0 in the rewrite), then the Phase 12 socket segments:
+// step 5 socket rel + common path, step-NEW templet level-linked options
+// into the pre-rate base, step 7 instance sockets, 8a random sockets
+// (empty -- appraisal deferred), 8b templet non-linked options.
+// Set bonus (step 9) stays deferred (D11-2).
+bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
 {
     add = UnitDB::StatRow{};
     if ( m_unitDB == nullptr )
@@ -5806,6 +6021,8 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add )
     if ( !m_unitDB->GetUnitItems( m_charUID, rows ) )
         return false;
     const int unitType = Phase9::UnitClassToUnitType( m_charClass );
+    // GSUserFunction.cpp:12177/:12230 -- one accumulator per fill.
+    float fTotalIncHPRate = 0.0f;
     for ( const UnitDB::ItemRow& row : rows )
     {
         if ( row.slotCategory != Phase9::ST_E_EQUIP )
@@ -5824,10 +6041,20 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add )
             continue;
         if ( m_charLevel < t->useLevel )   // level gate (:2266)
             continue;
+        // item level for every socket segment: UseLevel<1 -> unit level
+        const int itemLevel =
+            ( t->useLevel < 1 ) ? m_charLevel : t->useLevel;
+        const std::vector<int> templetSockets = TempletSocketsP12( *t );
+
         UnitDB::StatRow item{};
         if ( t->isCommon )
         {
-            if ( !CalcCommonItemStatP11( *t, unitType, m_charClass, item ) )
+            // step 5: socket rel from instance + random + templet vectors
+            float sockRel[5] = { 0.f, 0.f, 0.f, 0.f, 0.f };
+            AddSocketRelP12( row.sockets, sockRel );
+            AddSocketRelP12( templetSockets, sockRel );   // random empty
+            if ( !CalcCommonItemStatP11( *t, unitType, m_charClass, item,
+                                         sockRel ) )
                 continue;
         }
         else
@@ -5838,13 +6065,48 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add )
             item.defP = static_cast<int>( t->statDefP );
             item.defM = static_cast<int>( t->statDefM );
         }
-        // enchant rate: GetEnchantRate(enchant) -- level 0 is the identity
-        // and non-zero enchant levels are unreachable (D-note).
+        // step-NEW (SERV_2012_PVP_SEASON2_1): templet level-linked
+        // options fold into the pre-rate base stat.
+        {
+            const UnitDB::StatRow s = SocketOptionStatP12(
+                templetSockets, bIsDungeon, fTotalIncHPRate, itemLevel,
+                true );
+            item.hp += s.hp;   item.atkP += s.atkP; item.atkM += s.atkM;
+            item.defP += s.defP; item.defM += s.defM;
+        }
+        // step 6: enchant rate -- level 0 is the identity and non-zero
+        // enchant levels are unreachable (D-note, same as Phase 11).
         add.hp   += item.hp;
         add.atkP += item.atkP;
         add.atkM += item.atkM;
         add.defP += item.defP;
         add.defM += item.defM;
+
+        // step 7: instance sockets (level-linked options do not apply)
+        {
+            const UnitDB::StatRow s = SocketOptionStatP12(
+                row.sockets, bIsDungeon, fTotalIncHPRate, itemLevel,
+                false );
+            add.hp += s.hp;   add.atkP += s.atkP; add.atkM += s.atkM;
+            add.defP += s.defP; add.defM += s.defM;
+        }
+        // step 8a: random sockets -- m_vecRandomSocket stays empty until
+        // the item-evaluation (appraisal) flow ships (D-note).
+        {
+            static const std::vector<int> kNoRandom;
+            const UnitDB::StatRow s = SocketOptionStatP12(
+                kNoRandom, bIsDungeon, fTotalIncHPRate, itemLevel, false );
+            add.hp += s.hp;   add.atkP += s.atkP; add.atkM += s.atkM;
+            add.defP += s.defP; add.defM += s.defM;
+        }
+        // step 8b: templet non-linked options
+        {
+            const UnitDB::StatRow s = SocketOptionStatP12(
+                templetSockets, bIsDungeon, fTotalIncHPRate, itemLevel,
+                false );
+            add.hp += s.hp;   add.atkP += s.atkP; add.atkM += s.atkM;
+            add.defP += s.defP; add.defM += s.defM;
+        }
     }
     return true;
 }
@@ -5880,7 +6142,7 @@ void Session::FillRoomUserStat( KStat& out, int roomType,
             return;
         }
         UnitDB::StatRow eq{};
-        GetEquippedAddStat( eq );
+        GetEquippedAddStat( eq, false /* PVP: bIsDungeonRoom = false */ );
         // (int)(lv1) + (int)((base - lv1) * 0.1f) per stat -- the
         // original subtracts in int first, then resizes.
         out.m_iAtkPhysic = lv1.atkP + static_cast<int>(
@@ -5914,12 +6176,245 @@ void Session::FillRoomUserStat( KStat& out, int roomType,
     }
 
     UnitDB::StatRow eq{};
-    GetEquippedAddStat( eq );
+    // RT_DUNGEON = 1 (every other room type uses the dungeon-style plain
+    // fill here, so DungeonOnly options apply like the original rooms).
+    GetEquippedAddStat( eq, roomType == 1 );
     out.m_iBaseHP    = base.hp + eq.hp;
     out.m_iAtkPhysic = base.atkP + eq.atkP;
     out.m_iAtkMagic  = base.atkM + eq.atkM;
     out.m_iDefPhysic = base.defP + eq.defP;
     out.m_iDefMagic  = base.defM + eq.defM;
+}
+
+// EGS_SOCKET_ITEM_REQ -- GSUserInventory.cpp:3523 IMPL_ON_FUNC + KInventory::
+// SocketItem (Inventory.cpp:13743) as one synchronous pass (the original's
+// DBE round-trip is in-process here): validate -> roll (GetResultItem) ->
+// persist sockets / stone quantity / ED -> ACK. NetError ordinals from
+// NetError_def.h (flat enum, 1367 entries: ERR_VERIFY_12=16,
+// ERR_UNKNOWN=1, ERR_ITEM_14=652, ERR_RESTORE_ITEM_06=386,
+// ERR_SOCKET_ITEM_00..06=392..398, ERR_BANK_01=569).
+void Session::HandleSocketItem( KEvent& ev )
+{
+    if( !CheckState( "SOCKET_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_SOCKET_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] SOCKET_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, int ed ) {
+        KEGS_SOCKET_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_iED = ed;
+        ack.m_iItemUID = req.m_iItemUID;   // original leaves it unset on
+                                            // error paths (client reads
+                                            // m_iOK first) -- we echo it
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_SOCKET_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    // :3534 trade / personal-shop gate (no personal shop modelled ->
+    // m_tradeUID only) -> ERR_ITEM_14.
+    if( m_tradeUID != 0 )
+    {
+        reply( 652, 0 );
+        return;
+    }
+    // :3544 cheat sockets need UAL_GM; no auth levels are modelled, so
+    // the cheat path is always rejected (D-note) -> ERR_VERIFY_12.
+    if( req.m_bCheat )
+    {
+        reply( 16, 0 );
+        return;
+    }
+    // :3560 inventory lock (SERV_INVENTORY_LOCK): lock state unmodelled,
+    // the gate passes (D-note).
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, 0 );
+        return;
+    }
+    auto findRow = [&]( int64_t uid ) -> UnitDB::ItemRow* {
+        for( auto& r : rows )
+            if( r.itemUid == uid )
+                return &r;
+        return nullptr;
+    };
+
+    // steps 1-6 (Inventory.cpp:13789-13857)
+    UnitDB::ItemRow* target = findRow( req.m_iItemUID );
+    if( target == nullptr )
+    {
+        reply( 392, 0 );   // ERR_SOCKET_ITEM_00
+        return;
+    }
+    if( target->slotCategory == Phase9::ST_BANK )
+    {
+        reply( 569, 0 );   // ERR_BANK_01
+        return;
+    }
+    if( target->enchant < 0 )
+    {
+        reply( 386, 0 );   // ERR_RESTORE_ITEM_06 (broken item)
+        return;
+    }
+    const Phase9::ItemTemplet* t = Phase9::FindItem( target->itemId );
+    if( t == nullptr )
+    {
+        reply( 393, 0 );   // ERR_SOCKET_ITEM_01
+        return;
+    }
+    if( t->noEquip )
+    {
+        reply( 398, 0 );   // ERR_SOCKET_ITEM_06
+        return;
+    }
+    const int maxCount =
+        Phase12::GetSocketCount( t->itemGrade, t->itemType );
+    // SC_NONE = -1: SocketOptionAtP12 rejects every index (original
+    // bounds check iSocketIndex >= iMaxSocketCount).
+
+    // steps 7-9: cost pass (Inventory.cpp:13914-13997)
+    const int assigned = CountAssignedSocketP12( target->sockets );
+    std::map<int64_t, int> require;
+    int total = 0;
+    for( const auto& kv : req.m_mapSocketInfo )
+    {
+        ++require[kv.second];
+        int stoneId = 0;
+        if( const UnitDB::ItemRow* s = findRow( kv.second ) )
+            stoneId = s->itemId;   // missing stone -> 0 -> not a stone
+        if( !Phase12::IsMagicStoneItemID( stoneId ) )
+        {
+            reply( 395, 0 );   // ERR_SOCKET_ITEM_03
+            return;
+        }
+        int opt = 0;
+        if( !SocketOptionAtP12( target->sockets, kv.first, maxCount, opt ) )
+        {
+            reply( 392, 0 );   // ERR_SOCKET_ITEM_00 (bad slot index)
+            return;
+        }
+        int cost = 0;
+        if( !CalcInsertSocketCostP12( target->itemId, stoneId, assigned,
+                                      opt == 0, cost ) )
+        {
+            reply( 395, 0 );   // ERR_SOCKET_ITEM_03
+            return;
+        }
+        total += cost;
+    }
+    UnitDB::UnitRow urow{};
+    if( !m_unitDB->GetUnit( m_charUID, m_loggedInUid, urow ) )
+    {
+        reply( 1, 0 );
+        return;
+    }
+    if( urow.ed < total )
+    {
+        reply( 394, 0 );   // ERR_SOCKET_ITEM_02 (not enough fee)
+        return;
+    }
+
+    // step 10: stone quantities (Inventory.cpp:14006) -> ERR_SOCKET_ITEM_03
+    for( const auto& kv : require )
+    {
+        const UnitDB::ItemRow* s = findRow( kv.first );
+        if( s == nullptr || s->quantity < kv.second )
+        {
+            reply( 395, 0 );
+            return;
+        }
+    }
+
+    // step 11: roll + install (Inventory.cpp:14026-14075)
+    std::vector<int> finalSockets = target->sockets;
+    for( const auto& kv : req.m_mapSocketInfo )
+    {
+        const UnitDB::ItemRow* s = findRow( kv.second );
+        int result = 0;
+        if( !GetResultItemP12( s->itemId, t->itemType, t->periodType,
+                               t->useLevel, t->fashion, target->enchant,
+                               result ) )
+        {
+            reply( 1, 0 );   // ERR_UNKNOWN (original falls through with
+                             // its initial SET_ERROR)
+            return;
+        }
+        SetSocketOptionAtP12( finalSockets, kv.first, maxCount, result );
+    }
+    target->sockets = std::move( finalSockets );
+
+    // step 13: consume the stones (DR_SOCKET_MAGIC_STONE; delete at 0)
+    std::vector<UnitDB::ItemRow*> consumed;
+    for( const auto& kv : require )
+    {
+        UnitDB::ItemRow* s = findRow( kv.first );
+        s->quantity -= kv.second;
+        consumed.push_back( s );
+    }
+
+    // handler-side ED fee (GSUserInventory:3620 m_iED -= iED)
+    const int64_t newED = urow.ed - total;
+
+    // persist (the original's DBE_SOCKET_ITEM_REQ round-trip)
+    bool persist = m_unitDB->SetItemSocket( m_charUID, req.m_iItemUID,
+                                            target->sockets );
+    for( UnitDB::ItemRow* s : consumed )
+    {
+        if( s->quantity <= 0 )
+            persist = m_unitDB->DeleteUnitItem( m_charUID, s->itemUid ) &&
+                      persist;
+        else
+            persist = m_unitDB->SetItemQuantity( m_charUID, s->itemUid,
+                                                 s->quantity ) && persist;
+    }
+    persist = m_unitDB->SetUnitED( m_charUID, m_loggedInUid, newED ) &&
+              persist;
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] SOCKET_ITEM persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, 0 );   // original rolls back qty/ED on DBE failure
+        return;
+    }
+
+    // ACK (DBE_SOCKET_ITEM_ACK:3697): OK + ED after fee + updated rows
+    KEGS_SOCKET_ITEM_ACK ack{};
+    ack.m_iOK = 0;
+    ack.m_iED = static_cast<int>( newED );
+    ack.m_iItemUID = req.m_iItemUID;
+    ack.m_vecInventorySlotInfo.push_back( InvSlotFromRow( *target ) );
+    for( const auto& kv : require )
+    {
+        const UnitDB::ItemRow* s = findRow( kv.first );
+        if( s->quantity > 0 )
+            ack.m_vecInventorySlotInfo.push_back( InvSlotFromRow( *s ) );
+        else
+            ack.m_vecInventorySlotInfo.push_back(
+                InvSlotEmpty( s->slotCategory, s->slotId ) );
+    }
+    KEvent o;
+    o.SetData( PI_GS_USER, nullptr, EGS_SOCKET_ITEM_ACK, ack );
+    SendEvent( o );
+    fprintf( stderr,
+             "[sess %llu] SOCKET_ITEM ok uid=%lld slots=%zu cost=%d"
+             " ed=%lld->%lld sock0=%d\n",
+             (unsigned long long)m_id, (long long)req.m_iItemUID,
+             req.m_mapSocketInfo.size(), total, (long long)urow.ed,
+             (long long)newED,
+             target->sockets.empty() ? -1 : target->sockets[0] );
 }
 
 // EGS_CHANGE_DUNGEON_DIFFICULTY_REQ (typedef int, room UI, host only) ->

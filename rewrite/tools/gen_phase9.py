@@ -303,6 +303,14 @@ def parse_item_templets(item_lua, wanted):
                 mm = re.search(rf"{key}\s*=\s*(\d+)", rm.group(1))
                 if mm:
                     rel[dst] = int(mm.group(1))
+        # Phase 12: m_ItemGrade (absent -> IG_NORMAL, the
+        # LUA_GET_VALUE_ENUM default in XSLItemManager.cpp:166) and the
+        # templet's built-in socket options (m_vecSocketOption).
+        grade = gsym("m_ItemGrade", "IG_NORMAL")
+        sock_opt = []
+        som = re.search(r"SOCKET_OPTION\s*=\s*\{([^}]*)\}", block)
+        if som:
+            sock_opt = [int(x) for x in re.findall(r"-?\d+", som.group(1))]
         out[iid] = {
             "price": gi("m_Price", 0),
             "quantity": gi("m_Quantity", 0),
@@ -322,6 +330,9 @@ def parse_item_templets(item_lua, wanted):
             "stat": stat,
             "rel": rel,
             "isCommon": any(rel.values()),
+            # Phase 12
+            "grade": grade,
+            "sockOpt": sock_opt,
         }
     return out
 
@@ -438,6 +449,8 @@ def main():
     uc_enum = parse_enum("KncWX2Server/Common/X2Data/XSLUnit.h", "UNIT_CLASS")
     usecond_enum = parse_enum("KncWX2Server/Common/X2Data/XSLItem.h",
                               "USE_CONDITION")
+    ig_enum = parse_enum("KncWX2Server/Common/X2Data/XSLItem.h",
+                         "ITEM_GRADE")   # Phase 12: socket cost/count grade
     down_pairs, base_pairs, type_pairs = parse_class_maps()
     # Phase 11: CXSLCharacterStatTable data (HK 2014-03-13 client).
     char_stat = parse_char_stat_table(args.char_stat_lua,
@@ -510,6 +523,11 @@ def main():
     L.append("    uint8_t relDefP;")
     L.append("    uint8_t relDefM;")
     L.append("    bool isCommon;      // any rel != 0 (XSLItemManager:322)")
+    # Phase 12: socket fields -- m_ItemGrade (GetSocketCount / cost factor)
+    # and the templet's built-in m_vecSocketOption (GetEquippedStat 8b).
+    L.append("    uint8_t itemGrade;  // IG_* (absent -> IG_NORMAL, parser default)")
+    L.append("    int32_t sockOptOff; // offset into kSockOptPool (-1 = none)")
+    L.append("    int8_t nSockOpt;    // length of the templet socket-option list")
     L.append("};")
     L.append("")
 
@@ -692,6 +710,23 @@ def main():
 
     # item templets (sorted by id)
     L.append("// Item.lua templet subset for items reachable from drops + shop.")
+    # Phase 12: flat pool of templet socket-option lists (m_vecSocketOption),
+    # referenced from ItemTemplet.sockOptOff / nSockOpt.
+    sock_pool = []
+    sock_off = {}
+    for iid in sorted(templets):
+        opts = templets[iid]["sockOpt"]
+        if not opts:
+            continue
+        sock_off[iid] = len(sock_pool)
+        sock_pool.extend(opts)
+    L.append("inline const int32_t kSockOptPool[] = {")
+    for i in range(0, len(sock_pool), 16):
+        L.append("    " + ", ".join(str(v) for v in sock_pool[i:i + 16]) + ",")
+    if not sock_pool:
+        L.append("    0,")
+    L.append("};")
+    L.append("")
     L.append("inline const ItemTemplet Items[] = {")
     for iid in sorted(templets):
         t = templets[iid]
@@ -707,6 +742,11 @@ def main():
                                 ("unitClass", t["unitClass"], uc_enum)):
             if sym not in table:
                 sys.exit(f"item {iid}: unknown {key} symbol {sym!r}")
+        if t["grade"] not in ig_enum:
+            sys.exit(f"item {iid}: unknown itemGrade symbol {t['grade']!r}")
+        ig = ig_enum[t["grade"]]
+        soff = sock_off.get(iid, -1)
+        sn = len(t["sockOpt"]) if soff >= 0 else 0
         fl = lambda b: "true" if b else "false"
         s, r = t["stat"], t["rel"]
         L.append(
@@ -717,7 +757,8 @@ def main():
             f" {s['hp']:g}, {s['atkP']:g}, {s['atkM']:g},"
             f" {s['defP']:g}, {s['defM']:g},"
             f" {r['hp']}, {r['atkP']}, {r['atkM']}, {r['defP']},"
-            f" {r['defM']}, {fl(t['isCommon'])} }},")
+            f" {r['defM']}, {fl(t['isCommon'])},"
+            f" {ig}, {soff}, {sn} }},")
     L.append("};")
     L.append("")
 

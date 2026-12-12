@@ -1157,6 +1157,21 @@ SERIALIZE_DEFINE_GET( KEGS_ENCHANT_ITEM_ACK, obj, ks )
     ;
 }
 
+SERIALIZE_DEFINE_PUT( KEGS_SOCKET_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iItemUID )
+        && ks.Put( obj. m_mapSocketInfo )
+        && ks.Put( obj. m_bCheat )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SOCKET_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iItemUID )
+        && ks.Get( obj. m_mapSocketInfo )
+        && ks.Get( obj. m_bCheat )
+    ;
+}
+
 SERIALIZE_DEFINE_PUT( KEGS_SOCKET_ITEM_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )

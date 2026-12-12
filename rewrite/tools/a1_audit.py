@@ -25,11 +25,11 @@ import sys
 EXE = '/tmp/a1/x2.exe.c'
 OURS = '/home/user/source_2014-03/rewrite/server'
 DECLS = [OURS + '/' + f for f in
-         ('packets.h', 'event.h', 'wire7.h', 'wire6.h', 'wire5.h',
-          'wire4.h', 'wire3.h')]
+         ('packets.h', 'event.h', 'wire8.h', 'wire7.h', 'wire6.h',
+          'wire5.h', 'wire4.h', 'wire3.h')]
 SRCS = [OURS + '/' + f for f in
-        ('packets.cpp', 'event.cpp', 'wire7.cpp', 'wire6.cpp', 'wire5.cpp',
-         'wire4.cpp', 'wire3.cpp')]
+        ('packets.cpp', 'event.cpp', 'wire8.cpp', 'wire7.cpp', 'wire6.cpp',
+         'wire5.cpp', 'wire4.cpp', 'wire3.cpp')]
 
 A1_STRUCTS = [
     'KAccountInfo', 'KAccountOption', 'KAccountBlockInfo',
@@ -47,6 +47,8 @@ A1_STRUCTS = [
     'KEGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK',
     'KEGS_GET_CHANNEL_LIST_REQ', 'KEGS_GET_CHANNEL_LIST_ACK',
     'KEGS_SELECT_UNIT_REQ', 'KEGS_SELECT_UNIT_ACK',
+    # Phase 12: socket insert (ClientPacket.h:4363/4369, cpp:6247)
+    'KEGS_SOCKET_ITEM_REQ', 'KEGS_SOCKET_ITEM_ACK',
 ]
 
 # Manually triaged mismatches (2026-12-11 full-surface run). Every entry

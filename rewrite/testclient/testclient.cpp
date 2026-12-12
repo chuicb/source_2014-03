@@ -30,6 +30,7 @@
 #include "wire8.h"    // Phase 4b: KEGS_UPDATE_UNIT_INFO_NOT
 #include "wire5.h"
 #include "wire7.h"    // Phase 7: ChannelServer ECH_* types
+#include "phase12_data.h"   // Phase 12: SocketData for socket goldens
 #include "third_party/sqlite/sqlite3.h"
 
 using namespace KncSecurity;
@@ -3154,6 +3155,389 @@ static void Test_P11_Stat()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 12: EGS_SOCKET_ITEM_REQ (insert socket).
+static std::string P12_SqlSocket( const char* nick, int itemId )
+{
+    sqlite3* db = nullptr;
+    if( sqlite3_open( "elsword.db", &db ) != SQLITE_OK )
+        return "?";
+    std::string out;
+    sqlite3_stmt* st = nullptr;
+    if( sqlite3_prepare_v2( db,
+            "SELECT item_socket FROM unit_items WHERE item_id=? AND unit_uid="
+            "(SELECT unit_uid FROM units WHERE nick=?)", -1, &st,
+            nullptr ) == SQLITE_OK )
+    {
+        sqlite3_bind_int( st, 1, itemId );
+        sqlite3_bind_text( st, 2, nick, -1, SQLITE_TRANSIENT );
+        if( sqlite3_step( st ) == SQLITE_ROW )
+        {
+            const char* s = (const char*)sqlite3_column_text( st, 0 );
+            out = s ? s : "";
+        }
+        sqlite3_finalize( st );
+    }
+    sqlite3_close( db );
+    return out;
+}
+
+// GetSocketOptionStat port: expected stat delta for one socket option list
+// (levelLinked=false for every weapon-pool option at enchant 4 -- verified
+// against the generated tables -- and dungeon/pvp gates all clear).
+struct P12Delta { long hp, atkP, atkM, defP, defM; };
+static P12Delta P12_SocketDelta( const std::vector<int>& vec, bool dungeon,
+                                 int itemLevel, float& hpRate )
+{
+    P12Delta d{ 0, 0, 0, 0, 0 };
+    const int hpOne = itemLevel <= 0 ? 0 : 100 + 15 * ( itemLevel - 1 );
+    for( int id : vec )
+    {
+        if( id == 0 )
+            continue;
+        const Phase12::SocketDataRow* sd = Phase12::FindSocketData( id );
+        if( !sd )
+            continue;
+        if( sd->dungeonOnly && !dungeon )
+            continue;
+        if( sd->pvpOnly && dungeon )
+            continue;
+        float inc = sd->incHP;
+        if( hpRate + inc > 0.5f )
+            inc = 0.5f - hpRate;
+        hpRate += inc;
+        d.hp += (long)(int)( ( inc + 0.0005f ) * 100 ) * hpOne;
+        const int mult = sd->levelLinked ? itemLevel + sd->addLevel : 1;
+        d.hp   += (long)(int)( sd->stat[0] * mult );
+        d.atkP += (long)(int)( sd->stat[1] * mult );
+        d.atkM += (long)(int)( sd->stat[2] * mult );
+        d.defP += (long)(int)( sd->stat[3] * mult );
+        d.defM += (long)(int)( sd->stat[4] * mult );
+    }
+    return d;
+}
+
+// Phase 12 acceptance (fixtures verified against the client Item.lua
+// m_vecSocketOption + OptionItemData):
+//   shop carries no socket-option items -> every item is bought through the
+//   m_bDebug gate; weapon 10040201 (RARE -> 2 sockets, common stats 393/535),
+//   stone 109945 (PT_QUANTITY=100), accessories 30165 (FACE3, flat def 30/30
+//   + option 2301 HP rate 0.01), 30177 (BODY, flat atk 3/3 def 18/18 +
+//   2302 rate 0.02) and 30186 (ARM, flat atk -15/-15 def 10/10 + 2306 rate
+//   0.06). All three equippable at unit level 4 (useLevel 0) -> hpOnePoint
+//   = 145; combined socket HP = (1+2+6)*145 = 1305 through the shared
+//   fTotalIncHPRate accumulator. (Templet options 2601/2602 on the old
+//   30169/30167 fixtures are all-zero no-ops -- verified from Item.lua.)
+static void Test_P12_Sockets()
+{
+    printf( "\n[P12] socket insert (EGS_SOCKET_ITEM_REQ) + socket stat\n" );
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid = "
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    P5_SqlExec( "UPDATE units SET exp=3900 WHERE nick='Villager1';" );
+    // P5b leaves ed=950; the insert chain costs 336 + 1008 (occupied slot
+    // x3) -> top up so both rolls clear the ED gate (394 otherwise).
+    P5_SqlExec( "UPDATE units SET ed=100000 WHERE nick='Villager1';" );
+
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P12 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P12 field + unit uid" );
+
+    // --- buy: weapon + stone + two accessories (debug gate, price 0) ---
+    KEGS_BUY_ED_ITEM_REQ buy{};
+    buy.m_bDebug = true;
+    buy.m_sPeriod = 0;
+    buy.m_mapItem[10040201] = 1;   // RARE weapon, 2 sockets
+    buy.m_mapItem[109945] = 1;     // magic stone, qty 100
+    // accessory fixtures (verified against Item.lua m_vecSocketOption):
+    // 30165 FACE3 ep19->slot13: flat defP/defM 30 + opt2301 HP rate 0.01
+    // 30177 BODY  ep20->slot14: flat atk 3/3 def 18/18 + opt2302 rate 0.02
+    // 30186 ARM   ep22->slot16: flat atk -15/-15 def 10/10 + opt2306 0.06
+    buy.m_mapItem[30165] = 1;
+    buy.m_mapItem[30177] = 1;
+    buy.m_mapItem[30186] = 1;
+    {
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P12 BUY ack" );
+        KEGS_BUY_ED_ITEM_ACK b_ack;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        ks.Get( b_ack );
+        ks.EndReading();
+        CHECK( b_ack.m_iOK == 0 &&
+               b_ack.m_vecInventorySlotInfo.size() == 5,
+               "P12 BUY vec==5" );
+        const long long ed0 = b_ack.m_iED;
+        long long uidW = -1, uidS = -1, uidA = -1, uidB = -1, uidC = -1;
+        int wC = -1, sC = -1, aC = -1, bC = -1, cC = -1;
+        int wS = -1, aS = -1, bS = -1, cS = -1;
+        for( const auto& it : b_ack.m_vecInventorySlotInfo )
+        {
+            switch( it.m_kItemInfo.m_iItemID )
+            {
+            case 10040201:
+                uidW = it.m_iItemUID; wC = it.m_cSlotCategory;
+                wS = it.m_sSlotID; break;
+            case 109945:
+                uidS = it.m_iItemUID; sC = it.m_cSlotCategory; break;
+            case 30165:
+                uidA = it.m_iItemUID; aC = it.m_cSlotCategory;
+                aS = it.m_sSlotID; break;
+            case 30177:
+                uidB = it.m_iItemUID; bC = it.m_cSlotCategory;
+                bS = it.m_sSlotID; break;
+            case 30186:
+                uidC = it.m_iItemUID; cC = it.m_cSlotCategory;
+                cS = it.m_sSlotID; break;
+            default: break;
+            }
+        }
+        // SuitableCategory: weapon->1, accessory->2, special->4; map order
+        // (30165 < 30177 < 30186) -> accessory slots (2,0)/(2,1)/(2,2).
+        CHECK( uidW > 0 && uidS > 0 && uidA > 0 && uidB > 0 && uidC > 0 &&
+               wC == 1 && sC == 4 && aC == 2 && bC == 2 && cC == 2 &&
+               wS == 0 && aS == 0 && bS == 1 && cS == 2,
+               "P12 BUY rows (cats 1/4/2/2/2, slots 0/0/0/1/2)" );
+
+        // --- socket request helper ---
+        auto sockReq = [&]( int64_t target, int slot, int64_t stone,
+                            bool cheat,
+                            KEGS_SOCKET_ITEM_ACK& out ) -> bool {
+            KEGS_SOCKET_ITEM_REQ req{};
+            req.m_iItemUID = target;
+            req.m_mapSocketInfo.insert( { slot, stone } );
+            req.m_bCheat = cheat;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_SOCKET_ITEM_REQ, req );
+            if( !SendEvent( fd, spi, q ) || !RecvEvent( fd, spi, ev ) )
+                return false;
+            if( ev.m_usEventID != EGS_SOCKET_ITEM_ACK )
+                return false;
+            KSerializer r;
+            r.BeginReading( &ev.m_kbuff );
+            r.Get( out );
+            r.EndReading();
+            return true;
+        };
+        auto sockErr = [&]( int64_t target, int slot, int64_t stone,
+                            bool cheat, int expect ) {
+            KEGS_SOCKET_ITEM_ACK ack;
+            CHECK( sockReq( target, slot, stone, cheat, ack ),
+                   "P12 sock req delivered" );
+            char b[160];
+            snprintf( b, sizeof( b ), "P12 socket err %d == %d",
+                      ack.m_iOK, expect );
+            CHECK( ack.m_iOK == expect, b );
+        };
+        auto weaponSockets = [&]( const KEGS_SOCKET_ITEM_ACK& ack,
+                                  std::vector<int>& out ) -> bool {
+            for( const auto& it : ack.m_vecInventorySlotInfo )
+            {
+                if( it.m_kItemInfo.m_iItemID == 10040201 )
+                {
+                    out = it.m_kItemInfo.m_vecItemSocket;
+                    return true;
+                }
+            }
+            return false;
+        };
+        auto stoneQty = [&]( const KEGS_SOCKET_ITEM_ACK& ack ) -> int {
+            for( const auto& it : ack.m_vecInventorySlotInfo )
+                if( it.m_kItemInfo.m_iItemID == 109945 )
+                    return it.m_kItemInfo.m_iQuantity;
+            return -1;
+        };
+
+        // --- negatives: cheat gate (16), non-stone (395), slot bound (392)
+        sockErr( uidW, 0, uidA, true, 16 );    // cheat gate (D-note)
+        sockErr( uidW, 0, uidA, false, 395 );  // accessory is not a stone
+        sockErr( uidW, 2, uidS, false, 392 );  // RARE weapon -> 2 sockets
+
+        // --- positive #1: empty slot 0 -> cost 336 ---
+        {
+            KEGS_SOCKET_ITEM_ACK ack;
+            CHECK( sockReq( uidW, 0, uidS, false, ack ), "P12 insert#1" );
+            CHECK( ack.m_iOK == 0, "P12 insert#1 iOK0" );
+            CHECK( ack.m_iED == ed0 - 336, "P12 insert#1 cost 336" );
+            std::vector<int> socks;
+            CHECK( weaponSockets( ack, socks ) && socks.size() >= 1 &&
+                   socks[0] != 0, "P12 insert#1 socket written" );
+            if( !socks.empty() && socks[0] != 0 )
+            {
+                const Phase12::SocketDataRow* sd =
+                    Phase12::FindSocketData( socks[0] );
+                CHECK( sd != nullptr && sd->type == 1,
+                       "P12 option type WEAPON_NORMAL" );
+            }
+            CHECK( stoneQty( ack ) == 99, "P12 stone 100->99" );
+        }
+        // --- positive #2: occupied slot -> cost 336*3 = 1008, qty 98 ---
+        int opt2 = 0;
+        {
+            KEGS_SOCKET_ITEM_ACK ack;
+            CHECK( sockReq( uidW, 0, uidS, false, ack ), "P12 insert#2" );
+            CHECK( ack.m_iOK == 0, "P12 insert#2 iOK0" );
+            CHECK( ack.m_iED == ed0 - 336 - 1008, "P12 insert#2 cost 1008" );
+            std::vector<int> socks;
+            CHECK( weaponSockets( ack, socks ) && socks.size() >= 1 &&
+                   socks[0] != 0, "P12 insert#2 socket written" );
+            opt2 = socks.empty() ? 0 : socks[0];
+            CHECK( stoneQty( ack ) == 98, "P12 stone 99->98" );
+        }
+        CHECK( opt2 != 0, "P12 final option id" );
+
+        // --- stat phase (P11 pattern: tutorial room + changeSlot NOTs) ---
+        {
+            KEGS_CREATE_TUTORIAL_ROOM_REQ creq{};
+            creq.m_RoomInfo.m_RoomType = 1;
+            creq.m_RoomInfo.m_iDungeonID = 30040;
+            creq.m_RoomInfo.m_DifficultyLevel = 0;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ,
+                       creq );
+            ok = SendEvent( fd, spi, q ) &&
+                 RecvUntil( fd, spi, EGS_CREATE_TUTORIAL_ROOM_ACK, &ev );
+            CHECK( ok, "P12 CREATE_TUTORIAL ACK" );
+        }
+        if( !ok ) { ::close( fd ); return; }
+
+        auto changeSlot = [&]( int fc, int fs, int tc, int ts ) -> bool {
+            KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ req{};
+            req.m_cFromSlotType = (char)fc;
+            req.m_iFromSlotID = fs;
+            req.m_cToSlotType = (char)tc;
+            req.m_iToSlotID = ts;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr,
+                       EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, req );
+            return SendEvent( fd, spi, q ) && RecvEvent( fd, spi, ev ) &&
+                   ev.m_usEventID == EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK;
+        };
+        auto roomStat = [&]( KStat& out ) -> bool {
+            if( !RecvEvent( fd, spi, ev ) ||
+                ev.m_usEventID != EGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT )
+                return false;
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT n;
+            ks.Get( n );
+            ks.EndReading();
+            out = n.m_kGameStat;
+            return true;
+        };
+
+        // weapon 10040201 -> NESI_WEAPON_HAND (9); accessory E_EQUIP slots
+        // via SuitSlotP10: FACE3(ep19)->13, BODY(ep20)->14, ARM(ep22)->16.
+        const int kSlotW = 9, kSlotF3 = 13, kSlotBody = 14, kSlotArm = 16;
+        KStat sBase{}, sW0{};
+        ok = changeSlot( wC, wS, 9, kSlotW ) && roomStat( sW0 );
+        CHECK( ok, "P12 weapon equip NOT (pre-insert)" );
+        ok = changeSlot( 9, kSlotW, wC, 0 ) && roomStat( sBase );
+        CHECK( ok, "P12 weapon unequip NOT (base)" );
+        // P11 regression: common stats as an equip delta (same method).
+        CHECK( sW0.m_iAtkPhysic - sBase.m_iAtkPhysic == 393 &&
+               sW0.m_iAtkMagic - sBase.m_iAtkMagic == 535 &&
+               sW0.m_iBaseHP - sBase.m_iBaseHP == 0 &&
+               sW0.m_iDefPhysic - sBase.m_iDefPhysic == 0 &&
+               sW0.m_iDefMagic - sBase.m_iDefMagic == 0,
+               "P12 weapon pre-insert P11 goldens (delta)" );
+
+        // re-equip: golden = P11 common stats + socket delta of opt2.
+        KStat sW1{};
+        ok = changeSlot( wC, wS, 9, kSlotW ) && roomStat( sW1 );
+        CHECK( ok, "P12 weapon equip NOT (post-insert)" );
+        {
+            float rate = 0.0f;
+            const P12Delta d = P12_SocketDelta( { opt2 }, true, 4, rate );
+            char msg[200];
+            snprintf( msg, sizeof( msg ),
+                      "P12 weapon socket delta (got hp%+d atkP%+d atkM%+d "
+                      "defP%+d defM%+d, want hp%+ld atkP%+ld atkM%+ld "
+                      "defP%+ld defM%+ld)",
+                      sW1.m_iBaseHP - sBase.m_iBaseHP,
+                      sW1.m_iAtkPhysic - sBase.m_iAtkPhysic,
+                      sW1.m_iAtkMagic - sBase.m_iAtkMagic,
+                      sW1.m_iDefPhysic - sBase.m_iDefPhysic,
+                      sW1.m_iDefMagic - sBase.m_iDefMagic,
+                      d.hp, 393 + d.atkP, 535 + d.atkM, d.defP, d.defM );
+            CHECK( sW1.m_iBaseHP - sBase.m_iBaseHP == d.hp &&
+                   sW1.m_iAtkPhysic - sBase.m_iAtkPhysic == 393 + d.atkP &&
+                   sW1.m_iAtkMagic - sBase.m_iAtkMagic == 535 + d.atkM &&
+                   sW1.m_iDefPhysic - sBase.m_iDefPhysic == d.defP &&
+                   sW1.m_iDefMagic - sBase.m_iDefMagic == d.defM, msg );
+        }
+        ok = changeSlot( 9, kSlotW, wC, 0 ) && roomStat( sBase );
+        CHECK( ok, "P12 weapon unequip NOT (base 2)" );
+
+        // --- three accessories equippable at once: flat m_Stat + templet
+        // socket HP-rate options through the SHARED fTotalIncHPRate ---
+        //   30165: defP/defM +30, opt2301 (0.01 -> 1 * 145 HP)
+        //   30177: atkP/atkM +3, defP/defM +18, opt2302 (0.02 -> 2 * 145)
+        //   30186: atkP/atkM -15, defP/defM +10, opt2306 (0.06 -> 6 * 145)
+        //   combined: HP +1305, atkP/atkM -12, defP/defM +58
+        KStat sAcc{};
+        ok = changeSlot( aC, aS, 9, kSlotF3 ) && roomStat( sAcc );
+        CHECK( ok, "P12 30165 equip NOT" );
+        ok = changeSlot( bC, bS, 9, kSlotBody ) && roomStat( sAcc );
+        CHECK( ok, "P12 30177 equip NOT" );
+        ok = changeSlot( cC, cS, 9, kSlotArm ) && roomStat( sAcc );
+        CHECK( ok, "P12 30186 equip NOT" );
+        {
+            const int dHP = sAcc.m_iBaseHP - sBase.m_iBaseHP;
+            const int dAtkP = sAcc.m_iAtkPhysic - sBase.m_iAtkPhysic;
+            const int dAtkM = sAcc.m_iAtkMagic - sBase.m_iAtkMagic;
+            const int dDefP = sAcc.m_iDefPhysic - sBase.m_iDefPhysic;
+            const int dDefM = sAcc.m_iDefMagic - sBase.m_iDefMagic;
+            char msg[220];
+            snprintf( msg, sizeof( msg ),
+                      "P12 acc combo (got hp%+d atkP%+d atkM%+d defP%+d "
+                      "defM%+d, want hp+1305 atkP-12 atkM-12 defP+58 "
+                      "defM+58)", dHP, dAtkP, dAtkM, dDefP, dDefM );
+            CHECK( dHP == 1305 && dAtkP == -12 && dAtkM == -12 &&
+                   dDefP == 58 && dDefM == 58, msg );
+        }
+        KStat sBack{};
+        ok = changeSlot( 9, kSlotArm, cC, cS ) && roomStat( sBack );
+        CHECK( ok, "P12 30186 unequip NOT" );
+        ok = changeSlot( 9, kSlotBody, bC, bS ) && roomStat( sBack );
+        CHECK( ok, "P12 30177 unequip NOT" );
+        ok = changeSlot( 9, kSlotF3, aC, aS ) && roomStat( sBack );
+        CHECK( ok && sBack.m_iBaseHP == sBase.m_iBaseHP &&
+               sBack.m_iAtkPhysic == sBase.m_iAtkPhysic &&
+               sBack.m_iAtkMagic == sBase.m_iAtkMagic &&
+               sBack.m_iDefPhysic == sBase.m_iDefPhysic &&
+               sBack.m_iDefMagic == sBase.m_iDefMagic,
+               "P12 accs unequip NOT (back to base)" );
+
+        // --- leave + persistence round-trip (item_socket column) ---
+        {
+            KEGS_LEAVE_ROOM_REQ lreq{};
+            KEvent q2;
+            q2.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+            ok = SendEvent( fd, spi, q2 ) &&
+                 RecvUntil( fd, spi, EGS_LEAVE_ROOM_ACK, &ev );
+        }
+        CHECK( ok, "P12 LEAVE_ROOM ack" );
+        {
+            char want[32];
+            snprintf( want, sizeof( want ), "[%d]", opt2 );
+            const std::string got = P12_SqlSocket( "Villager1", 10040201 );
+            char msg[96];
+            snprintf( msg, sizeof( msg ), "P12 persist sockets %s == %s",
+                      got.c_str(), want );
+            CHECK( got == want, msg );
+        }
+    }
+    ::close( fd );
+    printf( "[P12] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -3348,13 +3732,16 @@ int main( int argc, char** argv )
     // Phase 11 (fresh inventory + room NOT stat deltas)
     Test_P11_Stat();
 
+    // Phase 12 (socket insert + socket stat segments)
+    Test_P12_Sockets();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

@@ -96,6 +96,9 @@ public:
         int     periodType  = 2;   // PT_*
         int     usageType   = 10;  // IT_*
         int     itemState   = 0;
+        // Phase 12: m_vecItemSocket (item_socket TEXT '[int,...]' --
+        // 0 = empty slot; the vector grows lazily on first read/write).
+        std::vector<int> sockets;
     };
     bool GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out );
     // First unused 0-based slot of the category (-1 when closed).
@@ -110,6 +113,10 @@ public:
                        int slotCategory, int slotId );
     bool SetItemQuantity( int64_t unitUid, int64_t itemUid, int quantity );
     bool DeleteUnitItem( int64_t unitUid, int64_t itemUid );
+    // Phase 12: persist m_vecItemSocket (KInventory::SocketItem step 11 ->
+    // DBE_SOCKET_ITEM_REQ m_vecSocketInfo).
+    bool SetItemSocket( int64_t unitUid, int64_t itemUid,
+                        const std::vector<int>& sockets );
 
     // DBE_MY_UNIT_AND_INVENTORY_INFO_LIST: all units of an account.
     bool GetUnits( int64_t owner, std::vector<UnitRow>& out );

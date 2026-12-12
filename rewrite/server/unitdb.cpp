@@ -196,7 +196,8 @@ bool UnitDB::Open( const std::string& path )
         "  enchant_level INTEGER NOT NULL DEFAULT 0,"
         "  period_type  INTEGER NOT NULL DEFAULT 2,"
         "  usage_type   INTEGER NOT NULL DEFAULT 10,"
-        "  item_state   INTEGER NOT NULL DEFAULT 0"
+        "  item_state   INTEGER NOT NULL DEFAULT 0,"
+        "  item_socket  TEXT NOT NULL DEFAULT '[]'"
         ");"
         "CREATE INDEX IF NOT EXISTS idx_unit_items_unit"
         "  ON unit_items ( unit_uid, slot_category, slot_id );";
@@ -204,6 +205,36 @@ bool UnitDB::Open( const std::string& path )
     {
         Close();
         return false;
+    }
+    // Phase 12: databases created before sockets lack the column --
+    // PRAGMA table_info + ALTER (tolerated no-op when already present).
+    {
+        sqlite3_stmt* stmt = nullptr;
+        bool haveCol = false;
+        if( sqlite3_prepare_v2( (sqlite3*)m_db,
+                                "PRAGMA table_info(unit_items);",
+                                -1, &stmt, nullptr ) == SQLITE_OK )
+        {
+            while( sqlite3_step( stmt ) == SQLITE_ROW )
+            {
+                const char* name =
+                    (const char*)sqlite3_column_text( stmt, 1 );
+                if( name != nullptr && std::string( name ) == "item_socket" )
+                {
+                    haveCol = true;
+                    break;
+                }
+            }
+        }
+        if( stmt != nullptr )
+            sqlite3_finalize( stmt );
+        if( !haveCol )
+        {
+            sqlite3_exec( (sqlite3*)m_db,
+                          "ALTER TABLE unit_items ADD COLUMN"
+                          " item_socket TEXT NOT NULL DEFAULT '[]';",
+                          nullptr, nullptr, nullptr );
+        }
     }
     BackfillUnitState();
     fprintf( stderr, "[unitdb] opened %s\n", path.c_str() );
@@ -414,7 +445,8 @@ bool UnitDB::GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out )
     if( !m_open ) return false;
     const char* sql =
         "SELECT item_uid, item_id, slot_category, slot_id, quantity,"
-        " endurance, enchant_level, period_type, usage_type, item_state"
+        " endurance, enchant_level, period_type, usage_type, item_state,"
+        " item_socket"
         " FROM unit_items WHERE unit_uid = ?"
         " ORDER BY slot_category, slot_id, item_uid;";
     sqlite3_stmt* stmt = nullptr;
@@ -434,6 +466,27 @@ bool UnitDB::GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out )
         r.periodType   = sqlite3_column_int( stmt, 7 );
         r.usageType    = sqlite3_column_int( stmt, 8 );
         r.itemState    = sqlite3_column_int( stmt, 9 );
+        // Phase 12: '[1201,0]' socket list (0 = empty slot)
+        const unsigned char* sock =
+            sqlite3_column_text( stmt, 10 );
+        if( sock != nullptr )
+        {
+            const char* p = (const char*)sock;
+            for( ; *p; ++p )
+            {
+                if( *p < '0' || *p > '9' )
+                    continue;
+                int v = 0;
+                while( *p >= '0' && *p <= '9' )
+                {
+                    v = v * 10 + ( *p - '0' );
+                    ++p;
+                }
+                r.sockets.push_back( v );
+                if( *p == '\0' )
+                    break;
+            }
+        }
         out.push_back( r );
     }
     sqlite3_finalize( stmt );
@@ -518,6 +571,29 @@ bool UnitDB::DeleteUnitItem( int64_t unitUid, int64_t itemUid )
               " WHERE unit_uid=%lld AND item_uid=%lld;",
               (long long)unitUid, (long long)itemUid );
     return Exec( sql );
+}
+
+// Phase 12: KInventory::SocketItem persists the whole socket vector
+// (DBE_SOCKET_ITEM_REQ m_vecSocketInfo) as '[int,int,...]'.
+bool UnitDB::SetItemSocket( int64_t unitUid, int64_t itemUid,
+                            const std::vector<int>& sockets )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    std::string json = "[";
+    for( size_t i = 0; i < sockets.size(); ++i )
+    {
+        if( i != 0 )
+            json += ",";
+        json += std::to_string( sockets[i] );
+    }
+    json += "]";
+    // values are digits/commas/brackets only -> safe to interpolate
+    std::string sql =
+        "UPDATE unit_items SET item_socket='" + json + "'"
+        " WHERE unit_uid=" + std::to_string( (long long)unitUid ) +
+        " AND item_uid=" + std::to_string( (long long)itemUid ) + ";";
+    return Exec( sql.c_str() );
 }
 
 bool UnitDB::SetUnitED( int64_t unitUid, int64_t owner, int64_t ed )
