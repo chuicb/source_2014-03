@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -225,6 +226,41 @@ public:
     void MarkPlayEnd();               // called from EndPlay
     int  PlaySec() const { return m_playSec; }
 
+    // ---- Phase 9: ground drops (KDungeonRoom m_mapDropItem + ------------
+    // CreateItemProcess; uid allocator m_nDropItemUID starts at 1)
+    struct DropItem
+    {
+        int  itemID = 0;
+        bool isGP   = false;    // ED-coin drop (CreateItemProcess bIsGP)
+        int  ed     = 0;        // per-coin ED when isGP
+        bool got    = false;    // ITEM_DATA.m_bIsGet
+        char enchant = 0;       // SERV_ENCHANT_ITEM_DROP_EVENT
+    };
+    // Allocate the next drop uid, register it, and fill the KDropItemData
+    // scatter fields exactly like CreateItemProcess (rand left/speed).
+    int CreateDrop( const DropItem& d, bool& bLeft, float& speed )
+    {
+        const int uid = m_nextDropUID++;
+        m_drops[uid] = d;
+        bLeft = ( rand() % 2 ) == 1;
+        speed = (float)( rand() % 800 ) + 1.0f;
+        return uid;
+    }
+    const DropItem* FindDrop( int uid ) const
+    {
+        auto it = m_drops.find( uid );
+        return it == m_drops.end() ? nullptr : &it->second;
+    }
+    // ITEM_DATA.m_bIsGet flip; false when missing or already picked.
+    bool MarkDropGot( int uid )
+    {
+        auto it = m_drops.find( uid );
+        if( it == m_drops.end() || it->second.got ) return false;
+        it->second.got = true;
+        return true;
+    }
+    void ClearDrops() { m_drops.clear(); m_nextDropUID = 1; }
+
     // Settlement handshake: END_GAME clears every report flag; each
     // MY_USER_UNIT_INFO marks its sender; when all occupied slots have
     // reported, the caller runs Result_DUNGEON + RESULT_DATA.
@@ -258,6 +294,9 @@ private:
     // Phase 4b
     std::map<int, NpcSpawn> m_npcs;
     long long m_monsterWght = 0;
+    // Phase 9: ground drops (uid starts at 1, cleared per run)
+    std::map<int, DropItem> m_drops;
+    int m_nextDropUID = 1;
     // Phase 4c
     std::map<std::pair<int, int>, SubStageNpcSet> m_subNpcs;
     int        m_avgLevel = 0;

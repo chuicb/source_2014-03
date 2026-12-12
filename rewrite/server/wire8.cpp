@@ -651,6 +651,21 @@ SERIALIZE_DEFINE_GET( KEGS_QUICK_JOIN_ACK, obj, ks )
     ;
 }
 
+SERIALIZE_DEFINE_PUT( KEGS_BUY_ED_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_bDebug )
+        && ks.Put( obj. m_sPeriod )
+        && ks.Put( obj. m_mapItem )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_BUY_ED_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_bDebug )
+        && ks.Get( obj. m_sPeriod )
+        && ks.Get( obj. m_mapItem )
+    ;
+}
+
 SERIALIZE_DEFINE_PUT( KEGS_BUY_ED_ITEM_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )

@@ -1580,6 +1580,38 @@ SERIALIZE_DEFINE_TAG( KEGS_GET_ITEM_REQ, eTAG_USERCLASS );
 
 using KEGS_GET_ITEM_ACK = KPacketOK;
 
+// ClientPacket.h:1798 DECL_DATA(KDropItemData) -- TWHK: SERV_BATTLE_FIELD_SYSTEM
+// (m_setGetPossibleUnitUID) + SERV_ENCHANT_ITEM_DROP_EVENT (m_cEnchantLevel) on.
+struct KDropItemData
+{
+	int								m_iItemID;
+	int								m_iDropItemUID;
+	bool							m_bLeft;
+	float							m_fSpeed;
+	std::set< UidType >				m_setGetPossibleUnitUID;
+	char							m_cEnchantLevel;
+};
+
+SERIALIZE_DEFINE_TAG( KDropItemData, eTAG_USERCLASS );
+
+// ClientPacket.h:1829 EGS_DROP_ITEM_NOT (egress: ERM_DROP_ITEM_NOT relay).
+struct KEGS_DROP_ITEM_NOT
+{
+	std::vector< KDropItemData >		m_DropItemDataList;
+	VECTOR3								m_CreatePos;
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_DROP_ITEM_NOT, eTAG_USERCLASS );
+
+// ClientPacket.h:1846 EGS_GET_ITEM_REALTIME_NOT -- inventory cache push to
+// the picker (GSUserRoomCommon.cpp:2815, after ERM_GET_ITEM_INSERT).
+struct KEGS_GET_ITEM_REALTIME_NOT
+{
+	std::vector< KInventoryItemInfo >	m_vecKInventorySlotInfo;
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_GET_ITEM_REALTIME_NOT, eTAG_USERCLASS );
+
 
 struct KDungeonRewardED
 {

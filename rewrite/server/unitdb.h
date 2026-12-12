@@ -83,6 +83,28 @@ public:
     bool GetUnitQuests( int64_t unitUid, std::vector<QuestRow>& out );
     bool GetUnitSpirit( int64_t unitUid, int& spirit );
 
+    // Phase 9: inventory rows (GSUserInventory / ERM_GET_ITEM_INSERT).
+    struct ItemRow
+    {
+        int64_t itemUid     = 0;   // global UID space (client map key)
+        int     itemId      = 0;
+        int     slotCategory = 0;  // CXSLInventory SORT_TYPE
+        int     slotId      = -1;  // 0-based within category
+        int     quantity    = 0;
+        int     endurance   = 0;
+        int     enchant     = 0;
+        int     periodType  = 2;   // PT_*
+        int     usageType   = 10;  // IT_*
+        int     itemState   = 0;
+    };
+    bool GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out );
+    // First unused 0-based slot of the category (-1 when closed).
+    int NextFreeSlot( int64_t unitUid, int slotCategory );
+    // INSERT one item; returns the new item_uid (>0) or -1.
+    int64_t AddUnitItem( int64_t unitUid, int itemId, int slotCategory,
+                         int slotId, int quantity, int endurance,
+                         int periodType, int usageType, int enchant );
+
     // DBE_MY_UNIT_AND_INVENTORY_INFO_LIST: all units of an account.
     bool GetUnits( int64_t owner, std::vector<UnitRow>& out );
 

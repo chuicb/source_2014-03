@@ -240,6 +240,8 @@ bool Room::StartGame()
     m_settled = false;
     m_subNpcs.clear();      // Phase 4c: per-run substage registry
     m_avgLevel = 0;
+    ClearDrops();           // Phase 9: fresh run -> empty ground (KDungeonRoom
+                            // clears m_mapDropItem per game too)
     return true;
 }
 

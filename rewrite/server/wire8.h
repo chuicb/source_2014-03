@@ -459,6 +459,15 @@ struct KEGS_QUICK_JOIN_ACK
 };
 SERIALIZE_DEFINE_TAG( KEGS_QUICK_JOIN_ACK, eTAG_USERCLASS );
 
+// ClientPacket.h:2032 DECL_PACKET(EGS_BUY_ED_ITEM_REQ)
+struct KEGS_BUY_ED_ITEM_REQ
+{
+    bool                            m_bDebug;
+    short                           m_sPeriod;    // cheat period, debug only
+    std::map< int, int >            m_mapItem;    // itemID -> count
+};
+SERIALIZE_DEFINE_TAG( KEGS_BUY_ED_ITEM_REQ, eTAG_USERCLASS );
+
 struct KEGS_BUY_ED_ITEM_ACK
 {
     int                                      m_iOK;

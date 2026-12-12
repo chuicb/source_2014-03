@@ -1581,6 +1581,51 @@ SERIALIZE_DEFINE_GET( KEGS_GET_ITEM_REQ, obj, ks )
 		;
 }
 
+SERIALIZE_DEFINE_PUT( KDropItemData, obj, ks )
+{
+	return ks.Put( obj. m_iItemID )
+		&& ks.Put( obj. m_iDropItemUID )
+		&& ks.Put( obj. m_bLeft )
+		&& ks.Put( obj. m_fSpeed )
+		&& ks.Put( obj. m_setGetPossibleUnitUID )
+		&& ks.Put( obj. m_cEnchantLevel )
+		;
+}
+SERIALIZE_DEFINE_GET( KDropItemData, obj, ks )
+{
+	return ks.Get( obj. m_iItemID )
+		&& ks.Get( obj. m_iDropItemUID )
+		&& ks.Get( obj. m_bLeft )
+		&& ks.Get( obj. m_fSpeed )
+		&& ks.Get( obj. m_setGetPossibleUnitUID )
+		&& ks.Get( obj. m_cEnchantLevel )
+		;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_DROP_ITEM_NOT, obj, ks )
+{
+	return ks.Put( obj. m_DropItemDataList )
+		&& ks.Put( obj. m_CreatePos )
+		;
+}
+SERIALIZE_DEFINE_GET( KEGS_DROP_ITEM_NOT, obj, ks )
+{
+	return ks.Get( obj. m_DropItemDataList )
+		&& ks.Get( obj. m_CreatePos )
+		;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_GET_ITEM_REALTIME_NOT, obj, ks )
+{
+	return ks.Put( obj. m_vecKInventorySlotInfo )
+		;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_ITEM_REALTIME_NOT, obj, ks )
+{
+	return ks.Get( obj. m_vecKInventorySlotInfo )
+		;
+}
+
 SERIALIZE_DEFINE_PUT( KDungeonRewardED, obj, ks )
 {
 	return ks.Put( obj. m_iED )

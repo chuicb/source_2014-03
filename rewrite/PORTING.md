@@ -1074,3 +1074,112 @@ Phase 8 補齊這條真值鏈（此前 NOT_1/NOT_2 相關欄位全清空 = 偏�
 `./build/rewrite_testclient` → +14 checks 全 PASS（0 FAIL 全套）；`npx tsc
 --noEmit` 0；golden / art / e2e（含 +4 NOT 斷言）/ e2e:p5 / e2e:field /
 build 全綠。
+
+## Phase 9 — 掉落生成 → 拾取 → ED 商店 → 背包（2026-12-12）
+
+原版鏈：`EGS_NPC_UNIT_DIE_REQ`（per-live-member roll：ED 幣 + 物品
+lottery）→ `EGS_DROP_ITEM_NOT`（逐人）→ `EGS_GET_ITEM_REQ`（驗證 +
+`AddDungeonRewardED` + `PrepareInsert`）→ `EGS_GET_ITEM_NOT` /
+`EGS_GET_ITEM_REALTIME_NOT` → `EGS_BUY_ED_ITEM_REQ`（`PrepareBuy`）
+→ `EGS_GET_MY_INVENTORY_REQ`（逐分類 NOT + ACK）。本 phase 把四段全部
+從 stub 改為真語意，並落地掉落/背包持久化。
+
+### 數據真值（`tools/gen_phase9.py` → `server/phase9_data.h`，header-only）
+
+- 輸入：`ServerResource/TW/DropTable.lua`（2128 `AddMonsterDropInfo` +
+  1594 `AddToGroup` → 489 groups）、`StaticDropTable.lua`（144，
+  `Enable=false` skip）、client `Item.lua`（46MB templet 子集）、
+  `ShopItem.lua`（npc-sell 集 = `SALE_ITEM` ∪ `ITEM_LIST`；
+  `AddShopItemGroup_LUA` 伺服器端 no-op）。
+- keying：`GetDungeonIDAndDif = dungeonID+difficulty`；查找序
+  `(dungeon+diff, npc)` → `(0, npc)` fallback（TW 全表用 DungeonID=0）。
+  **StaticDropTable 無 30040 → 測試副本無 static drop = faithful**。
+- `IsItemDropDungeon` 僅擋 91620/91630（tutorial/EL_FOREST_GATE 源檢查）
+  → 30040 恆不擋。
+- Templet：`{id, price, quantity, endurance, PT, IT}` + `SuitableCategory`
+  （`KInventory::GetSuitableCategory` 單值重載；IT 真值
+  NONE0/WEAPON1/DEFENCE2/ACCESSORY3/SKILL4/QICK5/MATERIAL6/SPECIAL7/
+  QUEST8/OUTLAY9/ETC10/MEMO11/PET12/RIDING13；SKILL_NOTE 已 define）。
+- 產物：1365/2424 templet（缺 1059 = Item.lua 真無此 ID，原版同 log）、
+  1463 shop items。
+
+### Roll / 拾取 / 購買真值（recon 結論）
+
+- **factors**：contrib = `clamp(Σm_mapDamageByUser/m_iNpcMaxHP,1,1.5)/live`
+  （空 map 或 HP≤0 → guard 1.0）；`fLevelFactor = LevelBalance(uLv,nLv)`
+  （|Δ|≤3→1 否則 max(0,(10−Δ)/10)）；`fDungeonFactor = TypeFactor(attrib,
+  diff, grade)`（MTF NORMAL1/LOW2/HIGH3/MID4/BOSS12）；ED 尚乘
+  `dropRate = REE_DROP_EVENT_PROB_DEFAULT = 1`。
+- **ED（NpcDropItem :1230）**：lookup 無 → 不掉；`totalED = (10+ED×npcLv)
+  ×contrib×grade×levelFactor×dropRate`；gate `rand/RAND_MAX < EDProperty`；
+  GPNum = boss[10,20] 否則 [2,3]；per coin = totalED/GPNum；tier
+  `>0 BRONZE(127000) / >50 SILVER(127010) / >150 GOLD(127020)`。
+- **物品 lottery（KLottery 移植）**：unary+group 同表（id 升序 walk、
+  roulette [0,100]、超總和 = BLANK、重複 id 疊加）；`AddMultiProbRate`
+  = 全案例 ×rate 且總和封頂 100；rate = `contrib × live`（fDropRate=1 →
+  單次 Decision）；group 池權重各自100 → 必中。
+- **拾取（DungeonRoom :7937）**：state PLAY/RESULT；uid 缺 →
+  `ERR_ITEM_00(94)`；itemID 錯 → `(95? no) ERR_ITEM_05(98)`；已撿 →
+  `(95)`；templet 缺 → `(97)`；`m_bIsGet` 先翻再回包；ED →
+  `kNot.m_mapGetED = {ED, bonus=ED×PartyBonusRate(live)×diffRate}`
+  （solo rate 0 → bonus 0）+ GS 端 `m_iED += SumED()`；物品
+  `IT_OUTLAY(9)` 不入包；入包 → `EGS_GET_ITEM_REALTIME_NOT{vec}`。
+- **buy（GSUserInventory :91 → Inventory.cpp :5750 PrepareBuy）**：
+  templet 缺 → `(151) ERR_BUY_ED_ITEM_05`；非 debug 需
+  `IsNpcSellEDItem` → `(895) _06`；price<0 → 151；`total = bDebug ? 0 :
+  price×qty`（原樣尊重 debug 旗標）；ED 不足/負 → 151；空間 → 151；
+  扣 ED → ACK{iOK0, ED, vec}。
+- **GET_MY_INVENTORY（GSUserGameCommon :1158）**：`ST_EQUIP..ST_END`
+  排除 `ST_BANK(8)/ST_E_EQUIP(9)`，非空分類各一發
+  `KEGS_SELECT_UNIT_INVENTORY_INFO_NOT{cat, map<uid,slot>}` → ACK。
+
+### 實作
+
+- `tools/gen_phase9.py`（新）→ `server/phase9_data.h`（stage_npc.h 同
+  ODR 模式，session.cpp only）。
+- `room.h/.cpp`：`m_mapDropItem` + `m_nDropItemUID`（CreateDrop 回填
+  bLeft/speed rand）、`MarkDropGot`、`ClearDrops`（StartGame 清空）。
+- `session.cpp`：`Lot` helper（KLottery 移植）；NPC_DIE drop 區塊
+  （gate = `!noDrop && dropDie`，**不含 active**——原樣）、per-member
+  rolls、`ACK → DIE_NOT → DROP_ITEM_NOT` 順序；`HandleGetItem` 全鏈；
+  `BUY_ED_ITEM`；`HandleGetMyInventory`。
+- `unitdb.*` + `sql/schema.sql`：`unit_items`（item_uid 全域 UID 空間）+
+  `GetUnitItems/NextFreeSlot/AddUnitItem`。
+- wire：`wire4` `KDropItemData`/`KEGS_DROP_ITEM_NOT`/`KEGS_GET_ITEM_
+  REALTIME_NOT`；`wire8` `KEGS_BUY_ED_ITEM_REQ`；`gen_wire_ts` 重跑
+  （wire.ts +136 行）。
+- 測試：testclient +124 checks（5 殺 npc21 → DROP 列表組成、ED 幣
+  拾取入帳、94/95/98 錯誤路徑、outlay 不入包、off-sale 895、買77000
+  扣價、GET_MY_INVENTORY 分類回填）；client e2e BUY 改送真 payload
+  （空 map = 合法 no-op）。
+
+### 偏離記錄
+
+- **D1 quest drops 不做**（`SERV_QUEST_ITEM_DROP_EVENT` 開，但
+  `OnNpcUnitDieForQuest`/quest dropItemIDs 鏈未實作）。
+- **D2 event drops 不做**：attribute/henir/event lottery 未 roll；對
+  30040 是 faithful（`IsItemDropDungeon` 源檢查使其原版也不 roll），但
+  其他副本若有 event 資料會缺。
+- **D3 temp inventory / slot-full 未做**：無 `ERR_ITEM_11/12` 臨時背包
+  轉移；`NextFreeSlot` 無槽位上限（`IsEnoughSpaceExist` 恆真）→
+  space 錯誤路徑不可達。
+- **D4 RNG**：`rand()` vs 原版 boost `minstd(42)`（KLottery 全域種子）；
+  分佈相同序列不同。
+- **D5 kill-time EXP 維持 Phase4b 公式**（partyRate×diffRate）；原版
+  realtime EXP 另乘 DropTable contrib×grade×levelFactor——未重開既有
+  已測行為（已知分歧）。
+- **D6 fashion/PC房分類旗標未解析**（`m_bFashion→ST_AVARTA`、
+  `m_bIsPcBang→ST_PC_BANG` 分支缺）。
+- **D7 buy 簡化**：無 stack-merge（新列直插）、無
+  `PricePvPPoint` 閘（templet 未抽該欄）、無 `IsEnoughSpaceExist` 真
+  檢查。
+- **D8** `KERM_GET_ITEM_COMPLETE_NOT`（結果畫面行）未發；
+  `m_setGetMyInventory` once-only 閘未做（每次全量重發）。
+- **D9** 掉落無 `SERV_ITEM_DROP_EVENT` 概率事件、無 enchant roll
+  （`m_cEnchantLevel` 恆0）。
+
+### Phase 9 test results (all green)
+
+`./build/rewrite_testclient` → **293 PASS / 0 FAIL**；`a1_audit` 27/0；
+`npx tsc --noEmit` 0；golden / art7/7 / e2e（含新 BUY payload）/
+e2e:p5 / e2e:field / build 全綠。

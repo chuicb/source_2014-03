@@ -13,6 +13,7 @@
 #include "room.h"
 #include "settle.h"   // Phase 4b: rank/EXP settlement (ResultData_new.lua port)
 #include "stage_npc.h" // Phase 4c: stage NPC_GROUP lists (deviation #1)
+#include "phase9_data.h" // Phase 9: drop tables + item templets (gen_phase9)
 #include "party.h"
 #include "trade.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
@@ -775,10 +776,134 @@ bool Session::TryA1StubAck( const KEvent& ev )
     }
     case EGS_BUY_ED_ITEM_REQ:
     {
-        KEGS_BUY_ED_ITEM_ACK ack{};   // iOK=0, empty vec (no grant)
+        // GSUserInventory.cpp:91 BuyEDItem -> Inventory.cpp:5750
+        // PrepareBuy: templet gate (ERR_BUY_ED_ITEM_05=151), npc-sell gate
+        // (IsNpcSellEDItem -> 06=895, seller=0 skips it), price<0 -> 05,
+        // total=price*qty, ED short -> 05, insert each (flat unit_items),
+        // ED -= total. Deviations: no debug-ED cheat, no slot caps,
+        // DBE_BUY_ED_ITEM_REQ is synchronous (PORTING Phase 9).
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_BUY_ED_ITEM_REQ req{};
+        if( !ks.Get( req ) )
+        {
+            ks.EndReading();
+            fprintf( stderr, "[sess %llu] BUY_ED_ITEM parse fail\n",
+                     (unsigned long long)m_id );
+            return true;
+        }
+        ks.EndReading();
+
+        auto reply = [&]( int iOK, int ed ) {
+            KEGS_BUY_ED_ITEM_ACK ack{};
+            ack.m_iOK = iOK;
+            ack.m_iED = ed;
+            ack.m_iAPoint = 0;
+            KEvent o;
+            o.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_ACK, ack );
+            SendEvent( o );
+        };
+
+        // KPacketGetMyUnitInfo ED snapshot (trade-style read-modify-write)
+        UnitDB::UnitRow row;
+        if( m_unitDB == nullptr ||
+            !m_unitDB->GetUnit( m_charUID, m_loggedInUid, row ) )
+        {
+            reply( 151, 0 );   // ERR_BUY_ED_ITEM_05
+            return true;
+        }
+        int iOK = 0;
+        int64_t total = 0;
+        std::vector<std::pair<int, int>> buys;   // itemID -> count
+        for( const auto& kv : req.m_mapItem )
+        {
+            const Phase9::ItemTemplet* t = Phase9::FindItem( kv.first );
+            if( t == nullptr || kv.second <= 0 )
+            {
+                iOK = 151;   // ERR_BUY_ED_ITEM_05
+                break;
+            }
+            if( !req.m_bDebug && !Phase9::IsNpcSellEDItem( kv.first ) )
+            {
+                iOK = 895;   // ERR_BUY_ED_ITEM_06 (seller=0 skips the gate)
+                break;
+            }
+            if( t->price < 0 )
+            {
+                iOK = 151;
+                break;
+            }
+            // Inventory.cpp:5888: iTotalED += bDebug ? 0 : price * qty
+            // (m_bDebug is the original GM-client cheat flag -- honored
+            // exactly as the server does).
+            total += req.m_bDebug ? 0
+                                  : static_cast<int64_t>( t->price ) * kv.second;
+            buys.push_back( { kv.first, kv.second } );
+        }
+        if( iOK == 0 && ( total > row.ed || total < 0 ) )
+            iOK = 151;   // not enough ED (GetED() < iTotalED || iTotalED < 0)
+        if( iOK != 0 )
+        {
+            reply( iOK, static_cast<int>( row.ed ) );
+            return true;
+        }
+
+        // IsEnoughSpaceExist + InsertItem(fill): QUANTITY items become one
+        // stack of templet.quantity * count; ENDURANCE items become count
+        // separate rows (Inventory.cpp:5953 fill loop, simplified without
+        // stack-merge across existing rows -- fresh units start empty).
+        std::vector<KInventoryItemInfo> inserted;
+        for( const auto& b : buys )
+        {
+            const Phase9::ItemTemplet* t = Phase9::FindItem( b.first );
+            const int category = Phase9::SuitableCategory( t->itemType );
+            const int units = ( t->periodType == 2 ) ? 1 : b.second;
+            const int quantity =
+                ( t->periodType == 2 ) ? t->quantity * b.second : 0;
+            for( int i = 0; i < units && iOK == 0; ++i )
+            {
+                const int slot = m_unitDB->NextFreeSlot( m_charUID, category );
+                if( slot < 0 ) { iOK = 151; break; }   // space -> 05
+                const int64_t itemUid = m_unitDB->AddUnitItem(
+                    m_charUID, b.first, category, slot, quantity,
+                    t->endurance, t->periodType, t->itemType, 0 );
+                if( itemUid <= 0 ) { iOK = 151; break; }
+                KInventoryItemInfo info{};
+                info.m_iItemUID = itemUid;
+                info.m_cSlotCategory = (char)category;
+                info.m_sSlotID = (short)slot;
+                info.m_kItemInfo.m_iItemID = b.first;
+                info.m_kItemInfo.m_cUsageType = (char)t->itemType;
+                info.m_kItemInfo.m_iQuantity = quantity;
+                info.m_kItemInfo.m_sEndurance =
+                    (short)( t->periodType == 1 ? t->endurance : 0 );
+                info.m_kItemInfo.m_cItemState = 0;
+                inserted.push_back( info );
+            }
+        }
+        if( iOK != 0 )
+        {
+            reply( iOK, static_cast<int>( row.ed ) );
+            return true;
+        }
+
+        const int64_t newED = row.ed - total;
+        if( !m_unitDB->SetUnitED( m_charUID, m_loggedInUid, newED ) )
+        {
+            reply( 151, static_cast<int>( row.ed ) );
+            return true;
+        }
+        KEGS_BUY_ED_ITEM_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_iED = static_cast<int>( newED );
+        ack.m_iAPoint = 0;
+        ack.m_vecInventorySlotInfo = inserted;
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_ACK, ack );
         SendEvent( out );
+        fprintf( stderr, "[sess %llu] BUY_ED_ITEM ok items=%d total=%lld ed=%lld->%lld\n",
+                 (unsigned long long)m_id, (int)inserted.size(),
+                 (long long)total, (long long)row.ed, (long long)newED );
         return true;
     }
     case EGS_SELL_ED_ITEM_REQ:
@@ -2731,12 +2856,58 @@ void Session::HandleSelectUnit( KEvent& ev )
 }
 
 // GSUserGameCommon.cpp:1158 EGS_GET_MY_INVENTORY_REQ (noparam, S_FIELD_MAP)
+// GSUserGameCommon.cpp:1158 EGS_GET_MY_INVENTORY_REQ -> per-category
+// KEGS_SELECT_UNIT_INVENTORY_INFO_NOT (Inventory.cpp:382
+// GetSelectUnitInventoryInfo: ST_EQUIP..ST_END skipping ST_BANK(8) and
+// ST_E_EQUIP(9), empty categories omitted) + GET_MY_INVENTORY_ACK.
+// Deviations: no m_setGetMyInventory once-only gate (we always resend),
+// no bank/equip split (flat table) -- PORTING Phase 9.
 void Session::HandleGetMyInventory( KEvent& ev )
 {
     (void)ev;
     if( !CheckState( "GET_MY_INVENTORY", { GS_S_FIELD_MAP } ) )
         return;
-    // per-category SELECT_UNIT_INVENTORY_INFO_NOTs: no items -> none sent
+
+    if( m_unitDB != nullptr )
+    {
+        std::vector<UnitDB::ItemRow> items;
+        m_unitDB->GetUnitItems( m_charUID, items );
+        // group by category, skipping ST_NONE (0) / BANK (8) / E_EQUIP (9)
+        // exactly like the original iteration bounds.
+        std::map<int, std::map<UidType, KInventoryItemInfo>> byCat;
+        for( const auto& r : items )
+        {
+            if( r.slotCategory <= 0 || r.slotCategory == 8 ||
+                r.slotCategory == 9 )
+                continue;
+            KInventoryItemInfo info{};
+            info.m_iItemUID = r.itemUid;
+            info.m_cSlotCategory = (char)r.slotCategory;
+            info.m_sSlotID = (short)r.slotId;
+            info.m_kItemInfo.m_iItemID = r.itemId;
+            info.m_kItemInfo.m_cUsageType = (char)r.usageType;
+            info.m_kItemInfo.m_iQuantity = r.quantity;
+            info.m_kItemInfo.m_sEndurance = (short)r.endurance;
+            info.m_kItemInfo.m_cEnchantLevel = (char)r.enchant;
+            info.m_kItemInfo.m_sPeriod = (short)r.periodType;
+            info.m_kItemInfo.m_cItemState = (char)r.itemState;
+            byCat[r.slotCategory][r.itemUid] = info;
+        }
+        for( const auto& cat : byCat )
+        {
+            KEGS_SELECT_UNIT_INVENTORY_INFO_NOT n{};
+            n.m_iSlotCategory = cat.first;
+            n.m_mapItem = cat.second;
+            KEvent o;
+            o.SetData( PI_GS_USER, nullptr,
+                       EGS_SELECT_UNIT_INVENTORY_INFO_NOT, n );
+            SendEvent( o );
+        }
+        fprintf( stderr, "[sess %llu] GET_MY_INVENTORY items=%d cats=%d\n",
+                 (unsigned long long)m_id, (int)items.size(),
+                 (int)byCat.size() );
+    }
+
     KEGS_GET_MY_INVENTORY_ACK ack{};
     ack.m_iOK = 0;
     ack.m_bIsRecommend = false;   // m_kUserRecommendManager.IsRecommend()
@@ -4459,8 +4630,51 @@ void Session::HandleNpcUnitCreate( KEvent& ev )
              (unsigned long long)m_id, req.m_vecNPCUnitReq.size() );
 }
 
+// ---------------------------------------------------------------------------
+// Phase 9 -- KLottery port (Common/Lottery.cpp): % probabilities summed to
+// ≤100, roulette uniform[0,100] walking cases in ascending-id order
+// (std::map iteration), a roll past the total -> CASE_BLANK;
+// AddMultiProbRate scales every case but caps the scaled total at 100
+// (Lottery.cpp:281). RNG = rand() instead of boost minstd(seed 42) --
+// distribution identical, sequence differs (PORTING Phase 9 deviation).
+namespace {
+struct Lot
+{
+    std::vector<std::pair<int, double>> c;   // ascending id, merged
+    double total = 0.0;
+};
+inline void LotAdd( Lot& l, int id, double p )
+{
+    auto it = std::lower_bound(
+        l.c.begin(), l.c.end(), id,
+        []( const std::pair<int, double>& a, int v ) { return a.first < v; } );
+    if( it != l.c.end() && it->first == id ) it->second += p;
+    else l.c.insert( it, { id, p } );
+    l.total += p;
+}
+inline void LotRate( Lot& l, double rate )
+{
+    if( rate <= 0.0 || l.total <= 0.0 ) return;
+    if( l.total * rate > 100.0 ) rate = 100.0 / l.total;
+    for( auto& cs : l.c ) cs.second *= rate;
+    l.total *= rate;
+}
+inline int LotDecide( const Lot& l )
+{
+    if( l.total <= 0.0 ) return -1;
+    const double r = (double)rand() / (double)RAND_MAX * 100.0;
+    double acc = 0.0;
+    for( const auto& cs : l.c )
+    {
+        acc += cs.second;
+        if( r <= acc ) return cs.first;
+    }
+    return -1;   // KLottery::CASE_BLANK
+}
+} // namespace
+
 // GSUserRoomCommon.cpp:1875 EGS_NPC_UNIT_DIE_REQ -> ACK + DIE_NOT (EXP list
-// empty: no server-side drop table yet).
+// + Phase 9 ground drops: DungeonRoom.cpp:6560-6881 per-member roll).
 void Session::HandleNpcUnitDie( KEvent& ev )
 {
     if( !CheckState( "NPC_UNIT_DIE", { GS_S_ROOM } ) )
@@ -4496,6 +4710,11 @@ void Session::HandleNpcUnitDie( KEvent& ev )
     const Room::NpcSpawn* sp = room->FindNpc( req.m_nDieNPCUID );
     if( sp != nullptr )
         notPkt.m_iNPCID = sp->npcID;
+
+    // Phase 9: per-member drop lists computed while `sp` is still alive,
+    // sent AFTER the DIE_NOT broadcast (original order: ACK -> DIE_NOT ->
+    // DROP_ITEM_NOT, SendToGSCharacter per member).
+    std::map<Session*, std::vector<KDropItemData>> dropSends;
 
     // DungeonRoom.cpp:6054+ settlement inputs:
     //  bDropDieState = KILL_BY_USER / KILL_SELF / BONUS_DROP
@@ -4577,12 +4796,202 @@ void Session::HandleNpcUnitDie( KEvent& ev )
         }
         }
 
+        // ---- Phase 9: ground drops (DungeonRoom.cpp:6560-6881 per-live-
+        // member roll). Gate = !noDrop && dropDie (the two `continue`s at
+        // 6588/6594 -- NOT active: drops fall for inactive spawns too).
+        // Event drops (m_fItemDropEventProbRate / attribute / henir) never
+        // fire for 30040: IsItemDropDungeon is source-checked (tutorial /
+        // EL_FOREST_GATE) so the event skip `continue`s, and no event data
+        // is rolled anyway (PORTING Phase 9 deviations). Quest-item drops
+        // are out of scope.
+        if( !sp->noDrop && dropDie )
+        {
+            // fPartyContribution (DungeonRoom.cpp:6272-6291):
+            // clamp(sum damage / npcMaxHP, 1, 1.5) / live members.
+            float totalDmg = 0.0f;
+            for( const auto& kv : req.m_mapDamageByUser )
+                totalDmg += kv.second;
+            float contrib = 1.0f;
+            if( req.m_iNpcMaxHP > 0 )
+            {
+                contrib = totalDmg / static_cast<float>( req.m_iNpcMaxHP );
+                if( contrib < 1.0f ) contrib = 1.0f;
+                if( contrib > 1.5f ) contrib = 1.5f;
+            }
+            int live = 0;
+            for( int64_t sid : room->SessionIDs() )
+            {
+                Session* u = Session::FindById( (uint64_t)sid );
+                if( u != nullptr && !u->m_die ) ++live;
+            }
+            if( live <= 0 ) live = 1;
+            contrib /= static_cast<float>( live );
+
+            // GetMonsterTypeFactor = the same table Settle::TypeFactor
+            // ports (MONSTER_TYPE_FACTOR).
+            const float dungeonFactor = static_cast<float>(
+                Settle::TypeFactor( sp->attrib, room->Info().m_DifficultyLevel,
+                                    sp->grade ) );
+            const float dropRate = 1.0f;   // REE_DROP_EVENT_PROB_DEFAULT
+            const Phase9::MonsterDrop* md =
+                Phase9::FindMonsterDrop( room->DungeonIDAndDiff(), sp->npcID );
+            const Phase9::StaticDrop* sd =
+                Phase9::FindStaticDrop( room->DungeonIDAndDiff() );
+
+            for( int64_t sid : room->SessionIDs() )
+            {
+                Session* s = Session::FindById( (uint64_t)sid );
+                if( s == nullptr || s->m_die ) continue;
+                auto& out = dropSends[s];
+                const float levelFactor =
+                    Settle::LevelBalance( s->m_charLevel, sp->level );
+
+                // -- ED coins (NpcDropItem:1230-1260) -------------------
+                // levelFactor scales ED only (item lottery is level-free
+                // in the original AddMultiProbRate call).
+                if( md != nullptr && md->ed > 0 && levelFactor > 0.0f )
+                {
+                    // NormalNpcDropItem:1615 base = 10 + ED * npcLevel.
+                    const int baseED = 10 + md->ed * sp->level;
+                    const int totalED = static_cast<int>(
+                        baseED * contrib * dungeonFactor * levelFactor *
+                        dropRate );
+                    if( totalED > 0 &&
+                        ( static_cast<float>( rand() ) /
+                          static_cast<float>( RAND_MAX ) ) < md->edProperty )
+                    {
+                        const bool boss = ( sp->grade == 1 ); // MG_BOSS
+                        const int gpNum = boss ? ( rand() % 11 + 10 )
+                                               : ( rand() % 2 + 2 );
+                        const int perCoin = gpNum > 0 ? totalED / gpNum : 0;
+                        int gpItem = 0;
+                        if( perCoin > 0 )
+                        {
+                            gpItem = 127000;                    // BRONZE
+                            if( perCoin > 50 )  gpItem = 127010; // SILVER
+                            if( perCoin > 150 ) gpItem = 127020; // GOLD
+                        }
+                        for( int i = 0; i < gpNum; ++i )
+                        {
+                            Room::DropItem d;
+                            d.itemID = gpItem;
+                            d.isGP = true;
+                            d.ed = perCoin;
+                            bool bLeft = false; float speed = 0.0f;
+                            const int uid = room->CreateDrop( d, bLeft, speed );
+                            KDropItemData wd{};
+                            wd.m_iItemID = gpItem;
+                            wd.m_iDropItemUID = uid;
+                            wd.m_bLeft = bLeft;
+                            wd.m_fSpeed = speed;
+                            wd.m_cEnchantLevel = 0;
+                            out.push_back( wd );
+                        }
+                    }
+                }
+
+                // -- monster item lottery (NpcDropItem REFORM: one
+                // Decision at fDropRate=1.0, rate = contribution x live,
+                // capped by AddMultiProbRate) ---------------------------
+                if( md != nullptr && contrib > 0.0f )
+                {
+                    Lot lot;
+                    for( int i = 0; i < md->nItems; ++i )
+                        LotAdd( lot, md->items[i].id, md->items[i].weight );
+                    for( int i = 0; i < md->nGroups; ++i )
+                    {
+                        const Phase9::Group* g =
+                            Phase9::FindGroup( md->groups[i].id );
+                        if( g != nullptr )
+                            LotAdd( lot, g->id, md->groups[i].weight );
+                    }
+                    LotRate( lot, contrib * static_cast<double>( live ) );
+                    const int cid = LotDecide( lot );
+                    if( cid >= 0 )
+                    {
+                        int itemID = cid;
+                        if( Phase9::IsGroupID( cid ) )
+                        {
+                            const Phase9::Group* g = Phase9::FindGroup( cid );
+                            Lot g2;
+                            if( g != nullptr )
+                            {
+                                for( int i = 0; i < g->n; ++i )
+                                    LotAdd( g2, g->items[i].id,
+                                            g->items[i].weight );
+                                itemID = LotDecide( g2 );  // group weights
+                                // sum to 100 -> always an item
+                            }
+                            else itemID = -1;
+                        }
+                        if( itemID > 0 &&
+                            Phase9::AllowedItemDrop( itemID,
+                                                     room->DungeonIDAndDiff() ) )
+                        {
+                            Room::DropItem d;
+                            d.itemID = itemID;
+                            bool bLeft = false; float speed = 0.0f;
+                            const int uid = room->CreateDrop( d, bLeft, speed );
+                            KDropItemData wd{};
+                            wd.m_iItemID = itemID;
+                            wd.m_iDropItemUID = uid;
+                            wd.m_bLeft = bLeft;
+                            wd.m_fSpeed = speed;
+                            wd.m_cEnchantLevel = 0;
+                            out.push_back( wd );
+                        }
+                    }
+                }
+
+                // -- static drops (StaticDropItem REFORM: rate =
+                // contribution only) -------------------------------------
+                if( sd != nullptr && sd->n > 0 && contrib > 0.0f )
+                {
+                    Lot lot;
+                    for( int i = 0; i < sd->n; ++i )
+                        LotAdd( lot, sd->items[i].id, sd->items[i].weight );
+                    LotRate( lot, contrib );
+                    const int itemID = LotDecide( lot );
+                    if( itemID > 0 &&
+                        Phase9::AllowedItemDrop( itemID,
+                                                 room->DungeonIDAndDiff() ) )
+                    {
+                        Room::DropItem d;
+                        d.itemID = itemID;
+                        bool bLeft = false; float speed = 0.0f;
+                        const int uid = room->CreateDrop( d, bLeft, speed );
+                        KDropItemData wd{};
+                        wd.m_iItemID = itemID;
+                        wd.m_iDropItemUID = uid;
+                        wd.m_bLeft = bLeft;
+                        wd.m_fSpeed = speed;
+                        wd.m_cEnchantLevel = 0;
+                        out.push_back( wd );
+                    }
+                }
+            }
+
+        }
+
         // death is recorded for EVERY die state (IsExistMonster die flag);
         // the substage KILLALLNPC check sees the uid as gone.
         room->KillNpc( req.m_nDieNPCUID );
     }
 
     BroadcastToRoom( room, EGS_NPC_UNIT_DIE_NOT, notPkt );
+
+    // Phase 9: CreateItemProcess pos = the died NPC's position (6806-6820);
+    // one DROP_ITEM_NOT per member after the DIE_NOT (SendToGSCharacter).
+    for( const auto& kv : dropSends )
+    {
+        if( kv.second.empty() ) continue;
+        KEGS_DROP_ITEM_NOT dropNot{};
+        dropNot.m_DropItemDataList = kv.second;
+        dropNot.m_CreatePos = req.m_DiePos;
+        KEvent oe;
+        oe.SetData( PI_GS_USER, nullptr, EGS_DROP_ITEM_NOT, dropNot );
+        kv.first->SendEvent( oe );
+    }
 }
 
 // GSUserRoomCommon.cpp:1675 EGS_USER_UNIT_DIE_REQ -> ACK (rebirth timer
@@ -4627,6 +5036,14 @@ void Session::HandleUserUnitDie( KEvent& ev )
 
 // GSUserRoomCommon.cpp:2530 EGS_GET_ITEM_REQ -> ACK only (drop/ED grant NOT
 // is a later phase; PORTING.md deviation).
+// DungeonRoom.cpp:7937 EGS_GET_ITEM_REQ -> full pickup chain:
+// state gate (PLAY/RESULT) -> drop lookup (ERR_ITEM_00/05/01) -> templet
+// (ERR_ITEM_04) -> ED coins (AddDungeonRewardED -> kNot.m_mapGetED, the GS
+// side credits SumED() on the GET_ITEM_NOT relay at GSUserRoomCommon:2579)
+// -> item insert (PrepareInsert -> ERM_GET_ITEM_INSERT -> REALTIME_NOT at
+// GSUserRoomCommon:2815). IT_OUTLAY items are marked got but never stored
+// (DungeonRoom:8095). NetError ordinals: ERR_ITEM_00=94, 01=95, 04=97,
+// 05=98 (NetError_def.h flat enum).
 void Session::HandleGetItem( KEvent& ev )
 {
     if( !CheckState( "GET_ITEM", { GS_S_ROOM } ) )
@@ -4642,13 +5059,170 @@ void Session::HandleGetItem( KEvent& ev )
     }
     ks.EndReading();
 
+    Room* room = GetRoom();
+    // OnDungeonGetItem requires dungeon play/result state; our GS_S_ROOM
+    // session is only reachable mid-run (deferred: no RESULT-state check).
+    if( room == nullptr ||
+        ( room->State() != RS_PLAY && room->State() != RS_RESULT ) )
+        return;
+
+    const Room::DropItem* d = room->FindDrop( req.m_iDropItemUID );
+    if( d == nullptr )
+    {
+        // original: uid==-1 && itemID==-1 accumulation hack -> HCT abuse
+        // log + silent drop (DungeonRoom:7963) -- not reachable from the
+        // rewrite's flow (uids start at 1).
+        KPacketOK ack{};
+        ack.m_iOK = 94;   // ERR_ITEM_00 (no such drop)
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_ACK, ack );
+        SendEvent( out );
+        fprintf( stderr, "[sess %llu] GET_ITEM miss uid=%d\n",
+                 (unsigned long long)m_id, req.m_iDropItemUID );
+        return;
+    }
+    if( d->itemID != req.m_kItemInfo.m_iItemID )
+    {
+        KPacketOK ack{};
+        ack.m_iOK = 98;   // ERR_ITEM_05 (item id mismatch)
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+    if( d->got )
+    {
+        KPacketOK ack{};
+        ack.m_iOK = 95;   // ERR_ITEM_01 (already picked)
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+
+    const Phase9::ItemTemplet* templet = Phase9::FindItem( d->itemID );
+    if( templet == nullptr )
+    {
+        KPacketOK ack{};
+        ack.m_iOK = 97;   // ERR_ITEM_04 (templet missing)
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_ACK, ack );
+        SendEvent( out );
+        fprintf( stderr, "[sess %llu] GET_ITEM no templet item=%d\n",
+                 (unsigned long long)m_id, d->itemID );
+        return;
+    }
+
+    // flip m_bIsGet BEFORE any reply (DungeonRoom:8036)
+    if( !room->MarkDropGot( req.m_iDropItemUID ) )
+    {
+        KPacketOK ack{};
+        ack.m_iOK = 95;   // lost the race
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+
     KPacketOK ack{};
     ack.m_iOK = P4_NET_OK;
     KEvent out;
     out.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_ACK, ack );
     SendEvent( out );
-    fprintf( stderr, "[sess %llu] GET_ITEM dropUID=%d (ack only)\n",
-             (unsigned long long)m_id, req.m_iDropItemUID );
+
+    // ED coin pickup: AddDungeonRewardED fills kNot.m_mapGetED (the room
+    // relay credits SumED() on the GS side -- we credit inline, same sum:
+    // kRewardED{ED,0} + party bonus ED*partyRate*diffRate, DungeonRoom:
+    // 8101-8128 / RoomUserManager:4796).
+    KEGS_GET_ITEM_NOT notPkt{};
+    notPkt.m_GetUnitUID = m_charUID;
+    notPkt.m_iItemID = d->itemID;
+    notPkt.m_iDropItemUID = req.m_iDropItemUID;
+    if( d->isGP )
+    {
+        int bonus = 0;
+        if( d->ed > 0 )
+        {
+            int live = 0;
+            for( int64_t sid : room->SessionIDs() )
+            {
+                Session* u = Session::FindById( (uint64_t)sid );
+                if( u != nullptr && !u->m_die ) ++live;
+            }
+            // AddDungeonRewardED party bonus = ED * GetPartyBonusRate(live)
+            // * difficultyRate -- solo rate is 0, so bonus is 0 (the +1
+            // factor belongs to the drop-ROLL fPartyFactor, not here).
+            const float party = Settle::PartyBonusRate( live );
+            const float diff =
+                Settle::DifficultyBonusRate( room->Info().m_DifficultyLevel );
+            bonus = static_cast<int>( d->ed * party * diff );
+        }
+        KDungeonRewardED red{};
+        red.m_iED = d->ed;
+        red.m_iBonusED = bonus;
+        notPkt.m_mapGetED[m_charUID] = red;
+
+        // GS relay equivalent of m_iED += SumED() (GSUserRoomCommon:2579):
+        // persist through the unit row (trade path does read-modify-write
+        // the same way).
+        if( m_unitDB != nullptr )
+        {
+            UnitDB::UnitRow row;
+            if( m_unitDB->GetUnit( m_charUID, m_loggedInUid, row ) )
+                m_unitDB->SetUnitED( m_charUID, m_loggedInUid,
+                                     row.ed + red.SumED() );
+        }
+    }
+    BroadcastToRoom( room, EGS_GET_ITEM_NOT, notPkt );
+
+    // item insert (skip IT_OUTLAY: DungeonRoom:8095 never stores them)
+    if( templet->itemType != 9 /* IT_OUTLAY */ )
+    {
+        const int category = Phase9::SuitableCategory( templet->itemType );
+        const int slot = m_unitDB ? m_unitDB->NextFreeSlot( m_charUID,
+                                                            category ) : -1;
+        if( slot < 0 )
+        {
+            // original: no free slot -> ERR_ITEM_06 + m_bIsGet rollback;
+            // deferring slot caps (PORTING Phase 9) -- first free is
+            // always available in the flat table.
+            fprintf( stderr, "[sess %llu] GET_ITEM slot alloc failed\n",
+                     (unsigned long long)m_id );
+            return;
+        }
+        const int quantity =
+            templet->periodType == 2 /* PT_QUANTITY */ ? templet->quantity
+                                                       : 0;
+        const int64_t itemUid =
+            m_unitDB->AddUnitItem( m_charUID, d->itemID, category, slot,
+                                   quantity, templet->endurance,
+                                   templet->periodType, templet->itemType,
+                                   d->enchant );
+        if( itemUid > 0 )
+        {
+            KInventoryItemInfo info{};
+            info.m_iItemUID = itemUid;
+            info.m_cSlotCategory = (char)category;
+            info.m_sSlotID = (short)slot;
+            info.m_kItemInfo.m_iItemID = d->itemID;
+            info.m_kItemInfo.m_cUsageType = (char)templet->itemType;
+            info.m_kItemInfo.m_iQuantity = quantity;
+            info.m_kItemInfo.m_sEndurance =
+                (short)( templet->periodType == 1 /* PT_ENDURANCE */
+                             ? templet->endurance : 0 );
+            info.m_kItemInfo.m_cEnchantLevel = d->enchant;
+            info.m_kItemInfo.m_cItemState = 0;   // IS_INIT
+            KEGS_GET_ITEM_REALTIME_NOT rt{};
+            rt.m_vecKInventorySlotInfo.push_back( info );
+            KEvent re;
+            re.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REALTIME_NOT, rt );
+            SendEvent( re );
+            fprintf( stderr, "[sess %llu] GET_ITEM +item uid=%lld id=%d slot=%d\n",
+                     (unsigned long long)m_id, (long long)itemUid,
+                     d->itemID, slot );
+        }
+    }
+    // KERM_GET_ITEM_COMPLETE_NOT (result-screen line) deferred -- PORTING.
 }
 
 // EGS_CHANGE_DUNGEON_DIFFICULTY_REQ (typedef int, room UI, host only) ->

@@ -818,20 +818,42 @@ static void Test_EntryChain_ToVillage()
     }
 
     // --- GET_MY_INVENTORY in-field (original gate: S_FIELD_MAP only) ---
+    // Phase 9: a non-empty inventory precedes the ACK with per-category
+    // SELECT_UNIT_INVENTORY_INFO_NOTs (Inventory.cpp:382) -- drain to the
+    // ACK like the original client does.
     ok = SendSimple( fd, spi, EGS_GET_MY_INVENTORY_REQ );
-    ok = ok && RecvEvent( fd, spi, ev ) &&
-         ev.m_usEventID == EGS_GET_MY_INVENTORY_ACK;
-    if( ok )
     {
-        KSerializer ks;
-        ks.BeginReading( &ev.m_kbuff );
-        KEGS_GET_MY_INVENTORY_ACK ack;
-        ks.Get( ack );
-        ks.EndReading();
-        CHECK( ack.m_iOK == 0 && !ack.m_bIsRecommend && !ack.m_bSharingBank,
-               "GET_MY_INVENTORY iOK==0 in-field" );
+        std::vector<unsigned> seen;
+        std::vector<KEvent> seenAll;
+        ok = ok && RecvUntil( fd, spi, EGS_GET_MY_INVENTORY_ACK, &ev,
+                              &seen, &seenAll );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_MY_INVENTORY_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && !ack.m_bIsRecommend &&
+                   !ack.m_bSharingBank,
+                   "GET_MY_INVENTORY iOK==0 in-field" );
+            // every inventory NOT must carry a non-empty slot map
+            bool notsOk = true;
+            for( const auto& e : seenAll )
+            {
+                if( e.m_usEventID != EGS_SELECT_UNIT_INVENTORY_INFO_NOT )
+                    continue;
+                KSerializer nks;
+                nks.BeginReading( &e.m_kbuff );
+                KEGS_SELECT_UNIT_INVENTORY_INFO_NOT n;
+                nks.Get( n );
+                nks.EndReading();
+                if( n.m_mapItem.empty() ) notsOk = false;
+            }
+            CHECK( notsOk, "GET_MY_INVENTORY NOTs carry items" );
+        }
+        else CHECK( false, "GET_MY_INVENTORY ACK in-field" );
     }
-    else CHECK( false, "GET_MY_INVENTORY ACK in-field" );
 
     ::close( fd );
 }
@@ -1119,6 +1141,255 @@ static void Test_P4_DungeonRun()
         CHECK( ok, "NPC_DIE NOT" );
     }
     {
+        // miss path: uid0 never exists -> ERR_ITEM_00 (94), DungeonRoom:7972
+        KEGS_GET_ITEM_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, req );
+        ok = SendEvent( fd, spi, q );
+        ok = ok && RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_GET_ITEM_ACK;
+        CHECK( ok, "GET_ITEM ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KPacketOK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 94, "GET_ITEM miss -> ERR_ITEM_00 (94)" );
+        }
+    }
+
+    // --- Phase 9: drop roll + pickup chain (DungeonRoom.cpp:6560-6881,
+    // :7937). npc21 has a real TW DropTable row (DungeonID=0 fallback):
+    // ED=16 EDProperty=100 (always rolls) + groups 6002/6004/6008 whose
+    // weights sum to 100 -> every kill drops 2-3 ED coins then exactly one
+    // group item (70000-family: PT_QUANTITY / IT_OUTLAY -> never stored).
+    std::vector<std::pair<int64_t, int>> coinPicks;
+    int64_t lastItemUid = 0;
+    int lastItemId = 0;
+    int64_t earnedED = 0;
+    int edBase = 0;   // unit ED snapshot from the off-sale buy ack
+    {
+        for( int k = 0; k < 5; ++k )
+        {
+            // CREATE npc21 lv1 active
+            int64_t uid = 0;
+            {
+                KEGS_NPC_UNIT_CREATE_REQ creq{};
+                KNPCUnitReq one{};
+                one.m_NPCID = 21;
+                one.m_Level = 1;
+                one.m_bActive = true;
+                creq.m_vecNPCUnitReq.push_back( one );
+                KEvent q;
+                q.SetData( PI_GS_USER, nullptr,
+                           EGS_NPC_UNIT_CREATE_REQ, creq );
+                ok = SendEvent( fd, spi, q );
+                ok = ok && RecvEvent( fd, spi, ev ) &&
+                     ev.m_usEventID == EGS_NPC_UNIT_CREATE_ACK;
+                CHECK( ok, "P9 NPC_CREATE ACK" );
+                ok = RecvEvent( fd, spi, ev ) &&
+                     ev.m_usEventID == EGS_NPC_UNIT_CREATE_NOT;
+                CHECK( ok, "P9 NPC_CREATE NOT" );
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_NPC_UNIT_CREATE_NOT np;
+                    ks.Get( np );
+                    ks.EndReading();
+                    CHECK( np.m_vecNPCUnitAck.size() == 1 &&
+                           np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID > 0,
+                           "P9 NPC_CREATE uid assigned" );
+                    if( !np.m_vecNPCUnitAck.empty() )
+                        uid = np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID;
+                }
+            }
+            // DIE -> ACK -> DIE_NOT -> DROP_ITEM_NOT (server order)
+            {
+                KEGS_NPC_UNIT_DIE_REQ dreq{};
+                dreq.m_nDieNPCUID = (int)uid;
+                KEvent q;
+                q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_DIE_REQ,
+                           dreq );
+                ok = SendEvent( fd, spi, q );
+                ok = ok && RecvEvent( fd, spi, ev ) &&
+                     ev.m_usEventID == EGS_NPC_UNIT_DIE_ACK;
+                CHECK( ok, "P9 NPC_DIE ACK" );
+                ok = RecvEvent( fd, spi, ev ) &&
+                     ev.m_usEventID == EGS_NPC_UNIT_DIE_NOT;
+                CHECK( ok, "P9 NPC_DIE NOT" );
+                ok = RecvEvent( fd, spi, ev ) &&
+                     ev.m_usEventID == EGS_DROP_ITEM_NOT;
+                CHECK( ok, "P9 DROP_ITEM_NOT after die" );
+                if( ok )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_DROP_ITEM_NOT dp;
+                    ks.Get( dp );
+                    ks.EndReading();
+                    CHECK( !dp.m_DropItemDataList.empty(),
+                           "P9 drop list non-empty" );
+                    if( !dp.m_DropItemDataList.empty() )
+                    {
+                        // ED coins first (CreateItemProcess order), the
+                        // group item last.
+                        const KDropItemData& c0 =
+                            dp.m_DropItemDataList.front();
+                        CHECK( c0.m_iItemID == 127000 ||
+                               c0.m_iItemID == 127010 ||
+                               c0.m_iItemID == 127020,
+                               "P9 first drop is an ED coin" );
+                        CHECK( c0.m_iDropItemUID > 0 && c0.m_fSpeed >= 1.0f,
+                               "P9 coin uid/speed from CreateItemProcess" );
+                        for( const auto& d : dp.m_DropItemDataList )
+                            if( d.m_iItemID == 127000 ||
+                                d.m_iItemID == 127010 ||
+                                d.m_iItemID == 127020 )
+                                coinPicks.push_back(
+                                    { d.m_iDropItemUID, d.m_iItemID } );
+                        const KDropItemData& last =
+                            dp.m_DropItemDataList.back();
+                        CHECK( last.m_iItemID != 127000 &&
+                               last.m_iItemID != 127010 &&
+                               last.m_iItemID != 127020,
+                               "P9 group item is not an ED coin" );
+                        lastItemUid = last.m_iDropItemUID;
+                        lastItemId = last.m_iItemID;
+                    }
+                }
+            }
+        }
+        CHECK( coinPicks.size() >= 10, "P9 five kills -> >=10 ED coins" );
+
+        // wrong item id: real uid + bogus item -> ERR_ITEM_05 (98)
+        {
+            KEGS_GET_ITEM_REQ req{};
+            req.m_iDropItemUID = (int)coinPicks.front().first;
+            req.m_kItemInfo.m_iItemID = 1;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, req );
+            ok = SendEvent( fd, spi, q );
+            ok = ok && RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_GET_ITEM_ACK;
+            CHECK( ok, "P9 mismatch GET_ITEM ACK" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KPacketOK ack;
+                ks.Get( ack );
+                ks.EndReading();
+                CHECK( ack.m_iOK == 98, "P9 wrong itemID -> ERR_ITEM_05" );
+            }
+        }
+
+        // pick every ED coin: ACK0 -> GET_ITEM_NOT with mapGetED sum
+        for( const auto& c : coinPicks )
+        {
+            KEGS_GET_ITEM_REQ req{};
+            req.m_iDropItemUID = (int)c.first;
+            req.m_kItemInfo.m_iItemID = c.second;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, req );
+            ok = SendEvent( fd, spi, q );
+            ok = ok && RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_GET_ITEM_ACK;
+            CHECK( ok, "P9 coin GET_ITEM ACK" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KPacketOK ack;
+                ks.Get( ack );
+                ks.EndReading();
+                CHECK( ack.m_iOK == 0, "P9 coin pickup iOK==0" );
+            }
+            ok = RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_GET_ITEM_NOT;
+            CHECK( ok, "P9 coin GET_ITEM_NOT" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_GET_ITEM_NOT np;
+                ks.Get( np );
+                ks.EndReading();
+                auto it = np.m_mapGetED.begin();
+                CHECK( it != np.m_mapGetED.end() &&
+                       it->second.SumED() > 0,
+                       "P9 coin GET_ITEM_NOT carries ED" );
+                if( it != np.m_mapGetED.end() )
+                    earnedED += it->second.SumED();
+            }
+        }
+
+        // double pick -> ERR_ITEM_01 (95)
+        {
+            KEGS_GET_ITEM_REQ req{};
+            req.m_iDropItemUID = (int)coinPicks.front().first;
+            req.m_kItemInfo.m_iItemID = coinPicks.front().second;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, req );
+            ok = SendEvent( fd, spi, q );
+            ok = ok && RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_GET_ITEM_ACK;
+            CHECK( ok, "P9 re-pick GET_ITEM ACK" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KPacketOK ack;
+                ks.Get( ack );
+                ks.EndReading();
+                CHECK( ack.m_iOK == 95, "P9 re-pick -> ERR_ITEM_01" );
+            }
+        }
+
+        // group item (IT_OUTLAY): ACK0 + GET_ITEM_NOT without mapGetED,
+        // no REALTIME_NOT (outlay never enters the inventory)
+        if( lastItemUid > 0 )
+        {
+            KEGS_GET_ITEM_REQ req{};
+            req.m_iDropItemUID = (int)lastItemUid;
+            req.m_kItemInfo.m_iItemID = lastItemId;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, req );
+            ok = SendEvent( fd, spi, q );
+            ok = ok && RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_GET_ITEM_ACK;
+            CHECK( ok, "P9 outlay GET_ITEM ACK" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KPacketOK ack;
+                ks.Get( ack );
+                ks.EndReading();
+                CHECK( ack.m_iOK == 0, "P9 outlay pickup iOK==0" );
+            }
+            ok = RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_GET_ITEM_NOT;
+            CHECK( ok, "P9 outlay GET_ITEM_NOT" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_GET_ITEM_NOT np;
+                ks.Get( np );
+                ks.EndReading();
+                CHECK( np.m_mapGetED.empty(),
+                       "P9 outlay GET_ITEM_NOT has no ED" );
+            }
+        }
+        CHECK( earnedED >= 120, "P9 five kills earned >=120 ED" );
+    }
+    // USER_DIE AFTER the Phase 9 block: a dead room member is skipped by
+    // the original per-member drop loop (IsDie -> continue), so the pickup
+    // assertions above must run while alive.
+    {
         KEGS_USER_UNIT_DIE_REQ req{};
         req.m_ucDieReason = 0;
         KEvent q;
@@ -1130,15 +1401,6 @@ static void Test_P4_DungeonRun()
         ok = RecvEvent( fd, spi, ev ) &&
              ev.m_usEventID == EGS_USER_UNIT_DIE_NOT;
         CHECK( ok, "USER_DIE NOT" );
-    }
-    {
-        KEGS_GET_ITEM_REQ req{};
-        KEvent q;
-        q.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, req );
-        ok = SendEvent( fd, spi, q );
-        ok = ok && RecvEvent( fd, spi, ev ) &&
-             ev.m_usEventID == EGS_GET_ITEM_ACK;
-        CHECK( ok, "GET_ITEM ACK" );
     }
 
     // --- stage 0 load ---
@@ -1485,6 +1747,102 @@ static void Test_P4_DungeonRun()
         ok = ok && RecvEvent( fd, spi, ev ) &&
              ev.m_usEventID == EGS_FIELD_LOADING_COMPLETE_ACK;
         CHECK( ok, "post-LEAVE FIELD_LOADING_COMPLETE ACK" );
+    }
+    // --- Phase 9: NPC shop buy + inventory fill (GSUserInventory.cpp:91
+    // PrepareBuy; GET_MY_INVENTORY -> per-category NOTs) --------------
+    {
+        // not-on-sale item: honey90090 has a templet but is not in
+        // SALE_ITEM/ITEM_LIST -> ERR_BUY_ED_ITEM_06 (895), no ED spent
+        {
+            KEGS_BUY_ED_ITEM_REQ req{};
+            req.m_bDebug = false;
+            req.m_sPeriod = 0;
+            req.m_mapItem[90090] = 1;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
+            ok = SendEvent( fd, spi, q );
+            ok = ok && RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_BUY_ED_ITEM_ACK;
+            CHECK( ok, "P9 buy off-sale ACK" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_BUY_ED_ITEM_ACK ack;
+                ks.Get( ack );
+                ks.EndReading();
+                CHECK( ack.m_iOK == 895,
+                       "P9 off-sale -> ERR_BUY_ED_ITEM_06 (895)" );
+                // baseline: unit ED as of the failed buy (DB persists
+                // across runs, so read it here instead of assuming 0)
+                edBase = ack.m_iED;
+                CHECK( edBase > 0, "P9 unit holds picked ED" );
+            }
+        }
+        // real shop item77000: price100, PT_QUANTITY qty100, IT_QICK_SLOT
+        // -> ST_QUICK_SLOT(6). ED baseline = the off-sale ack above.
+        {
+            KEGS_BUY_ED_ITEM_REQ req{};
+            req.m_bDebug = false;
+            req.m_sPeriod = 0;
+            req.m_mapItem[77000] = 1;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
+            ok = SendEvent( fd, spi, q );
+            ok = ok && RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_BUY_ED_ITEM_ACK;
+            CHECK( ok, "P9 buy77000 ACK" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_BUY_ED_ITEM_ACK ack;
+                ks.Get( ack );
+                ks.EndReading();
+                CHECK( ack.m_iOK == 0, "P9 buy77000 iOK==0" );
+                CHECK( ack.m_iED == edBase - 100,
+                       "P9 buy deducts price*qty" );
+                CHECK( ack.m_vecInventorySlotInfo.size() == 1,
+                       "P9 buy returns one inserted slot" );
+                if( !ack.m_vecInventorySlotInfo.empty() )
+                {
+                    const KInventoryItemInfo& s =
+                        ack.m_vecInventorySlotInfo[0];
+                    CHECK( s.m_kItemInfo.m_iItemID == 77000 &&
+                           s.m_kItemInfo.m_iQuantity == 100 &&
+                           s.m_cSlotCategory == 6 &&
+                           s.m_iItemUID > 0,
+                           "P9 bought slot fields (qty100, cat6)" );
+                }
+            }
+        }
+        // inventory now lists the bought stack in ST_QUICK_SLOT (6)
+        {
+            ok = SendSimple( fd, spi, EGS_GET_MY_INVENTORY_REQ );
+            std::vector<unsigned> seen;
+            std::vector<KEvent> seenAll;
+            ok = ok && RecvUntil( fd, spi, EGS_GET_MY_INVENTORY_ACK, &ev,
+                                  &seen, &seenAll );
+            CHECK( ok, "P9 GET_MY_INVENTORY ACK after buy" );
+            bool found = false;
+            for( const auto& e : seenAll )
+            {
+                if( e.m_usEventID != EGS_SELECT_UNIT_INVENTORY_INFO_NOT )
+                    continue;
+                KSerializer ks;
+                ks.BeginReading( &e.m_kbuff );
+                KEGS_SELECT_UNIT_INVENTORY_INFO_NOT n;
+                ks.Get( n );
+                ks.EndReading();
+                if( n.m_iSlotCategory != 6 ) continue;
+                for( const auto& kv : n.m_mapItem )
+                    if( kv.second.m_kItemInfo.m_iItemID == 77000 &&
+                        kv.second.m_kItemInfo.m_iQuantity == 100 )
+                        found = true;
+            }
+            CHECK( found,
+                   "P9 GET_MY_INVENTORY lists77000 qty100 in cat6" );
+        }
     }
     {
         KEGS_CREATE_TUTORIAL_ROOM_REQ req{};

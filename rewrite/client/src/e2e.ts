@@ -471,12 +471,16 @@ async function main(): Promise<void> {
   const sumOK = new Reader(
     (await client.recvUntil(ID.EGS_CHECK_SUM_ACK)).payload.data).i32();
   check("stub ACK EGS_CHECK_SUM (Tier D) iOK==0", sumOK === 0, `iOK=${sumOK}`);
-  client.sendEvent(ID.EGS_BUY_ED_ITEM_REQ);
+  // Phase 9: the real PrepareBuy handler parses the request -- an empty
+  // item map is a valid no-op buy (total0 -> iOK0, no inserted slots).
+  client.sendEvent(ID.EGS_BUY_ED_ITEM_REQ, payloadOf((w) => {
+    w.bool(false); w.i16(0); w.i32(0);   // debug, period, empty map
+  }));
   const buyR = new Reader(
     (await client.recvUntil(ID.EGS_BUY_ED_ITEM_ACK)).payload.data);
   const buyOK = buyR.i32(); buyR.i32(); buyR.i32();
   const buyVec = buyR.i32();
-  check("stub ACK EGS_BUY_ED_ITEM (Tier D) iOK==0, empty vec",
+  check("ACK EGS_BUY_ED_ITEM (empty map) iOK==0, empty vec",
     buyOK === 0 && buyVec === 0, `iOK=${buyOK} vec=${buyVec}`);
   // Tier E: crafting / social stubs
   client.sendEvent(ID.EGS_ENCHANT_ITEM_REQ);

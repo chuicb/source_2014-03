@@ -7,6 +7,7 @@
 #include <cstring>
 #include <ctime>
 #include <regex>
+#include <set>
 
 #include "third_party/sqlite/sqlite3.h"
 
@@ -181,7 +182,24 @@ bool UnitDB::Open( const std::string& path )
         "CREATE TABLE IF NOT EXISTS unit_spirit("
         "  unit_uid INTEGER PRIMARY KEY,"
         "  spirit   INTEGER NOT NULL DEFAULT 0"
-        ");";
+        ");"
+        // Phase 9 -- flat per-item inventory (GSUserInventory + ERM_GET_ITEM_
+        // INSERT); item_uid = the client's global item UID space.
+        "CREATE TABLE IF NOT EXISTS unit_items("
+        "  item_uid     INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  unit_uid     INTEGER NOT NULL,"
+        "  item_id      INTEGER NOT NULL,"
+        "  slot_category INTEGER NOT NULL DEFAULT 0,"
+        "  slot_id      INTEGER NOT NULL DEFAULT -1,"
+        "  quantity     INTEGER NOT NULL DEFAULT 0,"
+        "  endurance    INTEGER NOT NULL DEFAULT 0,"
+        "  enchant_level INTEGER NOT NULL DEFAULT 0,"
+        "  period_type  INTEGER NOT NULL DEFAULT 2,"
+        "  usage_type   INTEGER NOT NULL DEFAULT 10,"
+        "  item_state   INTEGER NOT NULL DEFAULT 0"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_unit_items_unit"
+        "  ON unit_items ( unit_uid, slot_category, slot_id );";
     if( !Exec( schema ) )
     {
         Close();
@@ -387,6 +405,80 @@ bool UnitDB::RecordDungeonClear( int64_t unitUid, int gameMode,
               " reg_date = excluded.reg_date;",
               (long long)unitUid, gameMode, maxScore, maxRank );
     return Exec( sql );
+}
+
+bool UnitDB::GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    out.clear();
+    if( !m_open ) return false;
+    const char* sql =
+        "SELECT item_uid, item_id, slot_category, slot_id, quantity,"
+        " endurance, enchant_level, period_type, usage_type, item_state"
+        " FROM unit_items WHERE unit_uid = ?"
+        " ORDER BY slot_category, slot_id, item_uid;";
+    sqlite3_stmt* stmt = nullptr;
+    if( sqlite3_prepare_v2( (sqlite3*)m_db, sql, -1, &stmt, nullptr ) != SQLITE_OK )
+        return false;
+    sqlite3_bind_int64( stmt, 1, unitUid );
+    while( sqlite3_step( stmt ) == SQLITE_ROW )
+    {
+        ItemRow r;
+        r.itemUid      = sqlite3_column_int64( stmt, 0 );
+        r.itemId       = sqlite3_column_int( stmt, 1 );
+        r.slotCategory = sqlite3_column_int( stmt, 2 );
+        r.slotId       = sqlite3_column_int( stmt, 3 );
+        r.quantity     = sqlite3_column_int( stmt, 4 );
+        r.endurance    = sqlite3_column_int( stmt, 5 );
+        r.enchant      = sqlite3_column_int( stmt, 6 );
+        r.periodType   = sqlite3_column_int( stmt, 7 );
+        r.usageType    = sqlite3_column_int( stmt, 8 );
+        r.itemState    = sqlite3_column_int( stmt, 9 );
+        out.push_back( r );
+    }
+    sqlite3_finalize( stmt );
+    return true;
+}
+
+int UnitDB::NextFreeSlot( int64_t unitUid, int slotCategory )
+{
+    std::vector<ItemRow> items;
+    if( !GetUnitItems( unitUid, items ) ) return -1;
+    // first gap in the 0-based slot sequence of this category
+    std::set<int> used;
+    for( const auto& r : items )
+        if( r.slotCategory == slotCategory ) used.insert( r.slotId );
+    for( int i = 0; i < 10000; ++i )
+        if( used.count( i ) == 0 ) return i;
+    return -1;
+}
+
+int64_t UnitDB::AddUnitItem( int64_t unitUid, int itemId, int slotCategory,
+                             int slotId, int quantity, int endurance,
+                             int periodType, int usageType, int enchant )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 ) return -1;
+    const char* sql =
+        "INSERT INTO unit_items(unit_uid, item_id, slot_category, slot_id,"
+        " quantity, endurance, enchant_level, period_type, usage_type)"
+        " VALUES(?,?,?,?,?,?,?,?,?);";
+    sqlite3_stmt* stmt = nullptr;
+    if( sqlite3_prepare_v2( (sqlite3*)m_db, sql, -1, &stmt, nullptr ) != SQLITE_OK )
+        return -1;
+    sqlite3_bind_int64( stmt, 1, unitUid );
+    sqlite3_bind_int(   stmt, 2, itemId );
+    sqlite3_bind_int(   stmt, 3, slotCategory );
+    sqlite3_bind_int(   stmt, 4, slotId );
+    sqlite3_bind_int(   stmt, 5, quantity );
+    sqlite3_bind_int(   stmt, 6, endurance );
+    sqlite3_bind_int(   stmt, 7, enchant );
+    sqlite3_bind_int(   stmt, 8, periodType );
+    sqlite3_bind_int(   stmt, 9, usageType );
+    const bool ok = ( sqlite3_step( stmt ) == SQLITE_DONE );
+    const int64_t rowid = ok ? sqlite3_last_insert_rowid( (sqlite3*)m_db ) : -1;
+    sqlite3_finalize( stmt );
+    return ok && rowid > 0 ? rowid : -1;
 }
 
 bool UnitDB::SetUnitED( int64_t unitUid, int64_t owner, int64_t ed )

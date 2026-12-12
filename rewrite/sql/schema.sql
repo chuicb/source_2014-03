@@ -112,3 +112,23 @@ CREATE TABLE IF NOT EXISTS unit_spirit (
     unit_uid INTEGER PRIMARY KEY,
     spirit   INTEGER NOT NULL DEFAULT 0    -- GSpirit row (daily reset target)
 );
+
+-- Phase 9: per-unit inventory (GSUserInventory + ERM_GET_ITEM_INSERT; the
+-- original splits slot state across ItemUID/Inventory tables -- we keep one
+-- flat row per item). item_uid is the global item UID space (client keys
+-- inventory maps by it).
+CREATE TABLE IF NOT EXISTS unit_items (
+    item_uid     INTEGER PRIMARY KEY AUTOINCREMENT,
+    unit_uid     INTEGER NOT NULL,
+    item_id      INTEGER NOT NULL,
+    slot_category INTEGER NOT NULL DEFAULT 0,   -- CXSLInventory SORT_TYPE
+    slot_id      INTEGER NOT NULL DEFAULT -1,   -- 0-based per category
+    quantity     INTEGER NOT NULL DEFAULT 0,    -- PT_QUANTITY stacks
+    endurance    INTEGER NOT NULL DEFAULT 0,    -- PT_ENDURANCE items
+    enchant_level INTEGER NOT NULL DEFAULT 0,
+    period_type  INTEGER NOT NULL DEFAULT 2,    -- PT_* (XSLItem.h:1019)
+    usage_type   INTEGER NOT NULL DEFAULT 10,   -- IT_*  (XSLItem.h:1042)
+    item_state   INTEGER NOT NULL DEFAULT 0     -- KItemInfo::ITEM_STATE
+);
+CREATE INDEX IF NOT EXISTS idx_unit_items_unit
+    ON unit_items ( unit_uid, slot_category, slot_id );

@@ -5105,6 +5105,90 @@ export function defaultKEGS_GET_ITEM_REQ(): KEGS_GET_ITEM_REQ {
   };
 }
 
+export interface KDropItemData {
+  m_iItemID: number;
+  m_iDropItemUID: number;
+  m_bLeft: boolean;
+  m_fSpeed: number;
+  m_setGetPossibleUnitUID: ReadonlyArray<bigint>;
+  m_cEnchantLevel: number;
+}
+
+export function readKDropItemData(r: Reader): KDropItemData {
+  return {
+    m_iItemID: r.i32(),
+    m_iDropItemUID: r.i32(),
+    m_bLeft: r.bool(),
+    m_fSpeed: r.f32(),
+    m_setGetPossibleUnitUID: readArray(r, () => r.i64()),
+    m_cEnchantLevel: r.i8(),
+  };
+}
+
+export function writeKDropItemData(w: Writer, v: KDropItemData): void {
+  w.i32(v.m_iItemID);
+  w.i32(v.m_iDropItemUID);
+  w.bool(v.m_bLeft);
+  w.f32(v.m_fSpeed);
+  writeArray(w, v.m_setGetPossibleUnitUID, (it) => w.i64(it));
+  w.i8(v.m_cEnchantLevel);
+}
+
+export function defaultKDropItemData(): KDropItemData {
+  return {
+    m_iItemID: 0,
+    m_iDropItemUID: 0,
+    m_bLeft: false,
+    m_fSpeed: 0,
+    m_setGetPossibleUnitUID: [],
+    m_cEnchantLevel: 0,
+  };
+}
+
+export interface KEGS_DROP_ITEM_NOT {
+  m_DropItemDataList: ReadonlyArray<KDropItemData>;
+  m_CreatePos: VECTOR3;
+}
+
+export function readKEGS_DROP_ITEM_NOT(r: Reader): KEGS_DROP_ITEM_NOT {
+  return {
+    m_DropItemDataList: readArray(r, () => readKDropItemData(r)),
+    m_CreatePos: readVECTOR3(r),
+  };
+}
+
+export function writeKEGS_DROP_ITEM_NOT(w: Writer, v: KEGS_DROP_ITEM_NOT): void {
+  writeArray(w, v.m_DropItemDataList, (it) => writeKDropItemData(w, it));
+  writeVECTOR3(w, v.m_CreatePos);
+}
+
+export function defaultKEGS_DROP_ITEM_NOT(): KEGS_DROP_ITEM_NOT {
+  return {
+    m_DropItemDataList: [],
+    m_CreatePos: defaultVECTOR3(),
+  };
+}
+
+export interface KEGS_GET_ITEM_REALTIME_NOT {
+  m_vecKInventorySlotInfo: ReadonlyArray<KInventoryItemInfo>;
+}
+
+export function readKEGS_GET_ITEM_REALTIME_NOT(r: Reader): KEGS_GET_ITEM_REALTIME_NOT {
+  return {
+    m_vecKInventorySlotInfo: readArray(r, () => readKInventoryItemInfo(r)),
+  };
+}
+
+export function writeKEGS_GET_ITEM_REALTIME_NOT(w: Writer, v: KEGS_GET_ITEM_REALTIME_NOT): void {
+  writeArray(w, v.m_vecKInventorySlotInfo, (it) => writeKInventoryItemInfo(w, it));
+}
+
+export function defaultKEGS_GET_ITEM_REALTIME_NOT(): KEGS_GET_ITEM_REALTIME_NOT {
+  return {
+    m_vecKInventorySlotInfo: [],
+  };
+}
+
 export interface KDungeonRewardED {
   m_iED: number;
   m_iBonusED: number;
@@ -7645,6 +7729,30 @@ export function defaultKGetSkillInfo(): KGetSkillInfo {
   };
 }
 
+export interface KEGS_GET_SKILL_REQ {
+  m_iActiveSkillPageNumber: number;
+  m_mapSkillList: ReadonlyArray<[number, KGetSkillInfo]>;
+}
+
+export function readKEGS_GET_SKILL_REQ(r: Reader): KEGS_GET_SKILL_REQ {
+  return {
+    m_iActiveSkillPageNumber: r.i32(),
+    m_mapSkillList: readMap(r, () => r.i32(), () => readKGetSkillInfo(r)),
+  };
+}
+
+export function writeKEGS_GET_SKILL_REQ(w: Writer, v: KEGS_GET_SKILL_REQ): void {
+  w.i32(v.m_iActiveSkillPageNumber);
+  writeMap(w, v.m_mapSkillList, (it) => w.i32(it), (it) => writeKGetSkillInfo(w, it));
+}
+
+export function defaultKEGS_GET_SKILL_REQ(): KEGS_GET_SKILL_REQ {
+  return {
+    m_iActiveSkillPageNumber: 0,
+    m_mapSkillList: [],
+  };
+}
+
 export interface KEGS_GET_SKILL_ACK {
   m_iOK: number;
   m_iActiveSkillPageNumber: number;
@@ -8414,6 +8522,34 @@ export function defaultKEGS_QUICK_JOIN_ACK(): KEGS_QUICK_JOIN_ACK {
     m_iOK: 0,
     m_RoomInfo: defaultKRoomInfo(),
     m_vecSlot: [],
+  };
+}
+
+export interface KEGS_BUY_ED_ITEM_REQ {
+  m_bDebug: boolean;
+  m_sPeriod: number;
+  m_mapItem: ReadonlyArray<[number, number]>;
+}
+
+export function readKEGS_BUY_ED_ITEM_REQ(r: Reader): KEGS_BUY_ED_ITEM_REQ {
+  return {
+    m_bDebug: r.bool(),
+    m_sPeriod: r.i16(),
+    m_mapItem: readMap(r, () => r.i32(), () => r.i32()),
+  };
+}
+
+export function writeKEGS_BUY_ED_ITEM_REQ(w: Writer, v: KEGS_BUY_ED_ITEM_REQ): void {
+  w.bool(v.m_bDebug);
+  w.i16(v.m_sPeriod);
+  writeMap(w, v.m_mapItem, (it) => w.i32(it), (it) => w.i32(it));
+}
+
+export function defaultKEGS_BUY_ED_ITEM_REQ(): KEGS_BUY_ED_ITEM_REQ {
+  return {
+    m_bDebug: false,
+    m_sPeriod: 0,
+    m_mapItem: [],
   };
 }
 
