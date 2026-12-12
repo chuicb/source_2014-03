@@ -859,7 +859,7 @@ bool Session::TryA1StubAck( const KEvent& ev )
             const int category = Phase9::SuitableCategory( t->itemType );
             const int units = ( t->periodType == 2 ) ? 1 : b.second;
             const int quantity =
-                ( t->periodType == 2 ) ? t->quantity * b.second : 0;
+                ( t->periodType == 2 ) ? t->quantity * b.second : 1;
             for( int i = 0; i < units && iOK == 0; ++i )
             {
                 const int slot = m_unitDB->NextFreeSlot( m_charUID, category );
@@ -873,7 +873,7 @@ bool Session::TryA1StubAck( const KEvent& ev )
                 info.m_cSlotCategory = (char)category;
                 info.m_sSlotID = (short)slot;
                 info.m_kItemInfo.m_iItemID = b.first;
-                info.m_kItemInfo.m_cUsageType = (char)t->itemType;
+                info.m_kItemInfo.m_cUsageType = (char)t->periodType;
                 info.m_kItemInfo.m_iQuantity = quantity;
                 info.m_kItemInfo.m_sEndurance =
                     (short)( t->periodType == 1 ? t->endurance : 0 );
@@ -1564,6 +1564,9 @@ void Session::Dispatch( KEvent& ev )
         break;
     case EGS_GET_MY_INVENTORY_REQ:           // GSUserGameCommon:1158
         HandleGetMyInventory( ev );
+        break;
+    case EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ: // GSUserInventory.cpp:760
+        HandleChangeInventorySlotItem( ev );
         break;
     case EGS_STATE_CHANGE_FIELD_REQ:         // GSUserField:42
         HandleStateChangeField( ev );
@@ -2885,11 +2888,13 @@ void Session::HandleGetMyInventory( KEvent& ev )
             info.m_cSlotCategory = (char)r.slotCategory;
             info.m_sSlotID = (short)r.slotId;
             info.m_kItemInfo.m_iItemID = r.itemId;
-            info.m_kItemInfo.m_cUsageType = (char)r.usageType;
+            // m_cUsageType == templet m_PeriodType in the original
+            // (Inventory.cpp:9224); the usage_type column stores IT_*.
+            info.m_kItemInfo.m_cUsageType = (char)r.periodType;
             info.m_kItemInfo.m_iQuantity = r.quantity;
             info.m_kItemInfo.m_sEndurance = (short)r.endurance;
             info.m_kItemInfo.m_cEnchantLevel = (char)r.enchant;
-            info.m_kItemInfo.m_sPeriod = (short)r.periodType;
+            info.m_kItemInfo.m_sPeriod = 0;   // remaining period: none
             info.m_kItemInfo.m_cItemState = (char)r.itemState;
             byCat[r.slotCategory][r.itemUid] = info;
         }
@@ -5205,7 +5210,7 @@ void Session::HandleGetItem( KEvent& ev )
             info.m_cSlotCategory = (char)category;
             info.m_sSlotID = (short)slot;
             info.m_kItemInfo.m_iItemID = d->itemID;
-            info.m_kItemInfo.m_cUsageType = (char)templet->itemType;
+            info.m_kItemInfo.m_cUsageType = (char)templet->periodType;
             info.m_kItemInfo.m_iQuantity = quantity;
             info.m_kItemInfo.m_sEndurance =
                 (short)( templet->periodType == 1 /* PT_ENDURANCE */
@@ -5223,6 +5228,511 @@ void Session::HandleGetItem( KEvent& ev )
         }
     }
     // KERM_GET_ITEM_COMPLETE_NOT (result-screen line) deferred -- PORTING.
+}
+
+// ---------------------------------------------------------------------------
+// Phase 10: EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ (GSUserInventory.cpp:760 ->
+// KInventory::MoveItem, Inventory.cpp:5268/5666). One move per request:
+// empty destination -> relocate; occupied -> PT_QUANTITY stack merge when
+// both sides are the same item, otherwise swap (occupant must fit the source
+// slot; BANK/PET/E_EQUIP destinations relocate the occupant instead) --
+// E_EQUIP destinations additionally run the NESI/EP IsSuitableSlot switch +
+// IsAbleToEquip (level / class / noEquip gates). ACK carries the changed
+// slot infos (default-constructed empty packet on failure, no m_iOK);
+// equip changes are rebroadcast as EGS_CHANGE_EQUIPPED_ITEM_IN_{FIELD,ROOM}_NOT
+// (SendUpdateChangeEquippedItem, GSUserFunction.cpp:9370).
+// Deviations: no inventory lock (never locked), share-bank moves fail at the
+// original size-0 check (no share inventory), personal-shop block skipped
+// (empty list), quickslot cooltime bookkeeping skipped (that branch has no
+// fail path), broken/sealed checks reduce to enchant<0 / seal=0 (our rows
+// never carry those states), SQUARE NOT + equipped-title id0 + equip-stat
+// bonuses (GetEquippedStat) deferred -- PORTING Phase 10.
+namespace {
+
+KInventoryItemInfo InvSlotFromRow( const UnitDB::ItemRow& r )
+{
+    KInventoryItemInfo info{};
+    info.m_iItemUID = r.itemUid;
+    info.m_cSlotCategory = (char)r.slotCategory;
+    info.m_sSlotID = (short)r.slotId;
+    info.m_kItemInfo.m_iItemID = r.itemId;
+    info.m_kItemInfo.m_cUsageType = (char)r.periodType;  // orig m_PeriodType
+    info.m_kItemInfo.m_iQuantity = r.quantity;
+    info.m_kItemInfo.m_sEndurance = (short)r.endurance;
+    info.m_kItemInfo.m_ucSealData = 0;                   // never sealed
+    info.m_kItemInfo.m_cEnchantLevel = (char)r.enchant;
+    info.m_kItemInfo.m_sPeriod = 0;   // remaining period: normal items = 0
+    info.m_kItemInfo.m_cItemState = (char)r.itemState;
+    return info;
+}
+
+KInventoryItemInfo InvSlotEmpty( int cat, int slot )
+{
+    // KInventory::GetInventorySlotInfo on an empty slot: uid0 + position
+    // only, everything else zeroed (Inventory.cpp:2018).
+    KInventoryItemInfo info{};
+    info.m_iItemUID = 0;
+    info.m_cSlotCategory = (char)cat;
+    info.m_sSlotID = (short)slot;
+    return info;
+}
+
+// IsSuitableSlot (Inventory.cpp:938) -- full TWHK switch incl. the
+// PC-BANG_PRE pre-check and the E_EQUIP NESI-slot/EP-position parity.
+bool SuitSlotP10( const Phase9::ItemTemplet& t, int cat, int slot )
+{
+    if ( cat < Phase9::ST_EQUIP || cat >= Phase9::ST_END )
+        return false;
+    if ( slot < 0 || slot >= Phase9::BaseSlotSize( cat ) )
+        return false;
+    if ( t.pcBang && cat != Phase9::ST_E_EQUIP &&
+         cat != Phase9::ST_PC_BANG )
+        return false;
+    switch ( cat )
+    {
+    case Phase9::ST_EQUIP:      // weapon/defence, non-fashion only
+        return ( t.itemType == 1 || t.itemType == 2 ) && !t.fashion;
+    case Phase9::ST_ACCESSORY:
+        return t.itemType == 3 && !t.fashion;
+    case Phase9::ST_MATERIAL:   return t.itemType == 6;
+    case Phase9::ST_SPECIAL:    return t.itemType == 7 || t.itemType == 11;
+    case Phase9::ST_QUEST:      return t.itemType == 8;
+    case Phase9::ST_QUICK_SLOT: return t.itemType == 5;
+    case Phase9::ST_AVARTA:     return t.fashion;
+    case Phase9::ST_BANK:
+    case Phase9::ST_SHARE_BANK:
+    case Phase9::ST_PET:        return true;
+    case Phase9::ST_E_EQUIP:
+        switch ( slot )
+        {
+        case Phase9::NESI_DEFENCE_HAIR_FASHION:
+            return t.eqipPosition == Phase9::EP_DEFENCE_HAIR && t.fashion;
+        case Phase9::NESI_DEFENCE_BODY:
+            return t.eqipPosition == Phase9::EP_DEFENCE_BODY && !t.fashion;
+        case Phase9::NESI_DEFENCE_BODY_FASHION:
+            return t.eqipPosition == Phase9::EP_DEFENCE_BODY && t.fashion;
+        case Phase9::NESI_DEFENCE_LEG:
+            return t.eqipPosition == Phase9::EP_DEFENCE_LEG && !t.fashion;
+        case Phase9::NESI_DEFENCE_LEG_FASHION:
+            return t.eqipPosition == Phase9::EP_DEFENCE_LEG && t.fashion;
+        case Phase9::NESI_DEFENCE_HAND:
+            return t.eqipPosition == Phase9::EP_DEFENCE_HAND && !t.fashion;
+        case Phase9::NESI_DEFENCE_HAND_FASHION:
+            return t.eqipPosition == Phase9::EP_DEFENCE_HAND && t.fashion;
+        case Phase9::NESI_DEFENCE_FOOT:
+            return t.eqipPosition == Phase9::EP_DEFENCE_FOOT && !t.fashion;
+        case Phase9::NESI_DEFENCE_FOOT_FASHION:
+            return t.eqipPosition == Phase9::EP_DEFENCE_FOOT && t.fashion;
+        case Phase9::NESI_WEAPON_HAND:
+            return t.eqipPosition == Phase9::EP_WEAPON_HAND && !t.fashion;
+        case Phase9::NESI_WEAPON_HAND_FASHION:
+            return t.eqipPosition == Phase9::EP_WEAPON_HAND && t.fashion;
+        case Phase9::NESI_AC_FACE1:
+            return t.eqipPosition == Phase9::EP_AC_FACE1;
+        case Phase9::NESI_AC_FACE2:
+            return t.eqipPosition == Phase9::EP_AC_FACE2;
+        case Phase9::NESI_AC_FACE3:
+            return t.eqipPosition == Phase9::EP_AC_FACE3;
+        case Phase9::NESI_AC_BODY:
+            return t.eqipPosition == Phase9::EP_AC_BODY;
+        case Phase9::NESI_AC_LEG:
+            return t.eqipPosition == Phase9::EP_AC_LEG;
+        case Phase9::NESI_AC_ARM:
+            return t.eqipPosition == Phase9::EP_AC_ARM;
+        case Phase9::NESI_AC_RING:
+            return t.eqipPosition == Phase9::EP_AC_RING;
+        case Phase9::NESI_AC_NECKLESS:
+            return t.eqipPosition == Phase9::EP_AC_NECKLESS;
+        case Phase9::NESI_AC_WEAPON:
+            return t.eqipPosition == Phase9::EP_AC_WEAPON;
+        case Phase9::NESI_ONEPIECE_FASHION:
+            return t.eqipPosition == Phase9::EP_ONEPIECE_FASHION && t.fashion;
+        default:
+            return false;   // title/hair accessory slots: own REQ path
+        }
+    case Phase9::ST_E_SKILL:
+        return false;
+    case Phase9::ST_E_QUICK_SLOT:
+        return t.eqipPosition == Phase9::EP_QUICK_SLOT;
+    case Phase9::ST_PC_BANG:
+        return t.pcBang;
+    default:
+        return false;       // ST_E_DEFENCE_QUICK_SLOT and unknown cats
+    }
+}
+
+// CompareUnitClass (Inventory.cpp:9888) -- UseCondition switch over the
+// templet's unit type/class vs. this unit's class (type derived through
+// UnitClassToUnitType, same as GetUnitType()).
+bool CompareUnitClassP10( const Phase9::ItemTemplet& t, int unitClass )
+{
+    switch ( t.useCondition )
+    {
+    case Phase9::USECOND_NONE:
+    case Phase9::USECOND_ANYONE:
+    case Phase9::USECOND_ONE_UNIT:
+        switch ( t.unitType )
+        {
+        case Phase9::UT_NONE:
+            if ( t.unitClass == Phase9::UCLASS_NONE )
+                return true;
+            if ( Phase9::UnitClassToUnitType( t.unitClass ) == Phase9::UT_NONE )
+                return false;   // IsValidUnitClass == false
+            return unitClass == t.unitClass;
+        case Phase9::UT_ELSWORD:
+        case Phase9::UT_ARME:
+        case Phase9::UT_LIRE:
+        case Phase9::UT_RAVEN:
+        case Phase9::UT_EVE:
+        case Phase9::UT_CHUNG:
+        case Phase9::UT_ARA:
+        case Phase9::UT_ELESIS:
+        case Phase9::UT_ADD:
+            return Phase9::UnitClassToUnitType( unitClass ) == t.unitType;
+        default:
+            return false;
+        }
+    case Phase9::USECOND_ONE_CLASS:
+        return t.unitClass == unitClass ||
+               t.unitClass == Phase9::UnitClassDownGrade( unitClass ) ||
+               t.unitClass == Phase9::UnitClassBaseGrade( unitClass );
+    default:
+        return false;
+    }
+}
+
+// IsAbleToEquip (Inventory.cpp:1311): level gate, class gate, noEquip.
+// (templet-missing -> false comes from the caller; CompareLevel uses the
+// SELECT-time level like the original GetLevel cache.)
+bool AbleToEquipP10( const Phase9::ItemTemplet& t, int level, int unitClass )
+{
+    if ( t.noEquip )
+        return false;
+    if ( level < t.useLevel )
+        return false;
+    return CompareUnitClassP10( t, unitClass );
+}
+
+struct MoveOp
+{
+    int     kind;       // 0 = move slot, 1 = set quantity, 2 = delete row
+    int64_t itemUid;
+    int     a;          // kind0: category, kind1: quantity
+    int     b;          // kind0: slot
+};
+
+// KInventory::MoveItem core (Inventory.cpp:5273-5656) over the flat
+// unit_items rows. Mutates `rows` on success and records persistence ops;
+// vecChanged follows the original push order exactly.
+bool TryMoveSlotP10( std::vector<UnitDB::ItemRow>& rows,
+                     int fromCat, int fromSlot,
+                     int toCat, int toSlot,
+                     int level, int unitClass,
+                     std::vector<KInventoryItemInfo>& vecChanged,
+                     std::vector<MoveOp>& ops )
+{
+    using Phase9::BaseSlotSize;
+    vecChanged.clear();
+    ops.clear();
+
+    // VerifyCategorySlotID(to) -- GetFirstCategory() == ST_EQUIP
+    if ( toCat < Phase9::ST_EQUIP || toCat >= Phase9::ST_END )
+        return false;
+    if ( toSlot < 0 || toSlot >= BaseSlotSize( toCat ) )
+        return false;
+
+    auto find = [&rows]( int cat, int slot ) -> UnitDB::ItemRow* {
+        for ( UnitDB::ItemRow& r : rows )
+            if ( r.slotCategory == cat && r.slotId == slot )
+                return &r;
+        return nullptr;
+    };
+
+    UnitDB::ItemRow* src = find( fromCat, fromSlot );
+    if ( src == nullptr )                    // step 3-4: no item there
+        return false;
+    if ( fromCat == toCat && fromSlot == toSlot )
+        return true;                         // step 5: same position -> ok
+
+    const Phase9::ItemTemplet* t = Phase9::FindItem( src->itemId );
+    if ( t == nullptr )
+        return false;                        // step 6-7: templet required
+    if ( !SuitSlotP10( *t, toCat, toSlot ) )
+        return false;
+
+    if ( toCat == Phase9::ST_E_EQUIP )       // step 8: equip gates
+    {
+        if ( !AbleToEquipP10( *t, level, unitClass ) )
+            return false;
+        if ( src->enchant < 0 )              // IsBrokenItem (enchant<0)
+            return false;
+        // IsSealedItem (seal data >= 100): rows never carry seal data.
+    }
+
+    UnitDB::ItemRow* dst = find( toCat, toSlot );
+    if ( dst == nullptr )
+    {
+        // empty destination: relocate, vecChanged = [src emptied, moved]
+        ops.push_back( { 0, src->itemUid, toCat, toSlot } );
+        const int fc = fromCat, fs = fromSlot;
+        src->slotCategory = toCat;
+        src->slotId = toSlot;
+        vecChanged.push_back( InvSlotEmpty( fc, fs ) );
+        vecChanged.push_back( InvSlotFromRow( *src ) );
+        return true;
+    }
+
+    // destination occupied: stack merge for identical PT_QUANTITY rows
+    if ( src->periodType == 2 && dst->periodType == 2 &&
+         src->itemId == dst->itemId )
+    {
+        const int cap = t->quantity;
+        int remained = cap - dst->quantity;
+        if ( remained < 0 )
+            remained = 0;
+        const int increased = std::min( remained, src->quantity );
+        if ( increased > 0 )
+        {
+            dst->quantity += increased;
+            src->quantity -= increased;
+            if ( src->quantity == 0 )
+            {
+                // DecreaseQuantity to 0 -> row deleted (DR_MOVE_SLOT);
+                // the source slot reads back as an empty-slot info.
+                ops.push_back( { 2, src->itemUid, 0, 0 } );
+                vecChanged.push_back( InvSlotEmpty( fromCat, fromSlot ) );
+            }
+            else
+            {
+                ops.push_back( { 1, src->itemUid, src->quantity, 0 } );
+                vecChanged.push_back( InvSlotFromRow( *src ) );
+            }
+            ops.push_back( { 1, dst->itemUid, dst->quantity, 0 } );
+            vecChanged.push_back( InvSlotFromRow( *dst ) );
+        }
+        return true;   // full destination: empty vecChanged, still "ok"
+    }
+
+    // occupant must fit into the source slot for a plain swap
+    const Phase9::ItemTemplet* td = Phase9::FindItem( dst->itemId );
+    if ( td == nullptr )
+        return false;
+    if ( !SuitSlotP10( *td, fromCat, fromSlot ) )
+    {
+        if ( toCat == Phase9::ST_BANK || toCat == Phase9::ST_PET ||
+             toCat == Phase9::ST_E_EQUIP )
+        {
+            // GetEmptyCategorySlotForItem (single-category overload):
+            // first suitable category, first empty slot there.
+            const int rc = Phase9::SuitableCategory( td->itemType );
+            if ( rc <= 0 )
+                return false;
+            int empty = -1;
+            for ( int s = 0; s < BaseSlotSize( rc ); ++s )
+                if ( find( rc, s ) == nullptr ) { empty = s; break; }
+            if ( empty < 0 )
+                return false;
+            const int fc = fromCat, fs = fromSlot;
+            ops.push_back( { 0, dst->itemUid, rc, empty } );
+            ops.push_back( { 0, src->itemUid, toCat, toSlot } );
+            dst->slotCategory = rc;
+            dst->slotId = empty;
+            src->slotCategory = toCat;
+            src->slotId = toSlot;
+            vecChanged.push_back( InvSlotEmpty( fc, fs ) );
+            vecChanged.push_back( InvSlotFromRow( *src ) );
+            vecChanged.push_back( InvSlotFromRow( *dst ) );
+            return true;
+        }
+        return false;
+    }
+
+    // swapping WITH an equipped item: the incoming occupant must be
+    // equippable into the E_EQUIP slot it vacates (srcCat == E_EQUIP).
+    if ( fromCat == Phase9::ST_E_EQUIP )
+    {
+        if ( !AbleToEquipP10( *td, level, unitClass ) )
+            return false;
+        if ( dst->enchant < 0 )
+            return false;
+    }
+
+    // plain swap: positions exchange, vecChanged = [from-slot (old dst
+    // item), to-slot (old src item)] -- original push order.
+    ops.push_back( { 0, src->itemUid, toCat, toSlot } );
+    ops.push_back( { 0, dst->itemUid, fromCat, fromSlot } );
+    std::swap( src->slotCategory, dst->slotCategory );
+    std::swap( src->slotId, dst->slotId );
+    vecChanged.push_back( InvSlotFromRow( *dst ) );
+    vecChanged.push_back( InvSlotFromRow( *src ) );
+    return true;
+}
+
+}   // namespace
+
+// GSUserInventory.cpp:760 EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ
+void Session::HandleChangeInventorySlotItem( KEvent& ev )
+{
+    if ( !CheckState( "CHANGE_INVENTORY_SLOT_ITEM",
+                      { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ req{};
+    if ( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] CHANGE_INVENTORY_SLOT parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( const std::vector<KInventoryItemInfo>& v ) {
+        KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK ack{};
+        ack.m_vecInventorySlotInfo = v;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr,
+                   EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    // SERV_SHARING_BANK_TEST share gate (GSUserInventory.cpp:797): there is
+    // no share inventory (share size 0), so every ST_SHARE_BANK move dies
+    // at the original UID/size checks -> default-constructed ACK.
+    if ( req.m_cFromSlotType == Phase9::ST_SHARE_BANK ||
+         req.m_cToSlotType == Phase9::ST_SHARE_BANK )
+    {
+        fprintf( stderr, "[sess %llu] CHANGE_SLOT share-bank move rejected\n",
+                 (unsigned long long)m_id );
+        reply( {} );
+        return;
+    }
+
+    std::vector<UnitDB::ItemRow> rows;
+    if ( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( {} );
+        return;
+    }
+
+    // IsAbleToEquip needs the SELECT-time level + class (original
+    // GetLevel()/GetUnitClass() caches).
+    std::vector<KInventoryItemInfo> vecChanged;
+    std::vector<MoveOp> ops;
+    if ( !TryMoveSlotP10( rows, req.m_cFromSlotType, req.m_iFromSlotID,
+                          req.m_cToSlotType, req.m_iToSlotID,
+                          m_charLevel, m_charClass, vecChanged, ops ) )
+    {
+        fprintf( stderr, "[sess %llu] CHANGE_SLOT move failed %d:%d -> %d:%d\n",
+                 (unsigned long long)m_id, (int)req.m_cFromSlotType,
+                 req.m_iFromSlotID, (int)req.m_cToSlotType,
+                 req.m_iToSlotID );
+        reply( {} );
+        return;
+    }
+
+    for ( const MoveOp& op : ops )
+    {
+        bool ok = false;
+        if ( op.kind == 0 )
+            ok = m_unitDB->MoveItemSlot( m_charUID, op.itemUid, op.a, op.b );
+        else if ( op.kind == 1 )
+            ok = m_unitDB->SetItemQuantity( m_charUID, op.itemUid, op.a );
+        else
+            ok = m_unitDB->DeleteUnitItem( m_charUID, op.itemUid );
+        if ( !ok )
+            fprintf( stderr, "[sess %llu] CHANGE_SLOT db op %d uid=%lld failed\n",
+                     (unsigned long long)m_id, op.kind,
+                     (long long)op.itemUid );
+    }
+
+    reply( vecChanged );
+    SendUpdateChangeEquippedItem( vecChanged );
+
+    fprintf( stderr, "[sess %llu] CHANGE_SLOT ok %d:%d -> %d:%d changed=%d\n",
+             (unsigned long long)m_id, (int)req.m_cFromSlotType,
+             req.m_iFromSlotID, (int)req.m_cToSlotType, req.m_iToSlotID,
+             (int)vecChanged.size() );
+}
+
+// GSUserFunction.cpp:9370 SendUpdateChangeEquippedItem(vec): rebroadcast
+// the E_EQUIP subset -- FIELD NOT to same-map field peers (+ self), ROOM NOT
+// to room members (+ self) for pvp/dungeon rooms. m_kGameStat = the base
+// stat block (skill/equip modifiers deferred), title id always 0.
+void Session::SendUpdateChangeEquippedItem(
+    const std::vector<KInventoryItemInfo>& vec )
+{
+    std::vector<KInventoryItemInfo> equip;
+    for ( const KInventoryItemInfo& info : vec )
+        if ( info.m_cSlotCategory == Phase9::ST_E_EQUIP )
+            equip.push_back( info );
+    if ( equip.empty() )
+        return;
+
+    if ( m_state == GS_S_FIELD_MAP )
+    {
+        KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT n{};
+        n.m_iUnitUID = m_charUID;
+        n.m_vecInventorySlotInfo = equip;
+        n.m_iEquippedTitleID = 0;
+        std::vector<Session*> targets;
+        {
+            std::lock_guard<std::mutex> lock( g_fieldMu );
+            auto& users = g_fieldRegistry[ m_mapID ];
+            for ( const auto& kv : users )
+            {
+                Session* o = kv.second;
+                if ( o == nullptr || o->m_closed.load() ||
+                     o->m_state != GS_S_FIELD_MAP )
+                    continue;
+                targets.push_back( o );
+            }
+        }
+        for ( Session* o : targets )
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr,
+                         EGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT, n );
+            o->SendEvent( out );
+        }
+        fprintf( stderr, "[sess %llu] EQUIPPED_FIELD_NOT peers=%d\n",
+                 (unsigned long long)m_id, (int)targets.size() );
+    }
+    else if ( m_state == GS_S_ROOM )
+    {
+        Room* room = GetRoom();
+        if ( room == nullptr )
+            return;
+        const char roomType = room->Info().m_RoomType;
+        if ( roomType == 0 /* RT_PVP */ || roomType == 1 /* RT_DUNGEON */ )
+        {
+            KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT n{};
+            n.m_cChangeEquippedPacketType =
+                KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT::CEPT_CHANGE_EQUIP;
+            n.m_UnitUID = m_charUID;
+            n.m_vecInventorySlotInfo = equip;
+            if ( m_unitDB != nullptr )
+            {
+                UnitDB::StatRow st;
+                if ( m_unitDB->GetUnitStat( m_charClass, m_charLevel, st ) )
+                {
+                    n.m_kGameStat.m_iBaseHP = st.hp;
+                    n.m_kGameStat.m_iAtkPhysic = st.atkP;
+                    n.m_kGameStat.m_iAtkMagic = st.atkM;
+                    n.m_kGameStat.m_iDefPhysic = st.defP;
+                    n.m_kGameStat.m_iDefMagic = st.defM;
+                }
+            }
+            n.m_iEquippedTitleID = 0;
+            BroadcastToRoom( room, EGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT, n );
+            fprintf( stderr, "[sess %llu] EQUIPPED_ROOM_NOT type=%d\n",
+                     (unsigned long long)m_id, (int)roomType );
+        }
+        // RT_SQUARE / others: original logs "이상한 방 타입" and sends
+        // nothing -- no square/trade rooms exist in the rewrite.
+    }
 }
 
 // EGS_CHANGE_DUNGEON_DIFFICULTY_REQ (typedef int, room UI, host only) ->

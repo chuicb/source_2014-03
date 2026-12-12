@@ -2669,6 +2669,330 @@ static void Test_P5_PartyTradePvp()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 10: inventory slot moves + equip rebroadcast (GSUserInventory.cpp:760
+// -> Inventory.cpp:5268 MoveItem; SendUpdateChangeEquippedItem 9370). The
+// session runs at level 4 (exp=3900 pre-set before SELECT: the weapon gates
+// are UseLevel 4 / 6) with debug-bought test items (bDebug waives ED and the
+// seller gate exactly like Inventory.cpp PrepareBuy).
+static void Test_P10_Equip()
+{
+    printf( "\n[P10] slot moves + equip (field + room rebroadcast)\n" );
+    // Clean slate: elsword.db accumulates across runs (debug buys + P4
+    // pickups), and leftover rows -- e.g. a second ring from a previous
+    // run -- would pollute the equipped-exclusion asserts.
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid = "
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    // SELECT caches level from exp (LevelUp ladder: 3900 -> level 4) --
+    // must run before P5_EnterField's SELECT_UNIT.
+    P5_SqlExec( "UPDATE units SET exp=3900 WHERE nick='Villager1';" );
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P10 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P10 field + unit uid" );
+
+    // --- debug buys: ring 63000 (it3, EP_AC_RING=23 -> NESI slot 17),
+    // necklace 64000 (EP_AC_NECKLESS=24 -> slot 18), weapons 2004000
+    // (UseLevel 4) and 2006000 (UseLevel 6), plus stack 77000 (PT_QUANTITY
+    // cap 100, IT_QUICK -> ST_QUICK_SLOT) bought twice for two rows ---
+    int ringC = -1, ringS = -1, neckC = -1, neckS = -1;
+    int w4C = -1, w4S = -1, w6C = -1, w6S = -1;
+    int stC = -1, stS1 = -1, stS2 = -1;
+    int64_t ringUid = 0, neckUid = 0, stUid1 = 0, stUid2 = 0;
+    {
+        KEGS_BUY_ED_ITEM_REQ req;
+        req.m_bDebug = true;
+        req.m_sPeriod = 0;
+        req.m_mapItem[63000] = 1;
+        req.m_mapItem[64000] = 1;
+        req.m_mapItem[2004000] = 1;
+        req.m_mapItem[2006000] = 1;
+        req.m_mapItem[77000] = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P10 debug BUY ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_BUY_ED_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && ack.m_vecInventorySlotInfo.size() == 5,
+                   "P10 BUY vec==5 (debug)" );
+            for( const auto& it : ack.m_vecInventorySlotInfo )
+            {
+                const int iid = it.m_kItemInfo.m_iItemID;
+                if( iid == 63000 ) {
+                    ringC = it.m_cSlotCategory; ringS = it.m_sSlotID;
+                    ringUid = it.m_iItemUID;
+                } else if( iid == 64000 ) {
+                    neckC = it.m_cSlotCategory; neckS = it.m_sSlotID;
+                    neckUid = it.m_iItemUID;
+                } else if( iid == 2004000 ) {
+                    w4C = it.m_cSlotCategory; w4S = it.m_sSlotID;
+                } else if( iid == 2006000 ) {
+                    w6C = it.m_cSlotCategory; w6S = it.m_sSlotID;
+                } else if( iid == 77000 ) {
+                    stC = it.m_cSlotCategory; stS1 = it.m_sSlotID;
+                    stUid1 = it.m_iItemUID;
+                }
+            }
+            CHECK( ringS >= 0 && neckS >= 0 && w4S >= 0 && w6S >= 0 &&
+                   stS1 >= 0, "P10 BUY slots assigned" );
+        }
+        // second stack row (fresh InsertNewItem: no cross-row merge)
+        req.m_mapItem.clear();
+        req.m_mapItem[77000] = 1;
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
+        ok = SendEvent( fd, spi, q2 ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P10 debug BUY stack#2 ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_BUY_ED_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && ack.m_vecInventorySlotInfo.size() == 1,
+                   "P10 BUY stack#2 vec==1" );
+            if( !ack.m_vecInventorySlotInfo.empty() )
+            {
+                stS2 = ack.m_vecInventorySlotInfo[0].m_sSlotID;
+                stUid2 = ack.m_vecInventorySlotInfo[0].m_iItemUID;
+            }
+            CHECK( stS2 >= 0 && stS2 != stS1, "P10 stack#2 slot" );
+        }
+    }
+    if( !ok ) { ::close( fd ); return; }
+
+    std::vector<KInventoryItemInfo> lastVec;
+    auto changeSlot = [&]( int fc, int fs, int tc, int ts ) -> bool {
+        KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ req;
+        req.m_cFromSlotType = (char)fc;
+        req.m_iFromSlotID = fs;
+        req.m_cToSlotType = (char)tc;
+        req.m_iToSlotID = ts;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, req );
+        if( !SendEvent( fd, spi, q ) ) return false;
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK )
+            return false;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK ack;
+        ks.Get( ack );
+        ks.EndReading();
+        lastVec = ack.m_vecInventorySlotInfo;
+        return true;
+    };
+    auto recvFieldNot = [&]( int64_t& outUid,
+                             std::vector<KInventoryItemInfo>& outVec,
+                             int& outTitle ) -> bool {
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT )
+            return false;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT n;
+        ks.Get( n );
+        ks.EndReading();
+        outUid = n.m_iUnitUID;
+        outVec = n.m_vecInventorySlotInfo;
+        outTitle = n.m_iEquippedTitleID;
+        return true;
+    };
+
+    // --- equip ring -> ACK vec [source emptied, moved into E_EQUIP 17]
+    // + FIELD NOT (self included) ---
+    int64_t nUid = 0;
+    int nTitle = -1;
+    std::vector<KInventoryItemInfo> nVec;
+    ok = changeSlot( ringC, ringS, 9 /* ST_E_EQUIP */,
+                     17 /* NESI_AC_RING */ );
+    CHECK( ok && lastVec.size() == 2 &&
+           lastVec[0].m_iItemUID == 0 &&
+           lastVec[0].m_cSlotCategory == ringC &&
+           lastVec[0].m_sSlotID == ringS &&
+           lastVec[1].m_iItemUID == ringUid &&
+           lastVec[1].m_cSlotCategory == 9 &&
+           lastVec[1].m_sSlotID == 17,
+           "P10 equip ring ACK (empty src + E_EQUIP slot)" );
+    ok = recvFieldNot( nUid, nVec, nTitle );
+    CHECK( ok && nUid == uid && nVec.size() == 1 &&
+           nVec[0].m_iItemUID == ringUid &&
+           nVec[0].m_cSlotCategory == 9 && nTitle == 0,
+           "P10 FIELD NOT carries the E_EQUIP slot (self)" );
+
+    // --- GET_MY_INVENTORY: equipped ring excluded from the E_EQUIP cat
+    // NOTs (original skips ST_E_EQUIP), neck echoes usageType=periodType
+    // (0) and m_sPeriod=0 (remaining period of a normal item) ---
+    {
+        std::vector<unsigned> seen;
+        std::vector<KEvent> seenAll;
+        ok = SendSimple( fd, spi, EGS_GET_MY_INVENTORY_REQ ) &&
+             RecvUntil( fd, spi, EGS_GET_MY_INVENTORY_ACK, &ev,
+                        &seen, &seenAll );
+        CHECK( ok, "P10 GET_MY_INVENTORY after equip" );
+        bool ringGone = true, noEquipCat = true, usageOk = false;
+        for( const auto& e : seenAll )
+        {
+            if( e.m_usEventID != EGS_SELECT_UNIT_INVENTORY_INFO_NOT )
+                continue;
+            KSerializer nks;
+            nks.BeginReading( &e.m_kbuff );
+            KEGS_SELECT_UNIT_INVENTORY_INFO_NOT n;
+            nks.Get( n );
+            nks.EndReading();
+            if( n.m_iSlotCategory == 9 /* ST_E_EQUIP */ )
+                noEquipCat = false;
+            for( const auto& kv : n.m_mapItem )
+            {
+                const auto& info = kv.second;
+                if( info.m_kItemInfo.m_iItemID == 63000 )
+                    ringGone = false;
+                if( info.m_kItemInfo.m_iItemID == 64000 )
+                    usageOk = ( info.m_kItemInfo.m_cUsageType == 0 &&
+                                info.m_kItemInfo.m_sPeriod == 0 );
+            }
+        }
+        CHECK( ringGone, "P10 equipped ring excluded from inventory NOTs" );
+        CHECK( noEquipCat, "P10 GET skips the E_EQUIP category NOT" );
+        CHECK( usageOk, "P10 usageType==periodType(0), m_sPeriod==0" );
+    }
+
+    // --- unequip back -> ACK + FIELD NOT (empty E_EQUIP slot entry) ---
+    ok = changeSlot( 9, 17, ringC, ringS );
+    CHECK( ok && lastVec.size() == 2 && lastVec[0].m_iItemUID == 0 &&
+           lastVec[0].m_cSlotCategory == 9 &&
+           lastVec[1].m_iItemUID == ringUid &&
+           lastVec[1].m_cSlotCategory == ringC,
+           "P10 unequip ring ACK" );
+    ok = recvFieldNot( nUid, nVec, nTitle );
+    CHECK( ok && nUid == uid && nVec.size() == 1 &&
+           nVec[0].m_iItemUID == 0 && nVec[0].m_cSlotCategory == 9,
+           "P10 FIELD NOT for emptied E_EQUIP slot" );
+
+    // --- level gate: UseLevel 6 weapon vs level-4 unit -> empty ACK ---
+    ok = changeSlot( w6C, w6S, 9, 9 /* NESI_WEAPON_HAND */ );
+    CHECK( ok && lastVec.empty(), "P10 level-6 weapon rejected (empty ACK)" );
+
+    // --- weapon equip at level 4 passes UseLevel + ONE_UNIT class gate ---
+    ok = changeSlot( w4C, w4S, 9, 9 );
+    CHECK( ok && lastVec.size() == 2 && lastVec[1].m_cSlotCategory == 9 &&
+           lastVec[1].m_sSlotID == 9,
+           "P10 level-4 weapon equips" );
+    ok = recvFieldNot( nUid, nVec, nTitle );
+    CHECK( ok && nVec.size() == 1 && nVec[0].m_cSlotCategory == 9 &&
+           nVec[0].m_iItemUID > 0,
+           "P10 weapon FIELD NOT" );
+    ok = changeSlot( 9, 9, w4C, w4S );   // unequip for later asserts
+    CHECK( ok && lastVec.size() == 2, "P10 weapon unequip ACK" );
+    ok = recvFieldNot( nUid, nVec, nTitle );
+    CHECK( ok, "P10 weapon unequip FIELD NOT" );
+
+    // --- wrong slot: ring -> weapon NESI slot -> EP mismatch, empty ACK
+    // (also proves no stray NOT is queued: the ACK must arrive next) ---
+    ok = changeSlot( ringC, ringS, 9, 9 );
+    CHECK( ok && lastVec.empty(),
+           "P10 ring->weapon slot rejected (empty ACK)" );
+
+    // --- swap ring <-> necklace (both ST_ACCESSORY): positions exchange,
+    // vec = [from-slot now holds neck, to-slot now holds ring] ---
+    ok = changeSlot( ringC, ringS, neckC, neckS );
+    CHECK( ok && lastVec.size() == 2 &&
+           lastVec[0].m_iItemUID == neckUid &&
+           lastVec[0].m_sSlotID == ringS &&
+           lastVec[1].m_iItemUID == ringUid &&
+           lastVec[1].m_sSlotID == neckS,
+           "P10 swap ring/neck (positions exchanged)" );
+
+    // --- stack merge: move stack#2 onto stack#1 (same id, PT_QUANTITY,
+    // cap 100). Fresh rows are both full (100), so partial them first via
+    // sqlite (standing in for prior sell/consume): dst 50, src 1 ->
+    // increased=1, src hits 0 -> row deleted, dst=51, vec=[empty src, dst] ---
+    {
+        char sql[192];
+        snprintf( sql, sizeof(sql),
+                  "UPDATE unit_items SET quantity=50 WHERE item_uid=%lld;"
+                  "UPDATE unit_items SET quantity=1 WHERE item_uid=%lld;",
+                  (long long)stUid1, (long long)stUid2 );
+        CHECK( P5_SqlExec( sql ), "P10 partial stacks via sqlite" );
+        ok = changeSlot( stC, stS2, stC, stS1 );
+        CHECK( ok && lastVec.size() == 2 &&
+               lastVec[0].m_iItemUID == 0 && lastVec[0].m_sSlotID == stS2 &&
+               lastVec[1].m_iItemUID == stUid1 &&
+               lastVec[1].m_sSlotID == stS1 &&
+               lastVec[1].m_kItemInfo.m_iQuantity == 51,
+               "P10 stack merge (src deleted, dst qty==51)" );
+    }
+
+    // --- ROOM rebroadcast: tutorial room (RT_DUNGEON) ---
+    {
+        KEGS_CREATE_TUTORIAL_ROOM_REQ creq{};
+        // KRoomInfo() defaults m_RoomType to -1; the tutorial entry is a
+        // dungeon room (RT_DUNGEON=1) -- the ROOM NOT filter needs it.
+        creq.m_RoomInfo.m_RoomType = 1;
+        creq.m_RoomInfo.m_iDungeonID = 30040;
+        creq.m_RoomInfo.m_DifficultyLevel = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, creq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CREATE_TUTORIAL_ROOM_ACK, &ev );
+        CHECK( ok, "P10 CREATE_TUTORIAL ACK" );
+        if( ok )
+        {
+            // ring now lives at neckS (after the swap)
+            ok = changeSlot( neckC, neckS, 9, 17 );
+            CHECK( ok && lastVec.size() == 2, "P10 room equip ACK" );
+            ok = RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT;
+            CHECK( ok, "P10 ROOM NOT after equip" );
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT n;
+                ks.Get( n );
+                ks.EndReading();
+                CHECK( n.m_cChangeEquippedPacketType ==
+                           KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT::
+                               CEPT_CHANGE_EQUIP &&
+                       n.m_UnitUID == uid &&
+                       n.m_vecInventorySlotInfo.size() == 1 &&
+                       n.m_vecInventorySlotInfo[0].m_cSlotCategory == 9 &&
+                       n.m_vecInventorySlotInfo[0].m_iItemUID == ringUid &&
+                       n.m_kGameStat.m_iBaseHP > 0 &&
+                       n.m_iEquippedTitleID == 0,
+                       "P10 ROOM NOT payload (CEPT, uid, stat, title0)" );
+            }
+            ok = changeSlot( 9, 17, neckC, neckS );
+            CHECK( ok && lastVec.size() == 2, "P10 room unequip ACK" );
+            ok = RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT;
+            CHECK( ok, "P10 ROOM NOT after unequip" );
+        }
+        KEGS_LEAVE_ROOM_REQ lreq{};
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+        ok = SendEvent( fd, spi, q2 ) &&
+             RecvUntil( fd, spi, EGS_LEAVE_ROOM_ACK, &ev );
+        CHECK( ok, "P10 LEAVE_ROOM ACK" );
+    }
+
+    ::close( fd );
+    printf( "[P10] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -2857,13 +3181,16 @@ int main( int argc, char** argv )
     // Phase 5
     Test_P5_PartyTradePvp();
 
+    // Phase 10 (after P5: shares its account/unit; exp pre-set to 3900)
+    Test_P10_Equip();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

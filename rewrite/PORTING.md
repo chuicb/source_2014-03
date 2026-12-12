@@ -1183,3 +1183,96 @@ lottery）→ `EGS_DROP_ITEM_NOT`（逐人）→ `EGS_GET_ITEM_REQ`（驗證 +
 `./build/rewrite_testclient` → **293 PASS / 0 FAIL**；`a1_audit` 27/0；
 `npx tsc --noEmit` 0；golden / art7/7 / e2e（含新 BUY payload）/
 e2e:p5 / e2e:field / build 全綠。
+
+## Phase 10 — 裝備 / 欄位移動鏈（EGS_CHANGE_INVENTORY_SLOT_ITEM，2026-12-12）
+
+原版**沒有** EGS_EQIP_ITEM——equip 就是 CHANGE_INVENTORY_SLOT
+（`GSUserInventory.cpp:760` → `KInventory::MoveItem`，`Inventory.cpp:5268`）。
+本章 port MoveItem 全語意 + equip 雙路廣播 + usageType 對齊 m_PeriodType。
+
+### 真值（recon）
+
+- **wire**（`ClientPacket.h:2195+`）：REQ{char fromCat, int fromSlot, char toCat,
+  int toSlot, `m_iShareUnitUID`＝SHARING flag}；ACK{`vec<KInventoryItemInfo>`}
+  **無 iOK**——fail 一律回預設構造空封包（=原版 `SendPacket(ACK, kPacket)`）；
+  FIELD NOT{UidType, vec, int titleID}；ROOM NOT{char CEPT_CHANGE_EQUIP=1, UidType,
+  vec, KStat, int title}＋ctor(CEPT_NONE, uid0)。ids 265/266/268/269
+  （**267 SQUARE defer**）。ACK struct 早已存在（wire8.h Tier-F stub、欄位相同
+  → 沿用，不重複宣告）。
+- **MoveItem 順序**（Inventory.cpp:5273-5656）：Verify(to cat + slot<size) →
+  item 存在 → src 定位 → 同位=true 空vec → IsSuitableSlot(to) →
+  to=E_EQUIP: IsAbleToEquip+!broken+!sealed → to 空: setPos、vec=[src{uid0}, to] →
+  to 佔用 & 雙 PT_QUANTITY 同 id: merge（inc=min(to 剩餘, srcQty)、容量=templet
+  quantity；src 減到 0 → 刪行；inc=0 → 空vec no-op）→ toItem 放不進 src 位且
+  toCat∈{BANK,PET,E_EQUIP}: single-cat first-empty 重置 3-vec 否則 fail →
+  src=E_EQUIP 同檢查 occupant → swap、vec=[fromSlot→dst item, toSlot→src item]。
+  cooltime else-if 原無 fail（no-op）；personal-shop 分支=空vec 等價。
+- **IsSuitableSlot**（:938）：EQUIP→(WEAPON||DEFENCE)&&!fashion；ACCS→
+  IT_ACCESSORY&&!fashion；MATERIAL/QUEST/QUICK 同類型；SPECIAL→SPECIAL||SKILL_MEMO；
+  AVARTA→fashion；BANK/PET/SHARE→true；E_EQUIP→21 條 NESI 對照（fashion 配對、
+  AC_* 只查 EP、title/hair 槽→default false）；E_SKILL→false；E_QUICK→
+  EP_QUICK_SLOT；PC_BANG→IsPcBang；default false。pre-check：pcBang item 只能去
+  E_EQUIP/PC_BANG。**IsAbleToEquip**（:1311）=templet + CompareLevel（level≥
+  UseLevel）+ CompareUnitClass + !NoEquip；**CompareUnitClass**（:9888）：
+  UC_NONE/ANYONE/ONE_UNIT→UT switch（UT_NONE→templet class==0 即 true、
+  IsValid=ToUnitType≠UT_NONE 否則 userClass==templet；UT_ELSWORD..UT_ADD→
+  userType==templet）；UC_ONE_CLASS→∈{c, DownGrade, BaseGrade}。
+  IsBroken=enchant<0（永false）、IsSealed=seal≥100（永false）。
+- **gen_phase9 擴充**：parse_item_templets +8 欄（useLevel/useCond/unitType/
+  unitClass/eqipPos/fashion/noEquip/pcBang）；main() 以 flag-aware parse_enum 解析
+  EP/NESI/UT/UC/USE_CONDITION 五張 enum + parse_class_maps 三張表；emit
+  `ST_*`/`EP_*`/`NESI_*`/`UT_*`/`UCLASS_*`/`USECOND_*`、`BaseSlotSize`（TWHK）、
+  `UnitClassDownGrade/BaseGrade/ToUnitType`（數值 case＋原名註解、尾
+  `return 0`＝原版 `return UC_NONE`）；Items[] 14 欄（symbol 未知名即
+  sys.exit）→ regen ✓ 1365 templets（抽驗 NESI_END=21、EP_WEAPON_HAND=2、
+  DownGrade(100)→10/10→1、ToType(100)→1、BaseGrade 55 pairs 全對）。
+- **廣播**：FIELD=`g_fieldRegistry[m_mapID]`（chat pattern，含 self）；
+  ROOM=`BroadcastToRoom`（僅 RT_PVP=0/RT_DUNGEON=1；stat=GetUnitStat 填 KStat
+  =GetRoomUserInfo fill pattern）。
+- **unitdb**：+`MoveItemSlot`（unit+item 雙條件 UPDATE slot）/`SetItemQuantity`/
+  `DeleteUnitItem`（Exec() pattern，AddUnitItem 之後）。
+
+### 實作
+
+- wire4.h/cpp：REQ/FIELD NOT/ROOM NOT ＋ TAG/PUT/GET（欄序=ClientPacket.h:2195+；
+  ACK 沿用 wire8.h）；`gen_wire_ts` regen → wire.ts（329 structs）。
+- session.h/.cpp：dispatch case 265（GET_MY_INVENTORY case 後）、
+  `HandleChangeInventorySlotItem`、`SendUpdateChangeEquippedItem`；helpers
+  InvSlotFromRow/InvSlotEmpty/SuitSlotP10/CompareUnitClassP10/AbleToEquipP10/
+  TryMoveSlotP10（+MoveOp ops → unitdb 落庫 → reply → 廣播；merge 不 erase 行
+  只記 op 防指標失效）。
+- **usageType 三處改讀 period_type**（BUY / GET_MY_INVENTORY / GET_ITEM；原版
+  `m_cUsageType = m_PeriodType`）＋ `m_sPeriod=0`（剩餘期間；normal=0）。
+- testclient **P10**（32 checks）：exp=3900→lv4 前置（SELECT 前）＋ unit_items
+  清場（elsword.db 跨 run 累積）＋ debug-buy（bDebug=原版 GM cheat：0 價＋跳
+  seller 閘）5 物：equip ring→ACK2+FIELD NOT、GET 排除 E_EQUIP＋usageType、
+  unequip、lv6 拒/ lv4 武器過（UseLevel/ONE_UNIT class gate）、wrong-slot 空
+  ACK、swap ring/neck、partial-stack merge（sqlite 50/1 → 51 刪行）、
+  tutorial room（m_RoomType=1）equip→ROOM NOT（CEPT/stat/title0）→unequip→
+  LEAVE。
+
+### 偏離記錄（Phase 10 D）
+
+- **D10-1** `GetEquippedStat`/`CalcCommonItemStat`（XSLCharacterStatTable.cpp:246
+  裝備加成）→ **Phase 11**；ROOM NOT 的 KStat 只填 base（GetUnitStat）。
+- **D10-2** SQUARE NOT（267）不做（無 square 房）；titleID 恆 0（title manager
+  未做）。
+- **D10-3** pet/share-bank 遷移不可用：share size=0 → 原版 size-0 檢查即拒
+  （空 ACK faithful）；FROM-share 以空 ACK 代替原 async DB round-trip；
+  personal-shop 分支跳過（空列表等價）。
+- **D10-4** 無 inventory lock（原版 never locked）；cooltime bookkeeping 略
+  （該分支原無 fail 路徑）；滿 stack merge = no-op（原樣 inc=0 空vec）。
+- **D10-5** broken/sealed 檢查退化為 enchant<0 / seal≥100（列永不帶此狀態）；
+  `usage_type` 欄仍寫 IT_*、**讀改 period_type**（欄位讀寫分離）。
+- **D10-6** GetEmptyCategorySlotForItem 用 single-cat overload（原 multi-cat
+  loop 只在 toCat∈{BANK,PET,E_EQUIP} 觸發，語意等價）。
+- **D10-7** 我方 P4 client 的 CREATE_TUTORIAL `m_RoomType=-1`（KRoomInfo ctor
+  預設）——P10 測試改送 RT_DUNGEON=1 才過廣播閘；原版 x2.exe 實送值未驗。
+- **D10-8** UC_ONE_CLASS equippable（二轉武器 lv48）在測試不可達（lv4 單元）
+  ——只驗了 ONE_UNIT/UT 路徑。
+
+### Phase 10 test results (all green)
+
+`./build/rewrite_testclient` → **324 PASS / 0 FAIL**（P10 段 32 checks）；
+`a1_audit` 27/0；`npx tsc --noEmit` 0；golden / art7/7 / e2e / e2e:p5 /
+e2e:field / build 全綠。

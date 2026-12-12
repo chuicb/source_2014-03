@@ -27,6 +27,155 @@ import re
 import sys
 
 REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+ROOT = os.path.join(REPO, "rewrite")
+
+# TWHK active-flag set (g++ -E -dM of ServerDefine.h, TWHK build) -- the
+# same source gen_phase3..6 read; Phase 10 equip enums/class maps resolve
+# their #ifdefs against it so member numbers match the shipped server.
+FLAGS = set()
+with open(os.path.join(ROOT, "tools", "active_flags_tw.txt")) as _f:
+    for _line in _f:
+        _line = _line.strip()
+        if _line:
+            FLAGS.add(_line)
+
+
+def _strip_comments(text):
+    text = re.sub(r"/\*.*?\*/", "", text, flags=re.S)
+    out = []
+    for line in text.splitlines():
+        i = line.find("//")
+        if i >= 0:
+            line = line[:i]
+        out.append(line)
+    return "\n".join(out)
+
+
+def _resolve_ifdefs(text, flags):
+    """Resolve #ifdef/#ifndef/#if defined(...) / #else / #endif. Unknown
+    #if forms: drop the directive, keep the body (gen_phase3 copy)."""
+    out = []
+    stack = []  # (parent_active, branch_active, seen_else)
+
+    def cur():
+        return all(s[1] for s in stack) if stack else True
+
+    for line in text.splitlines():
+        s = line.strip()
+        m = re.match(r"#\s*ifdef\s+(\w+)", s)
+        m2 = re.match(r"#\s*ifndef\s+(\w+)", s)
+        m3 = re.match(r"#\s*if\s+(!\s*)?defined\s*\(\s*(\w+)\s*\)", s)
+        if m:
+            stack.append([cur(), cur() and (m.group(1) in flags), False]); continue
+        if m2:
+            stack.append([cur(), cur() and (m2.group(1) not in flags), False]); continue
+        if m3:
+            neg = bool(m3.group(1))
+            cond = (m3.group(2) in flags) != neg
+            stack.append([cur(), cur() and cond, False]); continue
+        if re.match(r"#\s*if\s+defined\s*\(\s*\w+\s*\)\s*&&\s*defined\s*\(\s*\w+\s*\)", s):
+            names = re.findall(r"defined\s*\(\s*(\w+)\s*\)", s)
+            neg = s.lstrip("#").strip().startswith("if !defined")
+            cond = all((n in flags) for n in names)
+            if neg:
+                cond = not cond
+            stack.append([cur(), cur() and cond, False]); continue
+        if re.match(r"#\s*else", s):
+            if stack:
+                stack[-1][1] = stack[-1][0] and not stack[-1][1]
+            continue
+        if re.match(r"#\s*endif", s):
+            if stack:
+                stack.pop()
+            continue
+        if re.match(r"#\s*if\b", s):
+            stack.append([cur(), cur(), False]); continue
+        if re.match(r"#\s*(elif|define|undef|pragma|error|warning|include)\b", s):
+            continue
+        if cur():
+            out.append(line)
+    return "\n".join(out)
+
+
+def parse_enum(rel_path, enum_name):
+    """Flag-resolved `enum enum_name { ... }` -> {member: int}."""
+    path = os.path.join(REPO, rel_path)
+    text = _resolve_ifdefs(
+        _strip_comments(open(path, encoding="utf-8", errors="replace").read()),
+        FLAGS)
+    m = re.search(r"enum\s+" + re.escape(enum_name) + r"\s*\{", text)
+    if not m:
+        sys.exit(f"enum {enum_name} not found in {rel_path}")
+    depth = 1
+    i = m.end()
+    while i < len(text) and depth:
+        if text[i] == "{":
+            depth += 1
+        elif text[i] == "}":
+            depth -= 1
+        i += 1
+    body = text[m.end():i - 1]
+    out = {}
+    nxt = 0
+    for raw in body.split(","):
+        raw = raw.strip()
+        if not raw:
+            continue
+        mm = re.match(r"(\w+)\s*(?:=\s*(-?\d+))?\s*$", raw)
+        if not mm:
+            continue
+        name = mm.group(1)
+        if not name.isidentifier():
+            continue
+        if mm.group(2) is not None:
+            nxt = int(mm.group(2))
+        out[name] = nxt
+        nxt += 1
+    if not out:
+        sys.exit(f"enum {enum_name}: no members parsed from {rel_path}")
+    return out
+
+
+def parse_class_maps():
+    """XSLUnit.cpp class-grade/type maps (flag-resolved) -> three pair
+    lists of (from, to) member names: DownGrade, BaseGrade, ToUnitType."""
+    path = os.path.join(REPO, "KncWX2Server/Common/X2Data/XSLUnit.cpp")
+    text = _resolve_ifdefs(
+        _strip_comments(open(path, encoding="utf-8", errors="replace").read()),
+        FLAGS)
+
+    def pairs(fn):
+        m = re.search(r"CXSLUnit::\w+\s+CXSLUnit::" + fn + r"\s*\([^)]*\)\s*\{",
+                      text)
+        if not m:
+            sys.exit(f"{fn} not found in XSLUnit.cpp")
+        depth = 1
+        i = m.end()
+        while i < len(text) and depth:
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+            i += 1
+        body = text[m.end():i - 1]
+        res = []
+        pending = []
+        for line in body.splitlines():
+            # `case A: return B;` may share one line (tab-indented originals)
+            # while grouped cases span lines -- collect both shapes.
+            pending.extend(re.findall(r"case\s+(?:CXSLUnit::)?(UC_\w+)\s*:",
+                                      line))
+            rm = re.search(r"return\s+(?:CXSLUnit::)?((?:UC|UT)_\w+)\s*;", line)
+            if rm and pending:
+                for p in pending:
+                    res.append((p, rm.group(1)))
+                pending = []
+        if not res:
+            sys.exit(f"{fn}: no case pairs parsed")
+        return res
+
+    return (pairs("GetUnitClassDownGrade"), pairs("GetUnitClassBaseGrade"),
+            pairs("GetUnitClassToUnitType"))
 
 
 def read(path):
@@ -115,11 +264,16 @@ def parse_item_templets(item_lua, wanted):
             mm = re.search(rf"{key}\s*=\s*(-?\d+)", block)
             return int(mm.group(1)) if mm else default
         def gsym(key, default=0):
-            mm = re.search(rf"{key}\s*=\s*[A-Z_]+\.[A-Z_]+", block)
+            # NAMESPACE.SYMBOL -- symbols may contain digits (EP_AC_FACE1)
+            mm = re.search(rf"{key}\s*=\s*[A-Za-z_][A-Za-z0-9_]*\."
+                           rf"[A-Za-z_][A-Za-z0-9_]*", block)
             if not mm:
                 return default
             sym = mm.group(0).split(".")[-1]
             return sym
+        def gb(key):
+            mm = re.search(rf"{key}\s*=\s*(true|false)", block, re.I)
+            return bool(mm) and mm.group(1).lower() == "true"
         period = gsym("m_PeriodType", "PT_INFINITY")
         itype = gsym("m_ItemType", "IT_NONE")
         out[iid] = {
@@ -128,6 +282,15 @@ def parse_item_templets(item_lua, wanted):
             "endurance": gi("m_Endurance", 0),
             "period": period,
             "itemType": itype,
+            # Phase 10: equip gates + E_EQUIP slot mapping
+            "useLevel": gi("m_UseLevel", 0),
+            "useCond": gsym("m_UseCondition", "UC_NONE"),
+            "unitType": gsym("m_UnitType", "UT_NONE"),
+            "unitClass": gsym("m_UnitClass", "UC_NONE"),
+            "eqipPos": gsym("m_EqipPosition", "EP_NONE"),
+            "fashion": gb("m_bFashion"),
+            "noEquip": gb("m_bNoEquip"),
+            "pcBang": gb("m_bIsPcBang"),
         }
     return out
 
@@ -190,9 +353,23 @@ def main():
         "IT_QUEST": 8, "IT_OUTLAY": 9, "IT_ETC": 10, "IT_SKILL_MEMO": 11,
     }
 
+    # Phase 10: equip enums -- flag-resolved from the original headers so
+    # member numbers match the TWHK server build exactly.
+    ep_enum = parse_enum("KncWX2Server/Common/X2Data/XSLUnit.h",
+                         "EQIP_POSITION")
+    nesi_enum = parse_enum("KncWX2Server/Common/X2Data/XSLUnit.h",
+                           "NOW_EQIP_SLOT_ID")
+    ut_enum = parse_enum("KncWX2Server/Common/X2Data/XSLUnit.h", "UNIT_TYPE")
+    uc_enum = parse_enum("KncWX2Server/Common/X2Data/XSLUnit.h", "UNIT_CLASS")
+    usecond_enum = parse_enum("KncWX2Server/Common/X2Data/XSLItem.h",
+                              "USE_CONDITION")
+    down_pairs, base_pairs, type_pairs = parse_class_maps()
+
     L = []
     L.append("// AUTO-GENERATED by rewrite/tools/gen_phase9.py -- do not edit.")
     L.append("// Phase 9 drop pipeline + item templets + NPC-shop catalog.")
+    L.append("// Phase 10: equip fields on ItemTemplet + inventory/equip enums")
+    L.append("// + BaseSlotSize + CXSLUnit class-grade maps (TWHK flags).")
     L.append("// Sources: ServerResource/TW/DropTable.lua + StaticDropTable.lua")
     L.append("// (KDropTable lua API), client Item.lua templet subset,")
     L.append("// ClientScript/Major/ShopItem.lua (server npc-sell set = SALE_ITEM")
@@ -229,12 +406,104 @@ def main():
     L.append("struct ItemTemplet {")
     L.append("    int32_t id;")
     L.append("    int32_t price;      // m_Price (ED shop price per unit)")
-    L.append("    int32_t quantity;   // m_Quantity")
+    L.append("    int32_t quantity;   // m_Quantity (max stack for PT_QUANTITY)")
     L.append("    int16_t endurance;  // m_Endurance")
     L.append("    uint8_t periodType; // PT_INFINITY=0 / PT_ENDURANCE=1 / PT_QUANTITY=2")
     L.append("    uint8_t itemType;   // CXSLItem::ITEM_TYPE (IT_OUTLAY=9 -> no inventory insert)")
+    L.append("    int16_t useLevel;   // m_UseLevel (IsAbleToEquip level gate)")
+    L.append("    uint8_t useCondition; // USE_CONDITION (UC_* -> USECOND_* below)")
+    L.append("    uint8_t unitType;   // UNIT_TYPE m_UnitType")
+    L.append("    int16_t unitClass;  // UNIT_CLASS m_UnitClass")
+    L.append("    uint8_t eqipPosition; // EQIP_POSITION m_EqipPosition")
+    L.append("    bool fashion;       // m_bFashion")
+    L.append("    bool noEquip;       // m_bNoEquip")
+    L.append("    bool pcBang;        // m_bIsPcBang (ST_PC_BANG gate)")
     L.append("};")
     L.append("")
+
+    # ---- Phase 10: inventory / equip enums (values == original TWHK) ----
+    L.append("// CXSLInventory::INVENTORY_CATEGORY (XSLInventory.h) -- flat enum.")
+    L.append("constexpr int ST_NONE = 0, ST_EQUIP = 1, ST_ACCESSORY = 2,")
+    L.append("              ST_MATERIAL = 3, ST_SPECIAL = 4, ST_QUEST = 5,")
+    L.append("              ST_QUICK_SLOT = 6, ST_AVARTA = 7, ST_BANK = 8,")
+    L.append("              ST_E_EQUIP = 9, ST_E_SKILL = 10,")
+    L.append("              ST_E_QUICK_SLOT = 11, ST_PC_BANG = 12,")
+    L.append("              ST_PET = 13, ST_SHARE_BANK = 14,")
+    L.append("              ST_E_DEFENCE_QUICK_SLOT = 15, ST_END = 16;")
+    L.append("")
+
+    def emit_enum_block(title, mapping, rename=None):
+        L.append(title)
+        for name, val in sorted(mapping.items(), key=lambda kv: kv[1]):
+            # rename strips the shared UC_ prefix: UC_ONE_CLASS -> USECOND_ONE_CLASS
+            out_name = name if rename is None else rename + name[3:]
+            L.append(f"constexpr int {out_name} = {val};")
+        L.append("")
+
+    emit_enum_block(
+        "// CXSLUnit::EQIP_POSITION (XSLUnit.h, TWHK flags).",
+        ep_enum)
+    emit_enum_block(
+        "// CXSLUnit::NOW_EQIP_SLOT_ID -- E_EQUIP slot indices (NESI_END ="
+        " slot count).", nesi_enum)
+    emit_enum_block("// CXSLUnit::UNIT_TYPE.", ut_enum)
+    emit_enum_block(
+        "// CXSLUnit::UNIT_CLASS (renamed UCLASS_ to dodge the"
+        " XSLItem UC_* collision).", uc_enum, rename="UCLASS_")
+    emit_enum_block(
+        "// CXSLItem::USE_CONDITION (renamed USECOND_*).",
+        usecond_enum, rename="USECOND_")
+
+    # KInventory::GetBaseSlotSize (Inventory.cpp:498) -- TWHK build:
+    # default 16, SPECIAL 24 (SERV_REFORM_INVENTORY_INT), AVARTA 224
+    # (REFORM_INVENTORY_TEST + AVATAR_CHARTER_FOUR), E_EQUIP = NESI_END,
+    # bank 8, share-bank 48 (SERV_SHARING_BANK_TEST), pet 0, defence
+    # quickslot 4 (SERV_NEW_DEFENCE_DUNGEON).
+    L.append("// KInventory::GetBaseSlotSize (Inventory.cpp:498), TWHK flags.")
+    L.append("inline int BaseSlotSize(int cat) {")
+    L.append("    switch (cat) {")
+    L.append("    case ST_NONE: return 0;")
+    L.append("    case ST_BANK: return 8;")
+    L.append("    case ST_SHARE_BANK: return 48;")
+    L.append("    case ST_E_EQUIP: return NESI_END;")
+    L.append("    case ST_E_SKILL: return 3;   // NSSI_END")
+    L.append("    case ST_E_QUICK_SLOT: return 3;")
+    L.append("    case ST_AVARTA: return 224;")
+    L.append("    case ST_SPECIAL: return 24;")
+    L.append("    case ST_PET: return 0;       // pets summon-gated anyway")
+    L.append("    case ST_E_DEFENCE_QUICK_SLOT: return 4;")
+    L.append("    default: return 16;         // TWHK default (equip/acc/...)")
+    L.append("    }")
+    L.append("}")
+    L.append("")
+
+    # CXSLUnit class-grade helpers (XSLUnit.cpp) -- numeric cases so the
+    # header numbers (flag-resolved above) are the single source of truth.
+    def emit_class_map(fn, pairs, to_kind):
+        L.append(f"// CXSLUnit::{fn} (XSLUnit.cpp), TWHK flags.")
+        L.append(f"inline int {fn}(int c) {{")
+        L.append("    switch (c) {")
+        for frm, to in pairs:
+            fv = uc_enum.get(frm)
+            if fv is None:
+                sys.exit(f"{fn}: unknown member {frm}")
+            if to_kind == "uc":
+                tv = uc_enum.get(to)
+                if tv is None:
+                    sys.exit(f"{fn}: unknown target {to}")
+            else:
+                tv = ut_enum.get(to)
+                if tv is None:
+                    sys.exit(f"{fn}: unknown target {to}")
+            L.append(f"    case {fv} /*{frm}*/: return {tv} /*{to}*/;")
+        L.append("    }")
+        L.append("    return 0;   // original falls off the switch -> UC_NONE")
+        L.append("}")
+        L.append("")
+
+    emit_class_map("UnitClassDownGrade", down_pairs, "uc")
+    emit_class_map("UnitClassBaseGrade", base_pairs, "uc")
+    emit_class_map("UnitClassToUnitType", type_pairs, "ut")
 
     # ---- weighted item lists (flat storage, pointers into it)
     flat_items = []   # list of Weighted dicts per owner
@@ -294,7 +563,22 @@ def main():
         t = templets[iid]
         p = period_enum.get(t["period"], 0)
         it = itemtype_enum.get(t["itemType"], 0)
-        L.append(f"    {{ {iid}, {t['price']}, {t['quantity']}, {t['endurance']}, {p}, {it} }},")
+        ep = ep_enum.get(t["eqipPos"], 0)
+        uc = usecond_enum.get(t["useCond"], 0)
+        ut = ut_enum.get(t["unitType"], 0)
+        ucl = uc_enum.get(t["unitClass"], 0)
+        for key, sym, table in (("eqipPos", t["eqipPos"], ep_enum),
+                                ("useCond", t["useCond"], usecond_enum),
+                                ("unitType", t["unitType"], ut_enum),
+                                ("unitClass", t["unitClass"], uc_enum)):
+            if sym not in table:
+                sys.exit(f"item {iid}: unknown {key} symbol {sym!r}")
+        fl = lambda b: "true" if b else "false"
+        L.append(
+            f"    {{ {iid}, {t['price']}, {t['quantity']}, {t['endurance']},"
+            f" {p}, {it}, {t['useLevel']}, {uc}, {ut}, {ucl}, {ep},"
+            f" {fl(t['fashion'])}, {fl(t['noEquip'])},"
+            f" {fl(t['pcBang'])} }},")
     L.append("};")
     L.append("")
 

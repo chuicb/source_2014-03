@@ -1692,3 +1692,59 @@ SERIALIZE_DEFINE_GET( KEGS_CHECK_INVALID_ROOM_NOT, obj, ks )
 		;
 }
 
+
+// ---- Phase 10: equip / inventory slot move (ClientPacket.h:2195-2277) ----
+SERIALIZE_DEFINE_PUT( KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_cFromSlotType )
+        && ks.Put( obj. m_iFromSlotID )
+        && ks.Put( obj. m_cToSlotType )
+        && ks.Put( obj. m_iToSlotID )
+        && ks.Put( obj. m_iShareUnitUID )
+        ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_cFromSlotType )
+        && ks.Get( obj. m_iFromSlotID )
+        && ks.Get( obj. m_cToSlotType )
+        && ks.Get( obj. m_iToSlotID )
+        && ks.Get( obj. m_iShareUnitUID )
+        ;
+}
+
+// KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK serializer: wire8.cpp (Tier F).
+
+SERIALIZE_DEFINE_PUT( KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT, obj, ks )
+{
+    return ks.Put( obj. m_cChangeEquippedPacketType )
+        && ks.Put( obj. m_UnitUID )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+        && ks.Put( obj. m_kGameStat )
+        && ks.Put( obj. m_iEquippedTitleID )
+        ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT, obj, ks )
+{
+    return ks.Get( obj. m_cChangeEquippedPacketType )
+        && ks.Get( obj. m_UnitUID )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+        && ks.Get( obj. m_kGameStat )
+        && ks.Get( obj. m_iEquippedTitleID )
+        ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT, obj, ks )
+{
+    return ks.Put( obj. m_iUnitUID )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+        && ks.Put( obj. m_iEquippedTitleID )
+        ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT, obj, ks )
+{
+    return ks.Get( obj. m_iUnitUID )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+        && ks.Get( obj. m_iEquippedTitleID )
+        ;
+}

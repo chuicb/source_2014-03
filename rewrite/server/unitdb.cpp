@@ -481,6 +481,45 @@ int64_t UnitDB::AddUnitItem( int64_t unitUid, int itemId, int slotCategory,
     return ok && rowid > 0 ? rowid : -1;
 }
 
+// Phase 10: slot-move persistence for EGS_CHANGE_INVENTORY_SLOT_ITEM.
+bool UnitDB::MoveItemSlot( int64_t unitUid, int64_t itemUid,
+                           int slotCategory, int slotId )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "UPDATE unit_items SET slot_category=%d, slot_id=%d"
+              " WHERE unit_uid=%lld AND item_uid=%lld;",
+              slotCategory, slotId, (long long)unitUid,
+              (long long)itemUid );
+    return Exec( sql );
+}
+
+bool UnitDB::SetItemQuantity( int64_t unitUid, int64_t itemUid, int quantity )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 || quantity < 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "UPDATE unit_items SET quantity=%d"
+              " WHERE unit_uid=%lld AND item_uid=%lld;",
+              quantity, (long long)unitUid, (long long)itemUid );
+    return Exec( sql );
+}
+
+bool UnitDB::DeleteUnitItem( int64_t unitUid, int64_t itemUid )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "DELETE FROM unit_items"
+              " WHERE unit_uid=%lld AND item_uid=%lld;",
+              (long long)unitUid, (long long)itemUid );
+    return Exec( sql );
+}
+
 bool UnitDB::SetUnitED( int64_t unitUid, int64_t owner, int64_t ed )
 {
     std::lock_guard<std::recursive_mutex> lock( m_mutex );

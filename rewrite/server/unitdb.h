@@ -104,6 +104,12 @@ public:
     int64_t AddUnitItem( int64_t unitUid, int itemId, int slotCategory,
                          int slotId, int quantity, int endurance,
                          int periodType, int usageType, int enchant );
+    // Phase 10: EGS_CHANGE_INVENTORY_SLOT_ITEM persistence -- move one row
+    // to (slotCategory, slotId), adjust its stack, or delete it (merge).
+    bool MoveItemSlot( int64_t unitUid, int64_t itemUid,
+                       int slotCategory, int slotId );
+    bool SetItemQuantity( int64_t unitUid, int64_t itemUid, int quantity );
+    bool DeleteUnitItem( int64_t unitUid, int64_t itemUid );
 
     // DBE_MY_UNIT_AND_INVENTORY_INFO_LIST: all units of an account.
     bool GetUnits( int64_t owner, std::vector<UnitRow>& out );

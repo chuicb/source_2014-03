@@ -1702,3 +1702,60 @@ struct KEGS_CHECK_INVALID_ROOM_NOT
 
 SERIALIZE_DEFINE_TAG( KEGS_CHECK_INVALID_ROOM_NOT, eTAG_USERCLASS );
 
+
+// ---- Phase 10: equip / inventory slot move --------------------------------
+// ClientPacket.h:2195-2277 DECL_PACKET( EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ /
+// _ACK / EGS_CHANGE_EQUIPPED_ITEM_IN_{ROOM,FIELD}_NOT ) with TWHK flags
+// (SERV_SHARING_BANK_TEST + SERV_CHANGE_EQUIPPED_PACKET_REFAC +
+// SERV_TITLE_DATA_SIZE all active). SQUARE variant (267) not ported --
+// no square state exists server-side (PORTING Phase 10).
+struct KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ
+{
+    char                    m_cFromSlotType;
+    int                     m_iFromSlotID;
+
+    char                    m_cToSlotType;
+    int                     m_iToSlotID;
+
+    UidType                 m_iShareUnitUID;   // SERV_SHARING_BANK_TEST
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, eTAG_USERCLASS );
+
+// KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK lives in wire8.h (Tier-F stub era,
+// same field layout) -- no m_iOK: MoveItem failure replies the
+// default-constructed (empty) packet, like the original SendPacket(ACK, k).
+
+struct KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT
+{
+    enum CHANGE_EQUIPPED_PACKET_TYPE
+    {
+        CEPT_NONE = 0,
+        CEPT_CHANGE_EQUIP,
+        CEPT_CHANGE_TITLE,
+        CEPT_CHANGE_PET,
+    };
+
+    char                    m_cChangeEquippedPacketType;
+    UidType                 m_UnitUID;
+    std::vector< KInventoryItemInfo >   m_vecInventorySlotInfo;
+    KStat                   m_kGameStat;
+    int                     m_iEquippedTitleID;   // SERV_TITLE_DATA_SIZE
+
+    KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT()
+    {
+        m_cChangeEquippedPacketType = CEPT_NONE;
+        m_UnitUID = 0;
+    }
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT, eTAG_USERCLASS );
+
+struct KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT
+{
+    UidType                 m_iUnitUID;
+    std::vector< KInventoryItemInfo >   m_vecInventorySlotInfo;
+    int                     m_iEquippedTitleID;   // SERV_TITLE_DATA_SIZE
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT, eTAG_USERCLASS );

@@ -5305,6 +5305,106 @@ export function defaultKEGS_CHECK_INVALID_ROOM_NOT(): KEGS_CHECK_INVALID_ROOM_NO
   };
 }
 
+export interface KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ {
+  m_cFromSlotType: number;
+  m_iFromSlotID: number;
+  m_cToSlotType: number;
+  m_iToSlotID: number;
+  m_iShareUnitUID: bigint;
+}
+
+export function readKEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ(r: Reader): KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ {
+  return {
+    m_cFromSlotType: r.i8(),
+    m_iFromSlotID: r.i32(),
+    m_cToSlotType: r.i8(),
+    m_iToSlotID: r.i32(),
+    m_iShareUnitUID: r.i64(),
+  };
+}
+
+export function writeKEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ(w: Writer, v: KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ): void {
+  w.i8(v.m_cFromSlotType);
+  w.i32(v.m_iFromSlotID);
+  w.i8(v.m_cToSlotType);
+  w.i32(v.m_iToSlotID);
+  w.i64(v.m_iShareUnitUID);
+}
+
+export function defaultKEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ(): KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ {
+  return {
+    m_cFromSlotType: 0,
+    m_iFromSlotID: 0,
+    m_cToSlotType: 0,
+    m_iToSlotID: 0,
+    m_iShareUnitUID: 0n,
+  };
+}
+
+export interface KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT {
+  m_cChangeEquippedPacketType: number;
+  m_UnitUID: bigint;
+  m_vecInventorySlotInfo: ReadonlyArray<KInventoryItemInfo>;
+  m_kGameStat: KStat;
+  m_iEquippedTitleID: number;
+}
+
+export function readKEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT(r: Reader): KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT {
+  return {
+    m_cChangeEquippedPacketType: r.i8(),
+    m_UnitUID: r.i64(),
+    m_vecInventorySlotInfo: readArray(r, () => readKInventoryItemInfo(r)),
+    m_kGameStat: readKStat(r),
+    m_iEquippedTitleID: r.i32(),
+  };
+}
+
+export function writeKEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT(w: Writer, v: KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT): void {
+  w.i8(v.m_cChangeEquippedPacketType);
+  w.i64(v.m_UnitUID);
+  writeArray(w, v.m_vecInventorySlotInfo, (it) => writeKInventoryItemInfo(w, it));
+  writeKStat(w, v.m_kGameStat);
+  w.i32(v.m_iEquippedTitleID);
+}
+
+export function defaultKEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT(): KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT {
+  return {
+    m_cChangeEquippedPacketType: 0,
+    m_UnitUID: 0n,
+    m_vecInventorySlotInfo: [],
+    m_kGameStat: defaultKStat(),
+    m_iEquippedTitleID: 0,
+  };
+}
+
+export interface KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT {
+  m_iUnitUID: bigint;
+  m_vecInventorySlotInfo: ReadonlyArray<KInventoryItemInfo>;
+  m_iEquippedTitleID: number;
+}
+
+export function readKEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT(r: Reader): KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT {
+  return {
+    m_iUnitUID: r.i64(),
+    m_vecInventorySlotInfo: readArray(r, () => readKInventoryItemInfo(r)),
+    m_iEquippedTitleID: r.i32(),
+  };
+}
+
+export function writeKEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT(w: Writer, v: KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT): void {
+  w.i64(v.m_iUnitUID);
+  writeArray(w, v.m_vecInventorySlotInfo, (it) => writeKInventoryItemInfo(w, it));
+  w.i32(v.m_iEquippedTitleID);
+}
+
+export function defaultKEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT(): KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT {
+  return {
+    m_iUnitUID: 0n,
+    m_vecInventorySlotInfo: [],
+    m_iEquippedTitleID: 0,
+  };
+}
+
 export interface KPartyInfo {
   m_iPartyUID: bigint;
   m_cPartyType: number;

@@ -106,6 +106,9 @@ private:
     void HandleCreateTodayCount( KEvent& ev );          // GSUserGameCommon.cpp:10929
     void HandleSelectUnit( KEvent& ev );                // GSUserGameCommon.cpp:805
     void HandleGetMyInventory( KEvent& ev );            // GSUserGameCommon.cpp:1158
+    void HandleChangeInventorySlotItem( KEvent& ev );   // GSUserInventory.cpp:760
+    void SendUpdateChangeEquippedItem(                  // GSUserFunction.cpp:9370
+        const std::vector<KInventoryItemInfo>& vec );
     void HandleStateChangeField( KEvent& ev );          // GSUserField.cpp:42
     void HandleFieldLoadingComplete( KEvent& ev );      // GSUserField.cpp:395
 
