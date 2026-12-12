@@ -758,6 +758,35 @@ target session lookup (+sender echo), other channels -> sender only;
 replies `CHAT_ACK` (KPacketOK) like the original server. e2e smoke:
 field chat round-trips `e2e-hello`.
 
+**Tier F (2026-12-12, fifth dispatch pass) — A1-flow closure:** 13
+more ACKs with exe-verified chains — `CONNECT_CHANNEL_CHANGE_ACK`
+(`[iOK][KConnectAck{0,m_udpPort,m_channelID}][KVerifyAccountAck with
+Session-cached KAccountInfo][KChannelChangeInfo{empty duration map,
+title 0, not pcBang, nUnitSlot=5}]` — real-ish fill, not zeros; the
+cache is written in HandleVerifyAccountReq), `ITEM_EXCHANGE [iOK,vec,
+map,count]`, `AGREE_HACK_USER [iOK,HUT_NORMAL]`, `FORCED_EXIT_VOTE
+[uid,iOK]` (uid first), `BAN_USER` = KPacketOK, `SELECT_REWARD_BOX
+[iOK]`, `START_REWARD_BOX_SELECT` -> KPacketOK (no source struct --
+same ruling as USER_UNIT_RE_BIRTH_POS), `AUTO_PARTY_DUNGEON [iOK,
+wstr]`, `USER_COMMUNITY_SURVEY_NEW [uid,tab,iOK]`,
+`CHECK_TIME_EVENT_COMPLETE [iOK,count,vec]`,
+`SUPPORT_MATERIAL_EVENT_TIME` -> struct{bool} (source typedef bool;
+1-byte wire identical), `GET_ADVERTISEMENT_EVENT [vec<wstr>]` (no
+iOK), `ALL_COMPLETED_QUEST_COMPLETE [iOK, vec<KEGS_QUEST_COMPLETE_ACK>]`.
+
+**Dispatch surface, final state (2026-12-12):** the exe registers
+282 distinct ACKs -> 282 REQs; 201 are handled (Dispatch cases +
+TryA1StubAck kStubOk/kDupTable rows), 4 ECH handled by
+DispatchChannel, **77 remaining = out-of-scope islands only**
+(admin 13, guild ~15, cash/bill ~7, post/letter ~8, personal-shop
+~8, riding-pet 4, wedding/couple ~7, square/battlefield 3,
+friend-group/blacklist ~7, misc) per the standing scope decision
+(A1 normal flow does not touch them). Measurement method: extract
+`AddServerPacket(g_pMain, <ACK>)` from x2.exe.c, map ACK->REQ, minus
+session.cpp `case` labels + kStubOk + kDupTable rows.
+Note: /tmp/blocking.txt got clobbered mid-run (now an ACK-frequency
+table) -- re-derive from the exe rather than trusting the scratch file.
+
 **Battery (all green):** testclient P1–P5+P7 (ENX asserted), golden,
 e2e, e2e:p5, e2e:field, art 7/7, tsc, build; server log shows
 `V4.0313.7` and `ENX_USER_LOGIN_NOT sent` lines.
