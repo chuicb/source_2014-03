@@ -586,8 +586,69 @@ shipped with the tool, not a wire value.
    from the CHANNEL_LIST ACK (`ip=--server-addr`, `port=--port`).
 4. **Expected flow** — CH `ECH_VERIFY_ACCOUNT` → `ECH_GET_CHANNEL_LIST`
    (+ `SERVERGROUP`) → GS `EGS_CONNECT_REQ` (version gate `.7`) →
-   `EGS_OPEN_LOGIN` → unit/field chain as in the TS e2e.
+   `EGS_VERIFY_ACCOUNT_REQ` → **`ENX_USER_LOGIN_NOT`** → UDP port-check →
+   `EGS_STATE_CHANGE_SERVER_SELECT` → unit/field chain as in the TS e2e
+   (full chain below, §A1 execution hardening).
 
+### A1 execution hardening (2026-12-11)
+
+Sequence recon against the shipped exe (`X2StateServerSelect.cpp:44`
+comment + decompile) confirmed the official login chain and exposed the
+one fatal gap plus two wire-layout bugs; all fixed, full battery green.
+
+**Official chain (exe):** CH `ECH_VERIFY_ACCOUNT` (Login:1143) → Loading
+直連 → ServerSelect 重發 CH verify (:9168) → ACK (:9199) →
+`ECH_GET_SERVERGROUP_LIST` + `ECH_GET_CHANNEL_LIST` → `EGS_CONNECT`
+(:7638, version gate) → `EGS_VERIFY_ACCOUNT` (:7833, 60 s AddServerPacket)
+→ **`ENX_USER_LOGIN_NOT` 解 port-check 閘** → UDP `XPT_PORT_CHECK`
+(0.5 s ×10; after 10 failures the client forges its own ACK — :1216) →
+`EGS_STATE_CHANGE_SERVER_SELECT` → `EGS_CURRENT_TIME` →
+`EGS_SELECT_SERVER_SET` (:5654) → `EGS_MY_UNIT_AND_INVENTORY_INFO_LIST`
+(:5810). The port-check gate (:1116) = `m_bENX_USER_LOGIN_NOT &&
+m_bEGS_VERIFY_ACCOUNT_ACK && GetMyUser()!=NULL`.
+
+1. **Missing `ENX_USER_LOGIN_NOT` (event 419)** — the original GS sends it
+   on every `ELG_REGISTER*_ACK` success path (GSUserSession.cpp:1101 /
+   :1268 / :1470 / :1653); we never did, so the shipped client would
+   stall after VERIFY forever (our TS client never noticed — it does not
+   gate on 419). Now sent immediately after the success VERIFY ACK in
+   `HandleVerifyAccountReq` (in-process ELG_REGISTER point), payload
+   `[bool m_bIsGameBang=false][KPcBangReward ctor defaults]` — wire order
+   matches exe `PutInto/GetFrom(KENX_USER_LOGIN_NOT)` incl. the
+   `eTAG_USERCLASS` the template wrapper writes around the nested
+   `KPcBangReward` (10 fields, `CommonPacket_Global.cpp:299`).
+   `testclient::DoVerify` now asserts the ENX after every iOK==0 VERIFY;
+   `entry.ts` consumes + checks it right after VERIFY (otherwise it leaks
+   into the strict SELECT_UNIT recvAny loop and throws).
+2. **`KUserAuthenticateReq` 9 → 7 fields** — our Get read
+   `m_kChannelRandomKey` + `m_charServerSN[12]` (both under flags that are
+   OFF in the shipped build: `SERV_DLL_LIST_CHECK_BEFOR_LOADING` /
+   `SERV_SERIAL_NUMBER_AVAILABILITY_CHECK` — neither in
+   `active_flags_tw.txt`, neither anywhere in x2.exe). The exe's
+   `PutInto(KUserAuthenticateReq)` is exactly
+   `[bDebugAuth, UserID, Passwd, HWID, MachineID, ChannelingCode,
+   ManualLogin]` — the extra 12+4 bytes made our Get over-read and the
+   A1 client's VERIFY would never parse. Fixed in `packets.h/.cpp` +
+   `client/src/proto/packets.ts` (`verifyReq`). Phase-2 testclient was
+   self-consistent (same wrong layout both sides), which is why the
+   battery never caught it.
+3. **`KAccountInfo` − `m_iChannelRandomKey`** — same flag; exe
+   `GetFrom(KAccountInfo)` ends at `m_wstrLastLogin`. Removed from
+   `packets.h/.cpp`, `authdb.cpp` (col11 unread), `packets.ts`
+   (interface + `readAccountInfo`). Everything else in AccountInfo
+   (incl. `m_kAccountBlockInfo`) matches the exe verbatim.
+
+**Audit tool** — `rewrite/tools/a1_audit.py --all` diffs field order of
+27 A1-path structs between the Hex-Rays decompile (`x2.exe.c`) and our
+`packets/event/wire*` sources (handles the `(unsigned int *)obj` /
+`(wstring*)obj` first-member idioms, inlined nested structs, typedef
+aliases like `KECH_*_LIST_ACK = KPacketOK`, noparam REQs):
+**27 structs, 0 mismatched**. Run it after any wire change that touches
+the login path.
+
+**Battery (all green):** testclient P1–P5+P7 (ENX asserted ×11), golden,
+e2e, e2e:p5, e2e:field, art 7/7, tsc, build; server log shows
+`V4.0313.7` ×78 and `ENX_USER_LOGIN_NOT sent` ×62.
 
 ## Phase 6 — field presence + unit sync（場上同步，2026-12-11）
 

@@ -203,6 +203,32 @@ static bool DoVerify( int fd, SpiType spi, const std::string& id,
     ks.BeginReading( &vack.m_kbuff );
     ks.Get( out );
     ks.EndReading();
+
+    // A1: success is followed by ENX_USER_LOGIN_NOT (original
+    // GSUserSession ELG_REGISTER_USER_ACK path) which unlocks the shipped
+    // client's UDP port-check gate (X2StateServerSelect:1116).
+    if( out.m_iOK == 0 )
+    {
+        KEvent enxEv;
+        if( !RecvEvent( fd, spi, enxEv ) ) return false;
+        if( enxEv.m_usEventID != ENX_USER_LOGIN_NOT )
+        {
+            fprintf( stderr, "expected ENX_USER_LOGIN_NOT(%d), got %u\n",
+                     ENX_USER_LOGIN_NOT, enxEv.m_usEventID );
+            return false;
+        }
+        KENX_USER_LOGIN_NOT enx;
+        KSerializer eks;
+        eks.BeginReading( &enxEv.m_kbuff );
+        if( !eks.Get( enx ) )
+        {
+            fprintf( stderr, "ENX_USER_LOGIN_NOT parse failed\n" );
+            return false;
+        }
+        eks.EndReading();
+        fprintf( stderr, "[testclient] ENX ok: isGameBang=%d pcBangType=%d\n",
+                 (int)enx.m_bIsGameBang, enx.m_kPcBangReward.m_iPcBangType );
+    }
     return true;
 }
 

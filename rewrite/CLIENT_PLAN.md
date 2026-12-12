@@ -159,6 +159,13 @@ run) — the protocol and state machine are the contract; art is data.
   shipped-exe decompile). Whole stack flipped to `V4.0313.7`
   (`server/main.cpp`, `testclient`, `entry.ts`, `e2e.ts`); full battery
   green. Evidence + A1 client prep: PORTING.md §A1.
+- A1 execution hardening (2026-12-11): the shipped client stalls after
+  VERIFY unless the server sends `ENX_USER_LOGIN_NOT` (419) — now sent
+  (testclient + `entry.ts` assert it). Two wire-layout bugs found by
+  `tools/a1_audit.py` (27 structs vs `x2.exe.c`, 0 mismatch after fixes):
+  `KUserAuthenticateReq` is 7 fields (no ChannelRandomKey/ServerSN) and
+  `KAccountInfo` has no `m_iChannelRandomKey` — both flags off in the
+  TW build. Details: PORTING.md §A1 execution hardening.
 - C6 `recvUntil` semantics changed: with no `onUnmatched` dispatcher a
   skipped packet is re-queued (tail) + one macrotask yield per skip instead
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e

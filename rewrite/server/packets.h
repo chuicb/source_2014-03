@@ -44,7 +44,8 @@ struct KAccountInfo
     std::wstring    m_wstrOTP;
     std::wstring    m_wstrRegDate;      // SERV_CASH_ITEM_LIST
     std::wstring    m_wstrLastLogin;    // SERV_SECOND_SECURITY
-    int             m_iChannelRandomKey = 0;  // SERV_DLL_LIST_CHECK_BEFOR_LOADING
+    // A1: no m_iChannelRandomKey -- SERV_DLL_LIST_CHECK_BEFOR_LOADING is off in
+    // the shipped TW build (x2.exe GetFrom(KAccountInfo) ends at wstrLastLogin).
 };
 
 // CommonPacket.h:267 DECL_DATA(KUserAuthenticateReq) -- TWHK field set
@@ -55,8 +56,8 @@ struct KUserAuthenticateReq
     std::wstring    m_wstrPasswd;
     std::wstring    m_wstrHWID;         // SERV_OTP_AUTH
     std::string     m_strMachineID;     // SERV_MACHINE_ID_DUPLICATE_CHECK
-    int             m_kChannelRandomKey = 0;  // SERV_DLL_LIST_CHECK_BEFOR_LOADING
-    char            m_charServerSN[12] = {};  // SERVER_SN=12, SERV_SERIAL_NUMBER_...
+    // A1: shipped client PutInto(KUserAuthenticateReq) = 7 fields -- no
+    // ChannelRandomKey / ServerSN (both flags off in the TW build).
     int             m_iChannelingCode = 0;    // active (commented-out ifdef)
     bool            m_bManualLogin = false;   // SERV_KOG_OTP_VERIFY
 };
@@ -82,6 +83,34 @@ SERIALIZE_DEFINE_TAG( KAccountOption, eTAG_USERCLASS );
 SERIALIZE_DEFINE_TAG( KAccountInfo, eTAG_USERCLASS );
 SERIALIZE_DEFINE_TAG( KUserAuthenticateReq, eTAG_USERCLASS );
 SERIALIZE_DEFINE_TAG( KEGS_VERIFY_ACCOUNT_ACK, eTAG_USERCLASS );
+
+// ClientPacket.h:4003 DECL_PACKET( ENX_USER_LOGIN_NOT ) -- the register-stage
+// notification that unlocks the client's UDP port-check gate
+// (X2StateServerSelect:1116 m_bENX_USER_LOGIN_NOT). Sent by the original GS
+// after ELG_REGISTER_USER_ACK (GSUserSession.cpp:1101) i.e. right after the
+// VERIFY ACK; without it the shipped client stalls before STATE_CHANGE.
+struct KPcBangReward
+{
+    int             m_iPcBangType = -1;        // CommonPacket_Global.h:214 ctor
+    float           m_fEXPRate = 0.0f;
+    float           m_fEDRate = 0.0f;
+    float           m_fVSPointRate = 0.0f;
+    bool            m_bSpiritFree = false;
+    float           m_fPetEXPRate = 0.0f;
+    int             m_iAdditionalHenirReward = 0;
+    bool            m_bSecretDungeonFree = false;
+    bool            m_bAvatar = false;
+    bool            m_bTitle = false;
+};
+
+struct KENX_USER_LOGIN_NOT
+{
+    bool            m_bIsGameBang = false;     // IsPcBang() -- never on our box
+    KPcBangReward   m_kPcBangReward;           // GetPcBangReward() -- defaults
+};
+
+SERIALIZE_DEFINE_TAG( KPcBangReward, eTAG_USERCLASS );
+SERIALIZE_DEFINE_TAG( KENX_USER_LOGIN_NOT, eTAG_USERCLASS );
 
 // NetError values used by Phase 2 (NetError_def.h verified ordinals)
 enum NetErrorPhase2 : int

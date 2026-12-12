@@ -50,7 +50,6 @@ export interface AccountInfo {
   otp: string;
   regDate: string;
   lastLogin: string;
-  channelRandomKey: number;
 }
 
 function readAccountInfo(r: Reader): AccountInfo {
@@ -68,7 +67,6 @@ function readAccountInfo(r: Reader): AccountInfo {
     otp: r.wstr(),
     regDate: r.wstr(),
     lastLogin: r.wstr(),
-    channelRandomKey: r.i32(),
   };
 }
 
@@ -80,8 +78,7 @@ export function verifyReq(id: string, pw: string): SerBufferData {
     w.wstr(pw);
     w.wstr(""); // m_wstrHWID (SERV_OTP_AUTH)
     w.str(""); // m_strMachineID
-    w.i32(0); // m_kChannelRandomKey
-    for (let i = 0; i < 12; i++) w.i8(0); // m_charServerSN[12]
+    // A1: no ChannelRandomKey / ServerSN -- 7 fields as the shipped client
     w.i32(0); // m_iChannelingCode
     w.bool(false); // m_bManualLogin
   });

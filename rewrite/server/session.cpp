@@ -752,6 +752,19 @@ void Session::HandleVerifyAccountReq( KEvent& ev )
     m_state = GS_S_LOGINED;
     fprintf( stderr, "[sess %llu] FSM UID_UPDATED -> LOGINED (in-process ELG_REGISTER_USER_ACK)\n",
              (unsigned long long)m_id );
+
+    // A1: GSUserSession.cpp:1101 -- the ELG_REGISTER_USER_ACK success path
+    // sends ENX_USER_LOGIN_NOT right after the VERIFY ack. The shipped client
+    // gates its UDP port-check (X2StateServerSelect:1116) on this packet;
+    // without it the flow stalls before STATE_CHANGE_SERVER_SELECT.
+    KENX_USER_LOGIN_NOT enx;
+    enx.m_bIsGameBang = false;        // IsPcBang() -- never on our box
+    // m_kPcBangReward keeps ctor defaults (GetPcBangReward() -- no PC-bang)
+    KEvent enxOut;
+    enxOut.SetData( PI_GS_USER, nullptr, ENX_USER_LOGIN_NOT, enx );
+    if( !SendEvent( enxOut ) ) return;
+    fprintf( stderr, "[sess %llu] ENX_USER_LOGIN_NOT sent (port-check gate)\n",
+             (unsigned long long)m_id );
 }
 
 // ===========================================================================

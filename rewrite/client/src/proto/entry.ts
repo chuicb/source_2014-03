@@ -68,6 +68,14 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
   check("VERIFY iOK==0", vacc.iOK === 0, `iOK=${vacc.iOK}`);
   check("VERIFY AccountInfo.id matches", vacc.account.id === opts.id);
 
+  // A1: right after the VERIFY ack the original GS sends ENX_USER_LOGIN_NOT
+  // (ELG_REGISTER_USER_ACK path) -- it unlocks the shipped client's UDP
+  // port-check gate (X2StateServerSelect:1116). Consume it here so it never
+  // leaks into the strict SELECT_UNIT wait below.
+  const enx = await client.recvAny();
+  check("ENX_USER_LOGIN_NOT after VERIFY", enx.eventId === ID.ENX_USER_LOGIN_NOT,
+    `eventId=${enx.eventId}`);
+
   client.sendEvent(ID.EGS_STATE_CHANGE_SERVER_SELECT_REQ);
   const ss = await client.recvUntil(ID.EGS_STATE_CHANGE_SERVER_SELECT_ACK);
   check("STATE_CHANGE_SERVER_SELECT ACK",

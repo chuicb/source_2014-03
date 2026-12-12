@@ -212,7 +212,7 @@ AuthResult AuthDB::QueryMatch( const std::string& id8, const std::string& pw8 )
         a.m_wstrRegDate = colW( 8 );
         a.m_wstrLastLogin = colW( 9 );
         a.m_wstrOTP = colW( 10 );
-        a.m_iChannelRandomKey = colI( 11 );
+        // col11 (channel_random_key) unused -- field off in the shipped build
         res.bSex = ( colI( 12 ) != 0 );
         res.uiAge = (uint32_t)colI( 13 );
         res.uiNexonSN = (uint32_t)colI( 14 );
