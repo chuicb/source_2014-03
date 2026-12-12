@@ -200,6 +200,15 @@ run) — the protocol and state machine are the contract; art is data.
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e
   consumers (p5/field) rely on this for async NOTs that overtake a chain
   target; the browser keeps the dispatcher path unchanged.
+- **Result screen renders the real settlement (2026-12-12)**: main.ts
+  `renderResult` now draws the RESULT_DATA payload instead of the C3
+  placeholder — the same data set as the original `CX2StateDungeonResult`
+  (5 rank badges Combo/Technical/Time/Damaged/Total with per-rank colors,
+  raw scores, kills, DIED stamp, MVP star, EXP parts breakdown
+  kill/party/clear/rank/mvp + level-up via `levelForExp`); the settlement
+  `UPDATE_UNIT_INFO_NOT` is absorbed in `onUnmatched` (`dispatchResult`)
+  so the back-to-village EXP bar shows the run's real exp/level (was
+  stale entry-time values). Solo = one hero card, scales to party rows.
 - **Phase 4c stage NPC list + KILLALLNPC (2026-12-12, closes PORTING
   deviation #1/#4)**: `tools/gen_stage_npc.py` converts the original
   dungeon Lua into `server/stage_npc.h`; STAGE_LOAD_NOT carries the real

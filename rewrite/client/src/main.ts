@@ -8,6 +8,10 @@ import { Reader, Writer } from "./proto/serializer.js";
 import { runEntryChain } from "./proto/entry.js";
 import { art, preloadArt } from "./art.js";
 import { levelForExp } from "./data/exp_table.js";
+import type {
+  KDungeonUnitResultInfo,
+  KEGS_END_GAME_DUNGEON_RESULT_DATA_NOT,
+} from "./proto/wire.js";
 import {
   defaultKEGS_CREATE_TUTORIAL_ROOM_REQ,
   defaultKEGS_DUNGEON_PLAY_INFO_TO_SERVER_NOT,
@@ -24,6 +28,7 @@ import {
   readKEGS_DUNGEON_KILLALLNPC_CHECK_ACK,
   readKEGS_DUNGEON_SUB_STAGE_CLEAR_ACK,
   readKEGS_END_GAME_DUNGEON_RESULT_DATA_NOT,
+  readKEGS_UPDATE_UNIT_INFO_NOT,
   readKEGS_FIELD_LOADING_COMPLETE_ACK,
   readKEGS_GET_MY_INVENTORY_ACK,
   readKEGS_GET_SERVER_SET_DATA_ACK,
@@ -204,6 +209,21 @@ function sendFieldSync(s: Session): void {
     ID.EGS_FIELD_UNIT_SYNC_DATA_NOT,
     payloadOf((w) => writeKEGS_FIELD_UNIT_SYNC_DATA_NOT(w, pkt)),
   );
+}
+
+// Phase 4b settlement UPDATE: the server pushes the authoritative unit
+// (EXP/level) after RESULT_DATA — keep the session state in sync so the
+// back-to-village EXP bar shows the run's gains.
+function dispatchResult(s: Session, ev: { eventId: number; payload: { data: Uint8Array } }): void {
+  if (ev.eventId !== ID.EGS_UPDATE_UNIT_INFO_NOT) return;
+  try {
+    const up = readKEGS_UPDATE_UNIT_INFO_NOT(new Reader(ev.payload.data));
+    s.exp = up.m_kUnitInfo.m_iEXP;
+    s.level = up.m_kUnitInfo.m_ucLevel;
+    append("sys", `unit update (settlement): Lv.${s.level} · exp ${s.exp}`);
+  } catch (e) {
+    append("sys", `UPDATE_UNIT_INFO parse: ${e instanceof Error ? e.message : e}`);
+  }
 }
 
 function dispatchField(s: Session, ev: { eventId: number; payload: { data: Uint8Array } }): void {
@@ -675,22 +695,151 @@ function renderDungeon(stage: number, sub: number, nick: string): void {
   lastRender = () => renderDungeon(stage, sub, nick);
 }
 
-// result screen (C3)
-function renderResult(dungeonId: number, win: boolean, nick: string): void {
+// ---------------------------------------------------------------------------
+// result screen — renders the REAL Phase 4b settlement payload
+// (KEGS_END_GAME_DUNGEON_RESULT_DATA_NOT), mirroring the original
+// CX2StateDungeonResult data set: 5 rank badges (Combo/Technical/Time/
+// Damaged/Total), scores, kills, MVP, EXP parts + level-up.
+// ---------------------------------------------------------------------------
+
+// Settle::RankType (server settle.h) → letter + color
+const RANK_LETTERS = ["-", "F", "E", "D", "C", "B", "A", "S", "SS"];
+const RANK_COLORS = [
+  "#8a97a8", "#8a97a8", "#9aa7b5", "#c0ccd8", "#6cb6ff",
+  "#7fe08a", "#b98cff", "#ff9d4d", "#ffd700",
+];
+const DUNGEON_NAMES: Record<number, string> = {
+  30040: "El Forest Gate",
+  30041: "El Forest Gate",
+  30042: "El Forest Gate",
+};
+
+function rankLetter(r: number): string {
+  return RANK_LETTERS[r] ?? "?";
+}
+function rankColor(r: number): string {
+  return RANK_COLORS[r] ?? "#8a97a8";
+}
+
+function renderResult(res: KEGS_END_GAME_DUNGEON_RESULT_DATA_NOT, nick: string): void {
   showCanvas();
   const W = canvas.width;
   const H = canvas.height;
   g.fillStyle = "#10141a";
   g.fillRect(0, 0, W, H);
   g.textAlign = "center";
-  g.font = "bold 42px ui-monospace, monospace";
-  g.fillStyle = win ? "#6fe0a0" : "#ff7a7a";
-  g.fillText(win ? "CLEAR!" : "FAILED", W / 2, 120);
-  g.font = "15px ui-monospace, monospace";
+
+  // header — CLEAR/FAILED + dungeon + difficulty + clear time
+  g.font = "bold 32px ui-monospace, monospace";
+  g.fillStyle = res.m_bIsWin ? "#6fe0a0" : "#ff7a7a";
+  g.fillText(res.m_bIsWin ? "CLEAR!" : "FAILED", W / 2, 40);
+  const mm = Math.floor(res.m_nSec / 60);
+  const ss = res.m_nSec % 60;
+  g.font = "12px ui-monospace, monospace";
   g.fillStyle = "#d7e0ea";
-  g.fillText(`dungeon ${dungeonId} · ${nick}`, W / 2, 160);
+  const dName = DUNGEON_NAMES[res.m_iDungeonID] ?? `Dungeon ${res.m_iDungeonID}`;
+  g.fillText(
+    `${dName} · difficulty ${res.m_cDifficulty} · ${mm}:${String(ss).padStart(2, "0")}`,
+    W / 2, 60);
+
+  // per-unit result cards (solo → one hero card; scales to party rows)
+  const units = res.m_vecDungeonUnitInfo;
+  const top = 74;
+  const cardH = Math.min(104, (H - top - 22) / Math.max(units.length, 1));
+  units.forEach((u, i) => {
+    const y0 = top + i * cardH;
+    const y = (n: number) => y0 + n * (cardH / 4.4);
+
+    // card plate
+    g.fillStyle = i % 2 === 0 ? "rgba(24,32,44,0.9)" : "rgba(20,28,38,0.9)";
+    g.fillRect(24, y0 + 2, W - 48, cardH - 6);
+    g.strokeStyle = "#2a3442";
+    g.strokeRect(24.5, y0 + 2.5, W - 49, cardH - 7);
+
+    const name = i === 0 ? nick : `uid ${u.m_UnitUID}`;
+
+    // line 1: [MVP★] nick · Lv — big total rank at the right
+    g.textAlign = "left";
+    g.font = "bold 14px ui-monospace, monospace";
+    g.fillStyle = "#f2f6fb";
+    const mvp = u.m_bIsMVP ? "★ " : "";
+    const oldLv = levelForExp(u.m_nOldEXP).level;
+    const gained = expSum(u);
+    const newLv = levelForExp(u.m_nOldEXP + gained).level;
+    g.fillText(`${mvp}${name}   Lv.${oldLv}`, 36, y(1));
+    g.textAlign = "right";
+    g.font = "bold 26px ui-monospace, monospace";
+    g.fillStyle = rankColor(u.m_cTotalRank);
+    g.fillText(rankLetter(u.m_cTotalRank), W - 44, y(1) + 6);
+    if (u.m_bIsMVP) {
+      g.font = "bold 11px ui-monospace, monospace";
+      g.fillStyle = "#ffd700";
+      g.fillText("MVP", W - 88, y(1));
+    }
+
+    // line 2: the four sub-ranks (original: Combo/Technical/Time/Damaged)
+    g.textAlign = "left";
+    g.font = "11px ui-monospace, monospace";
+    let x = 36;
+    const subs: Array<[string, number]> = [
+      ["Combo", u.m_cComboRank],
+      ["Tech", u.m_cTechnicalRank],
+      ["Time", u.m_cTimeRank],
+      ["Dmg", u.m_cDamagedRank],
+    ];
+    for (const [label, r] of subs) {
+      g.fillStyle = "#8a97a8";
+      g.fillText(`${label}`, x, y(2));
+      const lw = g.measureText(`${label} `).width;
+      g.fillStyle = rankColor(r);
+      g.font = "bold 11px ui-monospace, monospace";
+      g.fillText(rankLetter(r), x + lw, y(2));
+      g.font = "11px ui-monospace, monospace";
+      x += lw + 14;
+    }
+    if (u.m_bIsDie) {
+      g.fillStyle = "#ff7a7a";
+      g.fillText("· DIED", x, y(2));
+    }
+
+    // line 3: raw scores + kills
+    g.fillStyle = "#d7e0ea";
+    g.fillText(
+      `Total ${u.m_nTotalScore} · Combo ${u.m_nComboScore} · Tech ${u.m_nTechnicalScore} · Taken ${u.m_nDamaged} · Kills ${u.m_nKillNPCNum}`,
+      36, y(3));
+
+    // line 4: EXP parts + level-up
+    g.fillStyle = "#ffe680";
+    const parts = [
+      u.m_nEXP > 0 ? `kill ${u.m_nEXP}` : null,
+      u.m_nPartyBonusEXP > 0 ? `party ${u.m_nPartyBonusEXP}` : null,
+      u.m_nClearBonusEXP > 0 ? `clear ${u.m_nClearBonusEXP}` : null,
+      u.m_nRankBonusEXP > 0 ? `rank ${u.m_nRankBonusEXP}` : null,
+      u.m_nMvpBonusEXP > 0 ? `mvp ${u.m_nMvpBonusEXP}` : null,
+    ].filter((s): s is string => s !== null);
+    let line = `EXP +${gained} (${u.m_nOldEXP} → ${u.m_nOldEXP + gained})`;
+    if (parts.length > 0) line += `  [${parts.join(" + ")}]`;
+    if (newLv > oldLv) line += `   ★ LEVEL UP → Lv.${newLv}`;
+    g.fillText(line, 36, y(4));
+  });
+
+  // footer — provenance note (kept from the C3 placeholder)
+  g.textAlign = "center";
+  g.font = "10px ui-monospace, monospace";
   g.fillStyle = "#8a97a8";
-  g.fillText("result placeholder (C3) — dungeon_clear row upserted server-side", W / 2, 196);
+  g.fillText(
+    "data = RESULT_DATA payload · dungeon_clear row upserted server-side",
+    W / 2, H - 8);
+
+  lastRender = () => renderResult(res, nick);
+}
+
+/** total EXP gained across the run (base+party granted live, bonuses at
+ *  settlement — Settle::ExpParts::Sum over every component present). */
+function expSum(u: KDungeonUnitResultInfo): number {
+  return u.m_nEXP + u.m_nPartyBonusEXP + u.m_nClearBonusEXP +
+    u.m_nRankBonusEXP + u.m_nMvpBonusEXP + u.m_nGameBangBonusEXP +
+    u.m_nPremiumBonusEXP + u.m_nEventEXP + u.m_nChannelBonusEXP;
 }
 
 
@@ -883,7 +1032,11 @@ async function runDungeon(client: GameClient, nick: string): Promise<void> {
   check("RESULT_DATA 30040 / 1 unit",
     resNot.m_iDungeonID === 30040 && resNot.m_vecDungeonUnitInfo.length === 1,
     `dungeon=${resNot.m_iDungeonID}`);
-  renderResult(30040, resNot.m_bIsWin, nick);
+  const u0 = resNot.m_vecDungeonUnitInfo[0];
+  check("RESULT payload: ranks + EXP parts present",
+    !!u0 && u0.m_cTotalRank >= 1 && expSum(u0) >= 0,
+    u0 ? `rank=${u0.m_cTotalRank} exp+${expSum(u0)}` : "no unit");
+  renderResult(resNot, nick);
 
   // result state machine → back to room WAIT
   client.sendEvent(ID.EGS_STATE_CHANGE_RESULT_REQ, payloadOf((w) =>
@@ -947,6 +1100,7 @@ async function openSession(id: string): Promise<Session> {
   ws.onmessage = (ev) => client.feed(new Uint8Array(ev.data as ArrayBuffer));
   // async NOTs (invites, party/trade broadcasts) drive the P5 UI
   client.onUnmatched((ev) => {
+    dispatchResult(s, ev);
     dispatchP5(s, ev);
     dispatchField(s, ev);
   });
