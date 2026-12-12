@@ -188,6 +188,13 @@ run) — the protocol and state machine are the contract; art is data.
   fail-fast) + 2 KPacketOK typedefs found only under
   `Common/OnlyGlobal/Packet/`. Blocking-unanswered now down to ~129
   (mostly guild/cash/post/wedding/out-of-scope features).
+- A1 Tier E: 39 more ACK stubs (room lobby, friends/social, skill
+  pages, crafting/enchant family, wish list, ranking) with exe-verified
+  field orders — two packets have REVERSED field order vs our habit
+  (PVP_ROOM_NAME wstr-first, PVP_ROOM_PUBLIC bPublic-first) and
+  CREATE_TC_ROOM fails fast. Blocking-unanswered now **90**, all in
+  out-of-scope feature islands (guild/cash/post/wedding/square/
+  battlefield/messenger/pet/riding/personal-shop/admin/second-PW).
 - C6 `recvUntil` semantics changed: with no `onUnmatched` dispatcher a
   skipped packet is re-queued (tail) + one macrotask yield per skip instead
   of being dropped, and a timed-out `recvEvent` removes its waiter. e2e

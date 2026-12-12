@@ -817,12 +817,330 @@ bool Session::TryA1StubAck( const KEvent& ev )
         SendEvent( out );
         return true;
     }
+
     case EGS_2014_EVENT_MISSION_COMPLETE_REQ:
     {
         KPacketOK ack{};
         KEvent out;
         out.SetData( PI_GS_USER, nullptr,
                      EGS_2014_EVENT_MISSION_COMPLETE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+
+    // ---- Tier E: room-lobby / social / skill-page / crafting / ranking
+    //         (wire8.h, exe chains; success-empty unless noted) ----
+    case EGS_CHANGE_TEAM_REQ:   // room team change
+    {
+        KEGS_CHANGE_TEAM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_TEAM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_PVP_REMATCH_REQ:   // pvp rematch
+    {
+        KEGS_PVP_REMATCH_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_PVP_REMATCH_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHANGE_SLOT_OPEN_REQ:   // room slot open
+    {
+        KEGS_CHANGE_SLOT_OPEN_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_SLOT_OPEN_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHANGE_PVP_ROOM_NAME_REQ:   // wstr first per exe
+    {
+        KEGS_CHANGE_PVP_ROOM_NAME_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_PVP_ROOM_NAME_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHANGE_PVP_ROOM_PUBLIC_REQ:   // bPublic first per exe
+    {
+        KEGS_CHANGE_PVP_ROOM_PUBLIC_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_PVP_ROOM_PUBLIC_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_USE_MEGAPHONE_REQ:   // empty vec
+    {
+        KEGS_USE_MEGAPHONE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_USE_MEGAPHONE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_REQUEST_FRIEND_REQ:   // friend request
+    {
+        KEGS_REQUEST_FRIEND_ACK ack{};
+        ack.m_iUnitUID = 0;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_REQUEST_FRIEND_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ACCEPT_FRIEND_REQ:   // friend accept
+    {
+        KEGS_ACCEPT_FRIEND_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ACCEPT_FRIEND_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_DELETE_FRIEND_REQ:   // friend delete
+    {
+        KEGS_DELETE_FRIEND_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_DELETE_FRIEND_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_DENY_FRIEND_REQ:   // friend deny
+    {
+        KEGS_DENY_FRIEND_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_DENY_FRIEND_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_UPDATE_COMMUNITY_OPTION_REQ:   // deny options echo zeros
+    {
+        KEGS_UPDATE_COMMUNITY_OPTION_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_UPDATE_COMMUNITY_OPTION_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_COMMUNITY_USER_LIST_REQ:   // empty list (paging 0)
+    {
+        KEGS_COMMUNITY_USER_LIST_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_COMMUNITY_USER_LIST_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_TUTORIAL_STUDENT_LIST_REQ:   // empty list
+    {
+        KEGS_TUTORIAL_STUDENT_LIST_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_TUTORIAL_STUDENT_LIST_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_RESET_SKILL_REQ:   // skill reset
+    {
+        KEGS_RESET_SKILL_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_RESET_SKILL_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_EXPAND_SKILL_PAGE_REQ:   // skill page expand
+    {
+        KEGS_EXPAND_SKILL_PAGE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_EXPAND_SKILL_PAGE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_DECIDE_TO_USE_THIS_SKILL_PAGE_REQ:   // skill page decide
+    {
+        KEGS_DECIDE_TO_USE_THIS_SKILL_PAGE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_DECIDE_TO_USE_THIS_SKILL_PAGE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_GET_NEXT_SKILL_PAGE_ED_REQ:   // = GET_NEXT_BANK_ED {iOK,iED}
+    {
+        KEGS_GET_NEXT_SKILL_PAGE_ED_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_NEXT_SKILL_PAGE_ED_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_REG_SKILL_NOTE_MEMO_REQ:   // skill note memo
+    {
+        KEGS_REG_SKILL_NOTE_MEMO_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_REG_SKILL_NOTE_MEMO_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ENCHANT_ITEM_REQ:   // enchant
+    {
+        KEGS_ENCHANT_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ENCHANT_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_SOCKET_ITEM_REQ:   // socket
+    {
+        KEGS_SOCKET_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_SOCKET_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_IDENTIFY_ITEM_REQ:   // identify
+    {
+        KEGS_IDENTIFY_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_IDENTIFY_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_SEAL_ITEM_REQ:   // seal
+    {
+        KEGS_SEAL_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_SEAL_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_UNSEAL_ITEM_REQ:   // unseal = SEAL typedef
+    {
+        KEGS_UNSEAL_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_UNSEAL_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_RESOLVE_ITEM_REQ:   // resolve
+    {
+        KEGS_RESOLVE_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_RESOLVE_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ITEM_EVALUATE_REQ:   // evaluate
+    {
+        KEGS_ITEM_EVALUATE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ITEM_EVALUATE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_RESTORE_ITEM_REQ:   // restore
+    {
+        KEGS_RESTORE_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_RESTORE_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_RESTORE_ITEM_EVALUATE_REQ:   // restore evaluate
+    {
+        KEGS_RESTORE_ITEM_EVALUATE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_RESTORE_ITEM_EVALUATE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ITEM_EXTRACT_REQ:   // extract (vec before map)
+    {
+        KEGS_ITEM_EXTRACT_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ITEM_EXTRACT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ITEM_MANUFACTURE_REQ:   // manufacture (map, iED, vec)
+    {
+        KEGS_ITEM_MANUFACTURE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ITEM_MANUFACTURE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ITEM_CONVERT_REQ:   // convert
+    {
+        KEGS_ITEM_CONVERT_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ITEM_CONVERT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ATTRIB_ENCHANT_ITEM_REQ:   // attrib enchant
+    {
+        KEGS_ATTRIB_ENCHANT_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ATTRIB_ENCHANT_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ATTRIB_ATTACH_ITEM_REQ:   // attrib attach
+    {
+        KEGS_ATTRIB_ATTACH_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ATTRIB_ATTACH_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ENCHANT_ATTACH_ITEM_REQ:   // enchant attach
+    {
+        KEGS_ENCHANT_ATTACH_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ENCHANT_ATTACH_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_SOCKET_EXPAND_ITEM_REQ:   // socket expand
+    {
+        KEGS_SOCKET_EXPAND_ITEM_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_SOCKET_EXPAND_ITEM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_GET_WISH_LIST_REQ:   // wish list (map only, no iOK)
+    {
+        KEGS_GET_WISH_LIST_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_WISH_LIST_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_MODIFY_WISH_LIST_REQ:   // wish modify
+    {
+        KEGS_MODIFY_WISH_LIST_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_MODIFY_WISH_LIST_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_GET_RANKING_INFO_REQ:   // ranking (no iOK, 6 empty vecs)
+    {
+        KEGS_GET_RANKING_INFO_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_GET_RANKING_INFO_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CREATE_TC_ROOM_REQ:   // TC room create FAIL
+    {
+        KEGS_CREATE_TC_ROOM_ACK ack{};
+        ack.m_iOK = 1;   // fail-fast: no TC room backend
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CREATE_TC_ROOM_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_END_TC_GAME_REQ:   // TC game end
+    {
+        KEGS_END_TC_GAME_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_END_TC_GAME_ACK, ack );
         SendEvent( out );
         return true;
     }

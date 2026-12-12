@@ -532,3 +532,353 @@ SERIALIZE_DEFINE_TAG( KEGS_2013_EVENT_MISSION_COMPLETE_ACK, eTAG_USERCLASS );
 // KPacketOK typedefs found only in Common/OnlyGlobal/Packet/*.h
 using KEGS_START_CHECK_POWER_ACK = KPacketOK;
 using KEGS_2014_EVENT_MISSION_COMPLETE_ACK = KPacketOK;
+
+// ---- Tier E: room-lobby / social / skill-page / crafting / ranking ----
+// Chains verified vs x2.exe; success-empty unless noted.
+
+struct KEGS_UPDATE_COMMUNITY_OPTION_ACK
+{
+    int          m_iOK;
+    KDenyOptions m_kDenyOptions;
+};
+SERIALIZE_DEFINE_TAG( KEGS_UPDATE_COMMUNITY_OPTION_ACK, eTAG_USERCLASS );
+
+struct KCommunityUserInfo               // CommonPacket.h:6174 (ED_MONITORING on)
+{
+    UidType      m_iUnitUID;
+    std::wstring m_wstrNickName;
+    char         m_cUnitClass;
+    unsigned char m_ucLevel;
+    char         m_cState;
+    UidType      m_iStateCode;
+    UidType      m_iRoomUID;
+    int          m_iED;
+};
+SERIALIZE_DEFINE_TAG( KCommunityUserInfo, eTAG_USERCLASS );
+
+struct KEGS_COMMUNITY_USER_LIST_ACK
+{
+    int                              m_iOK;
+    uint32_t                         m_uiTotalPage;
+    uint32_t                         m_uiViewPage;
+    std::vector< KCommunityUserInfo > m_vecUserList;
+};
+SERIALIZE_DEFINE_TAG( KEGS_COMMUNITY_USER_LIST_ACK, eTAG_USERCLASS );
+
+struct KEGS_TUTORIAL_STUDENT_LIST_ACK
+{
+    int                               m_iOK;
+    int                               m_iTotalPage;
+    int                               m_iViewPage;
+    std::vector< KTutorialUnitInfo >  m_vecTutorialStudentList;
+};
+SERIALIZE_DEFINE_TAG( KEGS_TUTORIAL_STUDENT_LIST_ACK, eTAG_USERCLASS );
+
+struct KEGS_CHANGE_TEAM_ACK { int m_iOK; };
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_TEAM_ACK, eTAG_USERCLASS );
+struct KEGS_PVP_REMATCH_ACK { int m_iOK; };
+SERIALIZE_DEFINE_TAG( KEGS_PVP_REMATCH_ACK, eTAG_USERCLASS );
+struct KEGS_CHANGE_SLOT_OPEN_ACK { int m_iOK; };
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_SLOT_OPEN_ACK, eTAG_USERCLASS );
+
+// exe order: wstr first, then iOK
+struct KEGS_CHANGE_PVP_ROOM_NAME_ACK
+{
+    std::wstring m_wstrRoomName;
+    int          m_iOK;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_PVP_ROOM_NAME_ACK, eTAG_USERCLASS );
+
+// exe order: bPublic first, then iOK
+struct KEGS_CHANGE_PVP_ROOM_PUBLIC_ACK
+{
+    bool m_bPublic;
+    int  m_iOK;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHANGE_PVP_ROOM_PUBLIC_ACK, eTAG_USERCLASS );
+
+struct KEGS_USE_MEGAPHONE_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_USE_MEGAPHONE_ACK, eTAG_USERCLASS );
+
+struct KEGS_REQUEST_FRIEND_ACK
+{
+    int          m_iOK;
+    UidType      m_iUnitUID;
+    std::wstring m_wstrNickName;
+};
+SERIALIZE_DEFINE_TAG( KEGS_REQUEST_FRIEND_ACK, eTAG_USERCLASS );
+struct KEGS_ACCEPT_FRIEND_ACK { int m_iOK; UidType m_iUnitUID; };
+SERIALIZE_DEFINE_TAG( KEGS_ACCEPT_FRIEND_ACK, eTAG_USERCLASS );
+struct KEGS_DELETE_FRIEND_ACK { int m_iOK; UidType m_iUnitUID; };
+SERIALIZE_DEFINE_TAG( KEGS_DELETE_FRIEND_ACK, eTAG_USERCLASS );
+struct KEGS_DENY_FRIEND_ACK { int m_iOK; UidType m_iUnitUID; };
+SERIALIZE_DEFINE_TAG( KEGS_DENY_FRIEND_ACK, eTAG_USERCLASS );
+
+struct KEGS_RESET_SKILL_ACK
+{
+    int                        m_iOK;
+    int                        m_iActiveSkillPageNumber;
+    int                        m_iDelSkillID;
+    int                        m_iSPoint;
+    int                        m_iCSPoint;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_RESET_SKILL_ACK, eTAG_USERCLASS );
+
+struct KEGS_EXPAND_SKILL_PAGE_ACK
+{
+    int                        m_iOK;
+    int                        m_iED;
+    int                        m_iTheNumberOfSkillPagesAvailable;
+    int                        m_iSPointAvailable;
+    int                        m_iCSPointAvailable;
+    std::vector< int >         m_vecSkillListLearned;
+    std::vector< short >       m_vecUnsealedSkillID;
+    bool                       m_bPayWithED;
+};
+SERIALIZE_DEFINE_TAG( KEGS_EXPAND_SKILL_PAGE_ACK, eTAG_USERCLASS );
+
+struct KEGS_DECIDE_TO_USE_THIS_SKILL_PAGE_ACK
+{
+    int                 m_iOK;
+    int                 m_iSkillPagesNumberDecidedToUse;
+    int                 m_iSPointAvailable;
+    int                 m_iCSPointAvailable;
+    KUserSkillPageData  m_kUserSkillPageData;
+};
+SERIALIZE_DEFINE_TAG( KEGS_DECIDE_TO_USE_THIS_SKILL_PAGE_ACK, eTAG_USERCLASS );
+
+// = KEGS_GET_NEXT_BANK_ED_ACK (ClientPacket.h:10833 typedef)
+struct KEGS_GET_NEXT_SKILL_PAGE_ED_ACK
+{
+    int m_iOK;
+    int m_iED;
+};
+SERIALIZE_DEFINE_TAG( KEGS_GET_NEXT_SKILL_PAGE_ED_ACK, eTAG_USERCLASS );
+
+struct KEGS_REG_SKILL_NOTE_MEMO_ACK
+{
+    int                        m_iOK;
+    char                       m_cSkillNotePageNum;
+    int                        m_iMemoID;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+    std::vector< int >         m_vecSkillNote;
+};
+SERIALIZE_DEFINE_TAG( KEGS_REG_SKILL_NOTE_MEMO_ACK, eTAG_USERCLASS );
+
+struct KEGS_ENCHANT_ITEM_ACK
+{
+    int                        m_iOK;
+    int                        m_iED;
+    int                        m_iEnchantResult;
+    UidType                    m_iEnchantedItemUID;
+    int                        m_iEnchantedItemID;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ENCHANT_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_SOCKET_ITEM_ACK
+{
+    int                        m_iOK;
+    int                        m_iED;
+    UidType                    m_iItemUID;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SOCKET_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_IDENTIFY_ITEM_ACK
+{
+    int                        m_iOK;
+    std::map< int, int >       m_mapInsertedItem;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_IDENTIFY_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_SEAL_ITEM_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SEAL_ITEM_ACK, eTAG_USERCLASS );
+using KEGS_UNSEAL_ITEM_ACK = KEGS_SEAL_ITEM_ACK;   // ClientPacket.h:5609
+
+struct KEGS_RESOLVE_ITEM_ACK
+{
+    int                        m_iOK;
+    bool                       m_bJackpot;
+    std::map< int, int >       m_mapInsertedItem;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_RESOLVE_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_ITEM_EVALUATE_ACK
+{
+    int                        m_iOK;
+    int                        m_iED;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ITEM_EVALUATE_ACK, eTAG_USERCLASS );
+
+struct KEGS_RESTORE_ITEM_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_RESTORE_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_RESTORE_ITEM_EVALUATE_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_RESTORE_ITEM_EVALUATE_ACK, eTAG_USERCLASS );
+
+// exe order: vec BEFORE map
+struct KEGS_ITEM_EXTRACT_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+    std::map< int, int >       m_mapInsertedItem;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ITEM_EXTRACT_ACK, eTAG_USERCLASS );
+
+// exe order: map, iED, vec
+struct KEGS_ITEM_MANUFACTURE_ACK
+{
+    int                        m_iOK;
+    std::map< int, int >       m_mapInsertedItem;
+    int                        m_iED;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ITEM_MANUFACTURE_ACK, eTAG_USERCLASS );
+
+struct KEGS_ITEM_CONVERT_ACK
+{
+    int                        m_iOK;
+    int                        m_iED;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ITEM_CONVERT_ACK, eTAG_USERCLASS );
+
+struct KEGS_ATTRIB_ENCHANT_ITEM_ACK
+{
+    int                        m_iOK;
+    int                        m_iED;
+    UidType                    m_iEnchantedItemUID;
+    int                        m_iEnchantedItemID;
+    char                       m_cAttribEnchantSlotNo;
+    char                       m_cAttribEnchantID;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ATTRIB_ENCHANT_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_ATTRIB_ATTACH_ITEM_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ATTRIB_ATTACH_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_ENCHANT_ATTACH_ITEM_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ENCHANT_ATTACH_ITEM_ACK, eTAG_USERCLASS );
+
+struct KEGS_SOCKET_EXPAND_ITEM_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecUpdatedInventorySlot;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SOCKET_EXPAND_ITEM_ACK, eTAG_USERCLASS );
+
+// no iOK in the exe chain
+struct KEGS_GET_WISH_LIST_ACK
+{
+    std::map< int, int >       m_mapWishList;
+};
+SERIALIZE_DEFINE_TAG( KEGS_GET_WISH_LIST_ACK, eTAG_USERCLASS );
+
+struct KEGS_MODIFY_WISH_LIST_ACK
+{
+    int                        m_iOK;
+    std::vector< int >         m_vecWishListItemID;
+    bool                       m_bIsDelete;
+};
+SERIALIZE_DEFINE_TAG( KEGS_MODIFY_WISH_LIST_ACK, eTAG_USERCLASS );
+
+// ranking elements (wire3.h supplies KHenirRankingInfo -- 8 fields,
+// HENIR_RENEWAL_2013 off in the exe; vectors stay empty in the stub)
+struct KDungeonRankingInfo
+{
+    int          m_iRank;
+    UidType      m_iUnitUID;
+    std::wstring m_wstrNickName;
+    char         m_cUnitClass;
+    unsigned char m_ucLevel;
+    int          m_iEXP;
+};
+SERIALIZE_DEFINE_TAG( KDungeonRankingInfo, eTAG_USERCLASS );
+
+struct KPvpRankingInfo
+{
+    int          m_iRank;
+    UidType      m_iUnitUID;
+    std::wstring m_wstrNickName;
+    char         m_cUnitClass;
+    unsigned char m_ucLevel;
+    char         m_cRank;       // SEASON2 branch
+    int          m_iRPoint;
+    int          m_iWin;
+};
+SERIALIZE_DEFINE_TAG( KPvpRankingInfo, eTAG_USERCLASS );
+
+// no iOK in the exe chain
+struct KEGS_GET_RANKING_INFO_ACK
+{
+    int          m_iRankingType;
+    uint32_t     m_uiViewPage;
+    uint32_t     m_uiTotalPage;
+    std::vector< KHenirRankingInfo >   m_vecHenirRankingPage;
+    std::vector< KDungeonRankingInfo > m_vecDungeonRankingPage;
+    std::vector< KPvpRankingInfo >     m_vecPvpRankingPage;
+    std::vector< KHenirRankingInfo >   m_vecMyHenirRanking;
+    std::vector< KDungeonRankingInfo > m_vecMyDungeonRanking;
+    std::vector< KPvpRankingInfo >     m_vecMyPvpRanking;
+};
+SERIALIZE_DEFINE_TAG( KEGS_GET_RANKING_INFO_ACK, eTAG_USERCLASS );
+
+// KTCInfo (CommonPacket.h:1799) -- CREATE_TC_ROOM replies fail-fast
+// (iOK=1): a phantom TC room would desync the room FSM.
+struct KTCInfo
+{
+    int          m_iTCID;
+    int          m_iDungeonID;
+    UidType      m_RoomUID;
+    char         m_cRoomType;
+    std::wstring m_wstrUDPRelayIP;
+    uint16_t     m_usUDPRelayPort;
+    float        m_fPlayTime;
+};
+SERIALIZE_DEFINE_TAG( KTCInfo, eTAG_USERCLASS );
+
+struct KEGS_CREATE_TC_ROOM_ACK
+{
+    int            m_iOK;
+    KTCInfo        m_kTCInfo;
+    KRoomUserInfo  m_kRoomUserInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CREATE_TC_ROOM_ACK, eTAG_USERCLASS );
+
+struct KEGS_END_TC_GAME_ACK
+{
+    int      m_iOK;
+    bool     m_bIsSuccess;
+    KUnitInfo m_kUnitInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_END_TC_GAME_ACK, eTAG_USERCLASS );

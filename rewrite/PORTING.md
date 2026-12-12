@@ -730,6 +730,26 @@ desync the room FSM), `BUY_ED_ITEM`/`SELL_ED_ITEM`/`CHECK_BALANCE`
 Convention: iOK=0 success-empty (single-player tolerates the missing
 server mutation until the next inventory sync).
 
+**Tier E (2026-12-11, fourth dispatch pass) — 39 more flows:** room
+lobby (CHANGE_TEAM/PVP_REMATCH/CHANGE_SLOT_OPEN,
+CHANGE_PVP_ROOM_NAME = `[wstr][iOK]` and CHANGE_PVP_ROOM_PUBLIC =
+`[bPublic][iOK]` — both field-reversed vs our habit, CREATE_TC_ROOM
+**fail-fast iOK=1** + END_TC_GAME), social (REQUEST/ACCEPT/DELETE/DENY
+_FRIEND, USE_MEGAPHONE, UPDATE_COMMUNITY_OPTION with the 6-char
+KDenyOptions, COMMUNITY_USER_LIST with 8-field KCommunityUserInfo
+incl. ED_MONITORING, TUTORIAL_STUDENT_LIST with wire3's
+KTutorialUnitInfo), skill pages (RESET_SKILL, EXPAND_SKILL_PAGE,
+DECIDE_TO_USE_THIS_SKILL_PAGE nesting wire3's KUserSkillPageData,
+GET_NEXT_SKILL_PAGE_ED = `{iOK,iED}` via the GET_NEXT_BANK_ED typedef,
+REG_SKILL_NOTE_MEMO), crafting (ENCHANT/SOCKET/IDENTIFY/SEAL+UNSEAL
+typedef/RESOLVE/EVALUATE/RESTORE/EXTRACT[v before map]/MANUFACTURE
+[map,iED,vec]/CONVERT/ATTRIB_ENCHANT/ATTRIB_ATTACH/ENCHANT_ATTACH/
+SOCKET_EXPAND), wish list (GET = map only, no iOK), ranking
+(GET_RANKING_INFO: no iOK, 6 empty vecs; wire3's KHenirRankingInfo is
+the exe-correct 8-field version — HENIR_RENEWAL_2013 off).
+Reused wire3's existing KDenyOptions/KTutorialUnitInfo/
+KHenirRankingInfo instead of redefining (build caught the dupes).
+
 **EGS_CHAT_REQ relay (real feature, not a stub):** `HandleChat` parses
 `[cChatType][cRoomChatType][ToUID][recvNick][msg]`, broadcasts
 `EGS_CHAT_NOT` (7-field layout from ClientPacket.h:709): CPT_TOTAL ->

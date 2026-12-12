@@ -801,3 +801,683 @@ SERIALIZE_DEFINE_GET( KEGS_2013_EVENT_MISSION_COMPLETE_ACK, obj, ks )
     ;
 }
 
+SERIALIZE_DEFINE_PUT( KEGS_UPDATE_COMMUNITY_OPTION_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_kDenyOptions )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_UPDATE_COMMUNITY_OPTION_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_kDenyOptions )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KCommunityUserInfo, obj, ks )
+{
+    return ks.Put( obj. m_iUnitUID )
+        && ks.Put( obj. m_wstrNickName )
+        && ks.Put( obj. m_cUnitClass )
+        && ks.Put( obj. m_ucLevel )
+        && ks.Put( obj. m_cState )
+        && ks.Put( obj. m_iStateCode )
+        && ks.Put( obj. m_iRoomUID )
+        && ks.Put( obj. m_iED )
+    ;
+}
+SERIALIZE_DEFINE_GET( KCommunityUserInfo, obj, ks )
+{
+    return ks.Get( obj. m_iUnitUID )
+        && ks.Get( obj. m_wstrNickName )
+        && ks.Get( obj. m_cUnitClass )
+        && ks.Get( obj. m_ucLevel )
+        && ks.Get( obj. m_cState )
+        && ks.Get( obj. m_iStateCode )
+        && ks.Get( obj. m_iRoomUID )
+        && ks.Get( obj. m_iED )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_COMMUNITY_USER_LIST_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_uiTotalPage )
+        && ks.Put( obj. m_uiViewPage )
+        && ks.Put( obj. m_vecUserList )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_COMMUNITY_USER_LIST_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_uiTotalPage )
+        && ks.Get( obj. m_uiViewPage )
+        && ks.Get( obj. m_vecUserList )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_TUTORIAL_STUDENT_LIST_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iTotalPage )
+        && ks.Put( obj. m_iViewPage )
+        && ks.Put( obj. m_vecTutorialStudentList )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_TUTORIAL_STUDENT_LIST_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iTotalPage )
+        && ks.Get( obj. m_iViewPage )
+        && ks.Get( obj. m_vecTutorialStudentList )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHANGE_TEAM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHANGE_TEAM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_PVP_REMATCH_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_PVP_REMATCH_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHANGE_SLOT_OPEN_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHANGE_SLOT_OPEN_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHANGE_PVP_ROOM_NAME_ACK, obj, ks )
+{
+    return ks.Put( obj. m_wstrRoomName )
+        && ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHANGE_PVP_ROOM_NAME_ACK, obj, ks )
+{
+    return ks.Get( obj. m_wstrRoomName )
+        && ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHANGE_PVP_ROOM_PUBLIC_ACK, obj, ks )
+{
+    return ks.Put( obj. m_bPublic )
+        && ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHANGE_PVP_ROOM_PUBLIC_ACK, obj, ks )
+{
+    return ks.Get( obj. m_bPublic )
+        && ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_USE_MEGAPHONE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_USE_MEGAPHONE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_REQUEST_FRIEND_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iUnitUID )
+        && ks.Put( obj. m_wstrNickName )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_REQUEST_FRIEND_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iUnitUID )
+        && ks.Get( obj. m_wstrNickName )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ACCEPT_FRIEND_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iUnitUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ACCEPT_FRIEND_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iUnitUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_DELETE_FRIEND_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iUnitUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_DELETE_FRIEND_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iUnitUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_DENY_FRIEND_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iUnitUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_DENY_FRIEND_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iUnitUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_RESET_SKILL_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iActiveSkillPageNumber )
+        && ks.Put( obj. m_iDelSkillID )
+        && ks.Put( obj. m_iSPoint )
+        && ks.Put( obj. m_iCSPoint )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_RESET_SKILL_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iActiveSkillPageNumber )
+        && ks.Get( obj. m_iDelSkillID )
+        && ks.Get( obj. m_iSPoint )
+        && ks.Get( obj. m_iCSPoint )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_EXPAND_SKILL_PAGE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_iTheNumberOfSkillPagesAvailable )
+        && ks.Put( obj. m_iSPointAvailable )
+        && ks.Put( obj. m_iCSPointAvailable )
+        && ks.Put( obj. m_vecSkillListLearned )
+        && ks.Put( obj. m_vecUnsealedSkillID )
+        && ks.Put( obj. m_bPayWithED )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_EXPAND_SKILL_PAGE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_iTheNumberOfSkillPagesAvailable )
+        && ks.Get( obj. m_iSPointAvailable )
+        && ks.Get( obj. m_iCSPointAvailable )
+        && ks.Get( obj. m_vecSkillListLearned )
+        && ks.Get( obj. m_vecUnsealedSkillID )
+        && ks.Get( obj. m_bPayWithED )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_DECIDE_TO_USE_THIS_SKILL_PAGE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iSkillPagesNumberDecidedToUse )
+        && ks.Put( obj. m_iSPointAvailable )
+        && ks.Put( obj. m_iCSPointAvailable )
+        && ks.Put( obj. m_kUserSkillPageData )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_DECIDE_TO_USE_THIS_SKILL_PAGE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iSkillPagesNumberDecidedToUse )
+        && ks.Get( obj. m_iSPointAvailable )
+        && ks.Get( obj. m_iCSPointAvailable )
+        && ks.Get( obj. m_kUserSkillPageData )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_GET_NEXT_SKILL_PAGE_ED_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_NEXT_SKILL_PAGE_ED_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_REG_SKILL_NOTE_MEMO_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_cSkillNotePageNum )
+        && ks.Put( obj. m_iMemoID )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+        && ks.Put( obj. m_vecSkillNote )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_REG_SKILL_NOTE_MEMO_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_cSkillNotePageNum )
+        && ks.Get( obj. m_iMemoID )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+        && ks.Get( obj. m_vecSkillNote )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ENCHANT_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_iEnchantResult )
+        && ks.Put( obj. m_iEnchantedItemUID )
+        && ks.Put( obj. m_iEnchantedItemID )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ENCHANT_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_iEnchantResult )
+        && ks.Get( obj. m_iEnchantedItemUID )
+        && ks.Get( obj. m_iEnchantedItemID )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_SOCKET_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_iItemUID )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SOCKET_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_iItemUID )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_IDENTIFY_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_mapInsertedItem )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_IDENTIFY_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_mapInsertedItem )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_SEAL_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SEAL_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_RESOLVE_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_bJackpot )
+        && ks.Put( obj. m_mapInsertedItem )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_RESOLVE_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_bJackpot )
+        && ks.Get( obj. m_mapInsertedItem )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ITEM_EVALUATE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ITEM_EVALUATE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_RESTORE_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_RESTORE_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_RESTORE_ITEM_EVALUATE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_RESTORE_ITEM_EVALUATE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ITEM_EXTRACT_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+        && ks.Put( obj. m_mapInsertedItem )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ITEM_EXTRACT_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+        && ks.Get( obj. m_mapInsertedItem )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ITEM_MANUFACTURE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_mapInsertedItem )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ITEM_MANUFACTURE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_mapInsertedItem )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ITEM_CONVERT_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ITEM_CONVERT_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ATTRIB_ENCHANT_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iED )
+        && ks.Put( obj. m_iEnchantedItemUID )
+        && ks.Put( obj. m_iEnchantedItemID )
+        && ks.Put( obj. m_cAttribEnchantSlotNo )
+        && ks.Put( obj. m_cAttribEnchantID )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ATTRIB_ENCHANT_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iED )
+        && ks.Get( obj. m_iEnchantedItemUID )
+        && ks.Get( obj. m_iEnchantedItemID )
+        && ks.Get( obj. m_cAttribEnchantSlotNo )
+        && ks.Get( obj. m_cAttribEnchantID )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ATTRIB_ATTACH_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ATTRIB_ATTACH_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ENCHANT_ATTACH_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ENCHANT_ATTACH_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_SOCKET_EXPAND_ITEM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecUpdatedInventorySlot )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SOCKET_EXPAND_ITEM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecUpdatedInventorySlot )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_GET_WISH_LIST_ACK, obj, ks )
+{
+    return ks.Put( obj. m_mapWishList )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_WISH_LIST_ACK, obj, ks )
+{
+    return ks.Get( obj. m_mapWishList )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_MODIFY_WISH_LIST_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecWishListItemID )
+        && ks.Put( obj. m_bIsDelete )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_MODIFY_WISH_LIST_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecWishListItemID )
+        && ks.Get( obj. m_bIsDelete )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KDungeonRankingInfo, obj, ks )
+{
+    return ks.Put( obj. m_iRank )
+        && ks.Put( obj. m_iUnitUID )
+        && ks.Put( obj. m_wstrNickName )
+        && ks.Put( obj. m_cUnitClass )
+        && ks.Put( obj. m_ucLevel )
+        && ks.Put( obj. m_iEXP )
+    ;
+}
+SERIALIZE_DEFINE_GET( KDungeonRankingInfo, obj, ks )
+{
+    return ks.Get( obj. m_iRank )
+        && ks.Get( obj. m_iUnitUID )
+        && ks.Get( obj. m_wstrNickName )
+        && ks.Get( obj. m_cUnitClass )
+        && ks.Get( obj. m_ucLevel )
+        && ks.Get( obj. m_iEXP )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KPvpRankingInfo, obj, ks )
+{
+    return ks.Put( obj. m_iRank )
+        && ks.Put( obj. m_iUnitUID )
+        && ks.Put( obj. m_wstrNickName )
+        && ks.Put( obj. m_cUnitClass )
+        && ks.Put( obj. m_ucLevel )
+        && ks.Put( obj. m_cRank )
+        && ks.Put( obj. m_iRPoint )
+        && ks.Put( obj. m_iWin )
+    ;
+}
+SERIALIZE_DEFINE_GET( KPvpRankingInfo, obj, ks )
+{
+    return ks.Get( obj. m_iRank )
+        && ks.Get( obj. m_iUnitUID )
+        && ks.Get( obj. m_wstrNickName )
+        && ks.Get( obj. m_cUnitClass )
+        && ks.Get( obj. m_ucLevel )
+        && ks.Get( obj. m_cRank )
+        && ks.Get( obj. m_iRPoint )
+        && ks.Get( obj. m_iWin )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_GET_RANKING_INFO_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iRankingType )
+        && ks.Put( obj. m_uiViewPage )
+        && ks.Put( obj. m_uiTotalPage )
+        && ks.Put( obj. m_vecHenirRankingPage )
+        && ks.Put( obj. m_vecDungeonRankingPage )
+        && ks.Put( obj. m_vecPvpRankingPage )
+        && ks.Put( obj. m_vecMyHenirRanking )
+        && ks.Put( obj. m_vecMyDungeonRanking )
+        && ks.Put( obj. m_vecMyPvpRanking )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_RANKING_INFO_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iRankingType )
+        && ks.Get( obj. m_uiViewPage )
+        && ks.Get( obj. m_uiTotalPage )
+        && ks.Get( obj. m_vecHenirRankingPage )
+        && ks.Get( obj. m_vecDungeonRankingPage )
+        && ks.Get( obj. m_vecPvpRankingPage )
+        && ks.Get( obj. m_vecMyHenirRanking )
+        && ks.Get( obj. m_vecMyDungeonRanking )
+        && ks.Get( obj. m_vecMyPvpRanking )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KTCInfo, obj, ks )
+{
+    return ks.Put( obj. m_iTCID )
+        && ks.Put( obj. m_iDungeonID )
+        && ks.Put( obj. m_RoomUID )
+        && ks.Put( obj. m_cRoomType )
+        && ks.Put( obj. m_wstrUDPRelayIP )
+        && ks.Put( obj. m_usUDPRelayPort )
+        && ks.Put( obj. m_fPlayTime )
+    ;
+}
+SERIALIZE_DEFINE_GET( KTCInfo, obj, ks )
+{
+    return ks.Get( obj. m_iTCID )
+        && ks.Get( obj. m_iDungeonID )
+        && ks.Get( obj. m_RoomUID )
+        && ks.Get( obj. m_cRoomType )
+        && ks.Get( obj. m_wstrUDPRelayIP )
+        && ks.Get( obj. m_usUDPRelayPort )
+        && ks.Get( obj. m_fPlayTime )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CREATE_TC_ROOM_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_kTCInfo )
+        && ks.Put( obj. m_kRoomUserInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CREATE_TC_ROOM_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_kTCInfo )
+        && ks.Get( obj. m_kRoomUserInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_END_TC_GAME_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_bIsSuccess )
+        && ks.Put( obj. m_kUnitInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_END_TC_GAME_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_bIsSuccess )
+        && ks.Get( obj. m_kUnitInfo )
+    ;
+}
+

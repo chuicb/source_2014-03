@@ -388,6 +388,21 @@ async function main(): Promise<void> {
   const buyVec = buyR.i32();
   check("stub ACK EGS_BUY_ED_ITEM (Tier D) iOK==0, empty vec",
     buyOK === 0 && buyVec === 0, `iOK=${buyOK} vec=${buyVec}`);
+  // Tier E: crafting / social stubs
+  client.sendEvent(ID.EGS_ENCHANT_ITEM_REQ);
+  const enchR = new Reader(
+    (await client.recvUntil(ID.EGS_ENCHANT_ITEM_ACK)).payload.data);
+  const enchOK = enchR.i32(); enchR.i32(); enchR.i32();
+  enchR.i64(); enchR.i32();
+  const enchVec = enchR.i32();
+  check("stub ACK EGS_ENCHANT_ITEM (Tier E) iOK==0, empty vec",
+    enchOK === 0 && enchVec === 0, `iOK=${enchOK} vec=${enchVec}`);
+  client.sendEvent(ID.EGS_ACCEPT_FRIEND_REQ);
+  const frR = new Reader(
+    (await client.recvUntil(ID.EGS_ACCEPT_FRIEND_ACK)).payload.data);
+  const frOK = frR.i32(); const frUID = frR.i64();
+  check("stub ACK EGS_ACCEPT_FRIEND (Tier E) iOK==0, uid==0",
+    frOK === 0 && frUID === 0n, `iOK=${frOK} uid=${frUID}`);
 
   clearTimeout(guard);
   closeTransport();
