@@ -7012,6 +7012,34 @@ export function defaultKEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT(): KEGS_FIELD_UNIT_SY
   };
 }
 
+export interface KEGS_GET_CHANNEL_LIST_ACK {
+  m_iServerGroupID: number;
+  m_vecChannelInfo: ReadonlyArray<KChannelInfo>;
+  m_mapChannelBonusInfo: ReadonlyArray<[number, KChannelBonusInfo]>;
+}
+
+export function readKEGS_GET_CHANNEL_LIST_ACK(r: Reader): KEGS_GET_CHANNEL_LIST_ACK {
+  return {
+    m_iServerGroupID: r.i32(),
+    m_vecChannelInfo: readArray(r, () => readKChannelInfo(r)),
+    m_mapChannelBonusInfo: readMap(r, () => r.i32(), () => readKChannelBonusInfo(r)),
+  };
+}
+
+export function writeKEGS_GET_CHANNEL_LIST_ACK(w: Writer, v: KEGS_GET_CHANNEL_LIST_ACK): void {
+  w.i32(v.m_iServerGroupID);
+  writeArray(w, v.m_vecChannelInfo, (it) => writeKChannelInfo(w, it));
+  writeMap(w, v.m_mapChannelBonusInfo, (it) => w.i32(it), (it) => writeKChannelBonusInfo(w, it));
+}
+
+export function defaultKEGS_GET_CHANNEL_LIST_ACK(): KEGS_GET_CHANNEL_LIST_ACK {
+  return {
+    m_iServerGroupID: 0,
+    m_vecChannelInfo: [],
+    m_mapChannelBonusInfo: [],
+  };
+}
+
 export type KEGS_FIELD_LOADING_COMPLETE_ACK = KPacketOK;
 export const readKEGS_FIELD_LOADING_COMPLETE_ACK = readKPacketOK;
 export const writeKEGS_FIELD_LOADING_COMPLETE_ACK = writeKPacketOK;

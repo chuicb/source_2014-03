@@ -17,6 +17,7 @@ import {
   defaultKEGS_FIELD_UNIT_SYNC_DATA_NOT,
   readKEGS_CHANGE_USER_LIST_IN_SECTOR_NOT,
   readKEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT,
+  readKEGS_GET_CHANNEL_LIST_ACK,
   writeKEGS_FIELD_UNIT_SYNC_DATA_NOT,
 } from "./proto/wire.js";
 
@@ -120,6 +121,28 @@ async function main(): Promise<void> {
   // 1. A enters the field
   const a = await openSession(ACC_A, PW_A, "WebVillager");
   console.log(`  A in field uid=${a.uid}`);
+
+  // in-field minimap refresh: EGS_GET_CHANNEL_LIST_REQ (S_FIELD_MAP gate,
+  // GSUserSession:3464) -> ACK with the channel list (Phase-3 gap closed)
+  a.client.sendEvent(ID.EGS_GET_CHANNEL_LIST_REQ);
+  const chAck = await a.client.recvUntil(ID.EGS_GET_CHANNEL_LIST_ACK, 8000);
+  {
+    const pkt = readKEGS_GET_CHANNEL_LIST_ACK(new Reader(chAck.payload.data));
+    check(
+      "field GET_CHANNEL_LIST ACK has the channel",
+      pkt.m_iServerGroupID === 0 && pkt.m_vecChannelInfo.length >= 1,
+      `group=${pkt.m_iServerGroupID} channels=${pkt.m_vecChannelInfo.length}`,
+    );
+    if (pkt.m_vecChannelInfo.length >= 1) {
+      const ch0 = pkt.m_vecChannelInfo[0];
+      check(
+        "channel entry carries ip/port",
+        ch0.m_iChannelID >= 1 && ch0.m_wstrIP.length > 0 && ch0.m_usMasterPort > 0,
+        `ch=${ch0.m_iChannelID} ip=${ch0.m_wstrIP} port=${ch0.m_usMasterPort}`,
+      );
+    }
+  }
+
   // waiter for B's arrival notification (registered before B joins)
   const aSeesB = a.client.recvUntil(ID.EGS_CHANGE_USER_LIST_IN_SECTOR_NOT, 10000);
 

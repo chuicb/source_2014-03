@@ -256,6 +256,9 @@ CLIENT_TYPES = [
     'KEGS_CHANGE_USER_LIST_IN_SECTOR_NOT',
     'KEGS_FIELD_UNIT_SYNC_DATA_NOT',
     'KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT',
+    # Phase 6: the S_FIELD_MAP channel-list variant (minimap refresh;
+    # X2MiniMapUI -> EGS_GET_CHANNEL_LIST_REQ, GSUserSession:3464)
+    'KEGS_GET_CHANNEL_LIST_ACK',
 ]
 
 def main():

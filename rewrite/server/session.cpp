@@ -900,14 +900,31 @@ void Session::HandleChannelList( KEvent& ev )
         return;
     }
 
-    // EGS_GET_CHANNEL_LIST_ACK (SERV_CHANNEL_LIST_RENEWAL: vecChannelInfo +
-    // bonus map) -- struct not generated; original KEGS_GET_CHANNEL_LIST_ACK
-    // layout: {int iOK; int serverGroupID; vector<KChannelInfo>; map bonus}.
-    // Client only requests this after entering the field; keep minimal:
-    // reply via the entry-point packet shape is NOT valid here, so send the
-    // dedicated ACK once its struct is wired (logged below).
-    fprintf( stderr, "[sess %llu] GET_CHANNEL_LIST_REQ (field) received -- not yet answered\n",
-             (unsigned long long)m_id );
+    // EGS_GET_CHANNEL_LIST_ACK (SERV_CHANNEL_LIST_RENEWAL active: iServerGroupID
+    // + vecChannelInfo + bonus map) -- GSUserSession.cpp:3464; the in-field
+    // minimap refresh (X2MiniMapUI:412) sends this, so A1 needs it answered.
+    KEGS_GET_CHANNEL_LIST_ACK ack{};
+    ack.m_iServerGroupID = 0;           // SEnum::SGI_SOLES (single group)
+    KChannelInfo ch{};
+    ch.m_iServerUID = 1;
+    ch.m_iChannelID = m_channelID;
+    ch.m_wstrChannelName = Utf8ToW( "\xEC\xB1\x84\xEB\x84\x90" "1" );  // same as entry point
+    ch.m_iServerGroupID = 0;
+    ch.m_wstrIP = Utf8ToW( m_serverIP );
+    ch.m_usMasterPort = (unsigned short)m_serverTcpPort;
+    ch.m_usNCUDPPort = (unsigned short)m_udpPort;
+    ch.m_iMaxUser = 30;
+    ch.m_iCurrentUser = 1;
+    ch.m_iCurPartyCount = 0;
+    ch.m_iPlayGamePartyCount = 0;
+    ack.m_vecChannelInfo.push_back( ch );
+    // m_mapChannelBonusInfo stays empty (no bonus events configured)
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr, EGS_GET_CHANNEL_LIST_ACK, ack );
+    SendEvent( out );
+    fprintf( stderr, "[sess %llu] GET_CHANNEL_LIST_REQ (field) -> ACK group=%d channels=%zu\n",
+             (unsigned long long)m_id, ack.m_iServerGroupID,
+             ack.m_vecChannelInfo.size() );
 }
 
 // GSUserGameCommon.cpp:106 EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ (noparam)

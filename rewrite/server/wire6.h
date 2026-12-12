@@ -136,3 +136,12 @@ struct KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT
 
 SERIALIZE_DEFINE_TAG( KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT, eTAG_USERCLASS );
 
+struct KEGS_GET_CHANNEL_LIST_ACK
+{
+	int									m_iServerGroupID;
+	std::vector< KChannelInfo >			m_vecChannelInfo;
+	std::map< int, KChannelBonusInfo >	m_mapChannelBonusInfo;
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_GET_CHANNEL_LIST_ACK, eTAG_USERCLASS );
+

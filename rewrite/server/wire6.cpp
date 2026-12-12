@@ -181,3 +181,18 @@ SERIALIZE_DEFINE_GET( KEGS_FIELD_UNIT_SYNC_DATA_BROAD_NOT, obj, ks )
 		;
 }
 
+SERIALIZE_DEFINE_PUT( KEGS_GET_CHANNEL_LIST_ACK, obj, ks )
+{	
+	return ks.Put( obj. m_iServerGroupID )
+		&& ks.Put( obj. m_vecChannelInfo )
+		&& ks.Put( obj. m_mapChannelBonusInfo )
+		;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_CHANNEL_LIST_ACK, obj, ks )
+{	
+	return ks.Get( obj. m_iServerGroupID )
+		&& ks.Get( obj. m_vecChannelInfo )
+		&& ks.Get( obj. m_mapChannelBonusInfo )
+		;
+}
+

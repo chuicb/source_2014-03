@@ -202,9 +202,17 @@ sender — matches `KTDNUDP.cpp:1914` + `LBSUdpEcho.cpp:241` field semantics.
    tables (`SELECT_UNIT_NOT_1..3` maps/vectors cleared; `GET_MY_INVENTORY`
    sends no per-category NOTs). Character stats come from `StatTable.lua`
    (4198 `SetUnitStat` entries parsed at boot).
-6. **`GET_CHANNEL_LIST_REQ` (the `S_FIELD_MAP` variant) is logged, not
-   answered** — its `SERV_CHANNEL_LIST_RENEWAL` struct is not in `wire3.h`
-   yet; the real client uses `EGS_ENTRY_POINT_GET_CHANNEL_LIST_*` (answered).
+6. ~~**`GET_CHANNEL_LIST_REQ` (the `S_FIELD_MAP` variant) is logged, not
+   answered**~~ — **closed 2026-12-11 (C6 follow-up)**: the
+   `SERV_CHANNEL_LIST_RENEWAL` struct `KEGS_GET_CHANNEL_LIST_ACK`
+   (`iServerGroupID` + `vecChannelInfo` + bonus map) is generated into
+   `wire6.h` and `HandleChannelList` answers it with the live channel
+   (group SGI_SOLES=0, ip/port from the running server). This is the
+   in-field minimap refresh the original client sends
+   (`X2MiniMapUI.cpp:412` → `EGS_GET_CHANNEL_LIST_REQ`, gated
+   `S_FIELD_MAP` at `GSUserSession.cpp:3464`) — required for A1. Covered by
+   `npm run e2e:field` (2 checks, TCP+ws). The `EGS_ENTRY_POINT_*` variant
+   (server-select screen) was already answered.
 7. **Names hardcoded**: server-set name `솔레스` and channel name `채널1`
    (ASCII byte-escapes via `Utf8ToW`) — no config source in the TWHK config
    lua (channel names come from Center in the original).

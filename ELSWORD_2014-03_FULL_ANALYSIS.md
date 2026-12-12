@@ -1098,6 +1098,8 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 |---|---|---|
 | field presence + unit sync | ✅ | 兩 session 同場互見：`gen_phase6.py`→wire6（`KFieldUserInfo`+CHANGE_USER_LIST/SYNC/BROAD 三包，TWHK flags 全欄位）；server 程序內 FieldUserManager（FieldJoin 雙向 user list、FieldLeave 於換圖/進房×4/斷線、FIELD_UNIT_SYNC_DATA_NOT→BROAD_NOT 中繼）；client 村莊紅點玩家+WASD/方向鍵推 sync；`npm run e2e:field` **TCP+ws 各6 PASS**（join雙向/pose relay/del list）；補修 `recvUntil` 兩個核心 bug（無 dispatcher 跳過即丟→改 re-queue+讓出 I/O、timeout 滯留 waiter→自我移除），全回歸綠（golden、e2e×2、e2e:p5×2、e2e:field×2、testclient、build）；詳見 `rewrite/PORTING.md` Phase 6 |
 
+| 頻道列表 FIELD_MAP 變體（Phase-3 缺口關閉） | ✅ | 原客戶端村內小地圖刷新送 `EGS_GET_CHANNEL_LIST_REQ`（`S_FIELD_MAP` 閘）——此前僅記錄未應答；補 `KEGS_GET_CHANNEL_LIST_ACK`（SERV_CHANNEL_LIST_RENEWAL 三欄位）進 wire6、`HandleChannelList` 應答真 channel（SGI_SOLES=0 + ip/port）；`e2e:field` 加2項檢查（TCP+ws 各8 PASS）；A1 缺口再關一項 |
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）
