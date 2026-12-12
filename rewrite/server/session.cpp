@@ -1144,6 +1144,130 @@ bool Session::TryA1StubAck( const KEvent& ev )
         SendEvent( out );
         return true;
     }
+
+    // ---- Tier F: channel-change / dungeon-result / field-NPC / misc ----
+    case EGS_CONNECT_CHANNEL_CHANGE_REQ:
+    {
+        // real-ish fill: current channel/udp + cached account info
+        // (the client re-applies connect+verify state from this ACK)
+        KEGS_CONNECT_CHANNEL_CHANGE_ACK ack{};
+        ack.m_iOK = 0;
+        ack.m_kConnectAck.m_iOK       = 0;
+        ack.m_kConnectAck.m_UDPPort   = m_udpPort;
+        ack.m_kConnectAck.m_iChannelID = m_channelID;
+        ack.m_kVerifyAccountAck.m_iOK = 0;
+        ack.m_kVerifyAccountAck.m_kAccountInfo = m_accountInfo;
+        ack.m_kChangeUserInfo.m_nUnitSlot = 5;   // TWHK slot count
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_CONNECT_CHANNEL_CHANGE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ITEM_EXCHANGE_REQ:
+    {
+        KEGS_ITEM_EXCHANGE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_ITEM_EXCHANGE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_AGREE_HACK_USER_REQ:
+    {
+        KEGS_AGREE_HACK_USER_ACK ack{};   // HUT_NORMAL
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_AGREE_HACK_USER_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_FORCED_EXIT_VOTE_REQ:
+    {
+        KEGS_FORCED_EXIT_VOTE_ACK ack{};   // uid first, then iOK
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_FORCED_EXIT_VOTE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_BAN_USER_REQ:
+    {
+        KPacketOK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_BAN_USER_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_SELECT_REWARD_BOX_REQ:
+    {
+        KEGS_SELECT_REWARD_BOX_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_SELECT_REWARD_BOX_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_START_REWARD_BOX_SELECT_REQ:
+    {
+        KPacketOK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_START_REWARD_BOX_SELECT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_AUTO_PARTY_DUNGEON_GAME_REQ:
+    {
+        KEGS_AUTO_PARTY_DUNGEON_GAME_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_AUTO_PARTY_DUNGEON_GAME_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_USER_COMMUNITY_SURVEY_NEW_REQ:
+    {
+        KEGS_USER_COMMUNITY_SURVEY_NEW_ACK ack{};   // uid, tab, iOK
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_USER_COMMUNITY_SURVEY_NEW_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_CHECK_TIME_EVENT_COMPLETE_REQ:
+    {
+        KEGS_CHECK_TIME_EVENT_COMPLETE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_CHECK_TIME_EVENT_COMPLETE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_SUPPORT_MATERIAL_EVENT_TIME_REQ:
+    {
+        KEGS_SUPPORT_MATERIAL_EVENT_TIME_ACK ack{};
+        ack.m_bActive = false;   // event not running
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_SUPPORT_MATERIAL_EVENT_TIME_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_GET_ADVERTISEMENT_EVENT_REQ:
+    {
+        KEGS_GET_ADVERTISEMENT_EVENT_ACK ack{};   // empty URL list
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_GET_ADVERTISEMENT_EVENT_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
+    case EGS_ALL_COMPLETED_QUEST_COMPLETE_REQ:
+    {
+        KEGS_ALL_COMPLETED_QUEST_COMPLETE_ACK ack{};
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr,
+                     EGS_ALL_COMPLETED_QUEST_COMPLETE_ACK, ack );
+        SendEvent( out );
+        return true;
+    }
     default:
         break;
     }
@@ -1629,6 +1753,7 @@ void Session::HandleVerifyAccountReq( KEvent& ev )
     ack.m_iOK = r.iOK;
     ack.m_kAccountInfo = r.kAccountInfo;
     ack.m_kAccountInfo.m_wstrID = req.m_wstrUserID;
+    m_accountInfo = ack.m_kAccountInfo;   // cached for CONNECT_CHANNEL_CHANGE
 
     if( r.iOK == NET_OK_P2 )
     {

@@ -1481,3 +1481,175 @@ SERIALIZE_DEFINE_GET( KEGS_END_TC_GAME_ACK, obj, ks )
     ;
 }
 
+SERIALIZE_DEFINE_PUT( KChannelChangeInfo, obj, ks )
+{
+    return ks.Put( obj. m_mapEventDurationTime )
+        && ks.Put( obj. m_iEquippedTitleID )
+        && ks.Put( obj. m_bIsPcBang )
+        && ks.Put( obj. m_iPcBangType )
+        && ks.Put( obj. m_vecPcBangItemInfo )
+        && ks.Put( obj. m_nUnitSlot )
+        && ks.Put( obj. m_iSummonedRidingPetUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KChannelChangeInfo, obj, ks )
+{
+    return ks.Get( obj. m_mapEventDurationTime )
+        && ks.Get( obj. m_iEquippedTitleID )
+        && ks.Get( obj. m_bIsPcBang )
+        && ks.Get( obj. m_iPcBangType )
+        && ks.Get( obj. m_vecPcBangItemInfo )
+        && ks.Get( obj. m_nUnitSlot )
+        && ks.Get( obj. m_iSummonedRidingPetUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CONNECT_CHANNEL_CHANGE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_kConnectAck )
+        && ks.Put( obj. m_kVerifyAccountAck )
+        && ks.Put( obj. m_kChangeUserInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CONNECT_CHANNEL_CHANGE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_kConnectAck )
+        && ks.Get( obj. m_kVerifyAccountAck )
+        && ks.Get( obj. m_kChangeUserInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ITEM_EXCHANGE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecKInventorySlotInfo )
+        && ks.Put( obj. m_mapInsertedItem )
+        && ks.Put( obj. m_iExchangeCount )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ITEM_EXCHANGE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecKInventorySlotInfo )
+        && ks.Get( obj. m_mapInsertedItem )
+        && ks.Get( obj. m_iExchangeCount )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_AGREE_HACK_USER_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_cHackingUserType )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_AGREE_HACK_USER_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_cHackingUserType )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_FORCED_EXIT_VOTE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iUserUID )
+        && ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_FORCED_EXIT_VOTE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iUserUID )
+        && ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_SELECT_REWARD_BOX_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SELECT_REWARD_BOX_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_AUTO_PARTY_DUNGEON_GAME_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_wstrFailUserNickName )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_AUTO_PARTY_DUNGEON_GAME_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_wstrFailUserNickName )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_USER_COMMUNITY_SURVEY_NEW_ACK, obj, ks )
+{
+    return ks.Put( obj. m_unitUID )
+        && ks.Put( obj. m_cCommunity_Tab_Type )
+        && ks.Put( obj. m_iOK )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_USER_COMMUNITY_SURVEY_NEW_ACK, obj, ks )
+{
+    return ks.Get( obj. m_unitUID )
+        && ks.Get( obj. m_cCommunity_Tab_Type )
+        && ks.Get( obj. m_iOK )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_CHECK_TIME_EVENT_COMPLETE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_iRewardCount )
+        && ks.Put( obj. m_vecInventorySlotInfo )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHECK_TIME_EVENT_COMPLETE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_iRewardCount )
+        && ks.Get( obj. m_vecInventorySlotInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_SUPPORT_MATERIAL_EVENT_TIME_ACK, obj, ks )
+{
+    return ks.Put( obj. m_bActive )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SUPPORT_MATERIAL_EVENT_TIME_ACK, obj, ks )
+{
+    return ks.Get( obj. m_bActive )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_GET_ADVERTISEMENT_EVENT_ACK, obj, ks )
+{
+    return ks.Put( obj. m_vecAdvertisementURL )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_ADVERTISEMENT_EVENT_ACK, obj, ks )
+{
+    return ks.Get( obj. m_vecAdvertisementURL )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ALL_COMPLETED_QUEST_COMPLETE_ACK, obj, ks )
+{
+    return ks.Put( obj. m_iOK )
+        && ks.Put( obj. m_vecQuestCompleteAck )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ALL_COMPLETED_QUEST_COMPLETE_ACK, obj, ks )
+{
+    return ks.Get( obj. m_iOK )
+        && ks.Get( obj. m_vecQuestCompleteAck )
+    ;
+}
+

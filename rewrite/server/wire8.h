@@ -882,3 +882,112 @@ struct KEGS_END_TC_GAME_ACK
     KUnitInfo m_kUnitInfo;
 };
 SERIALIZE_DEFINE_TAG( KEGS_END_TC_GAME_ACK, eTAG_USERCLASS );
+
+// ---- Tier F: channel-change / dungeon-result / field-NPC / misc ----
+// (chains verified vs x2.exe; CONNECT_CHANNEL_CHANGE fills real session
+//  values instead of zeros -- see HandleChat-era session members).
+
+// KChannelChangeInfo (CommonPacket.h:7151): TIME_EVENT_BUG_FIX branch
+// declared as map<int,double> -- the wire shape of an EMPTY map is
+// identical for both branches. Chain ends at iSummonedRidingPetUID
+// (COBO / GLOBAL_EVENT_TABLE off in the exe).
+struct KChannelChangeInfo
+{
+    std::map< int, double >          m_mapEventDurationTime;
+    int                              m_iEquippedTitleID;
+    bool                             m_bIsPcBang;
+    int                              m_iPcBangType;
+    std::vector< KInventoryItemInfo > m_vecPcBangItemInfo;
+    int                              m_nUnitSlot;
+    UidType                          m_iSummonedRidingPetUID;
+};
+SERIALIZE_DEFINE_TAG( KChannelChangeInfo, eTAG_USERCLASS );
+
+struct KEGS_CONNECT_CHANNEL_CHANGE_ACK
+{
+    int                      m_iOK;
+    KEGS_CONNECT_ACK          m_kConnectAck;
+    KEGS_VERIFY_ACCOUNT_ACK   m_kVerifyAccountAck;
+    KChannelChangeInfo        m_kChangeUserInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CONNECT_CHANNEL_CHANGE_ACK, eTAG_USERCLASS );
+
+struct KEGS_ITEM_EXCHANGE_ACK
+{
+    int                        m_iOK;
+    std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
+    std::map< int, int >       m_mapInsertedItem;
+    int                        m_iExchangeCount;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ITEM_EXCHANGE_ACK, eTAG_USERCLASS );
+
+struct KEGS_AGREE_HACK_USER_ACK
+{
+    int  m_iOK;
+    char m_cHackingUserType;    // HUT_NORMAL = 0
+};
+SERIALIZE_DEFINE_TAG( KEGS_AGREE_HACK_USER_ACK, eTAG_USERCLASS );
+
+// exe order: iUserUID FIRST, then iOK
+struct KEGS_FORCED_EXIT_VOTE_ACK
+{
+    UidType m_iUserUID;
+    int     m_iOK;
+};
+SERIALIZE_DEFINE_TAG( KEGS_FORCED_EXIT_VOTE_ACK, eTAG_USERCLASS );
+
+using KEGS_BAN_USER_ACK = KPacketOK;   // ClientPacket.h:562
+
+struct KEGS_SELECT_REWARD_BOX_ACK { int m_iOK; };
+SERIALIZE_DEFINE_TAG( KEGS_SELECT_REWARD_BOX_ACK, eTAG_USERCLASS );
+
+// no source struct (bare id registration in the result screen) --
+// KPacketOK is the safest reply (id-only readers ignore the 4 bytes)
+using KEGS_START_REWARD_BOX_SELECT_ACK = KPacketOK;
+
+struct KEGS_AUTO_PARTY_DUNGEON_GAME_ACK
+{
+    int          m_iOK;
+    std::wstring m_wstrFailUserNickName;
+};
+SERIALIZE_DEFINE_TAG( KEGS_AUTO_PARTY_DUNGEON_GAME_ACK, eTAG_USERCLASS );
+
+// exe order: unitUID, tab, iOK
+struct KEGS_USER_COMMUNITY_SURVEY_NEW_ACK
+{
+    UidType m_unitUID;
+    char    m_cCommunity_Tab_Type;
+    int     m_iOK;
+};
+SERIALIZE_DEFINE_TAG( KEGS_USER_COMMUNITY_SURVEY_NEW_ACK, eTAG_USERCLASS );
+
+struct KEGS_CHECK_TIME_EVENT_COMPLETE_ACK
+{
+    int                        m_iOK;
+    int                        m_iRewardCount;
+    std::vector< KInventoryItemInfo > m_vecInventorySlotInfo;
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHECK_TIME_EVENT_COMPLETE_ACK, eTAG_USERCLASS );
+
+// source: `typedef bool KEGS_SUPPORT_MATERIAL_EVENT_TIME_ACK` -- the
+// wire is a single bool byte; the struct wrapper produces identical
+// bytes (tags are off on the event wire).
+struct KEGS_SUPPORT_MATERIAL_EVENT_TIME_ACK
+{
+    bool m_bActive;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SUPPORT_MATERIAL_EVENT_TIME_ACK, eTAG_USERCLASS );
+
+// no iOK in the exe chain
+struct KEGS_GET_ADVERTISEMENT_EVENT_ACK
+{
+    std::vector< std::wstring > m_vecAdvertisementURL;
+};
+SERIALIZE_DEFINE_TAG( KEGS_GET_ADVERTISEMENT_EVENT_ACK, eTAG_USERCLASS );
+
+struct KEGS_ALL_COMPLETED_QUEST_COMPLETE_ACK
+{
+    int m_iOK;
+    std::vector< KEGS_QUEST_COMPLETE_ACK > m_vecQuestCompleteAck;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ALL_COMPLETED_QUEST_COMPLETE_ACK, eTAG_USERCLASS );

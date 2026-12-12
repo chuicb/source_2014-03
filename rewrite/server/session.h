@@ -219,6 +219,7 @@ private:
     AuthDB*         m_authDB = nullptr;
     bool            m_autoCreate = true;
     int64_t         m_loggedInUid = 0;   // registered in dup-login registry
+    KAccountInfo    m_accountInfo;       // VERIFY fill, reused by CONNECT_CHANNEL_CHANGE
 
     // Phase 7: ChannelServer role + ChannelUser FSM (KCHFSM: S_INIT=0,
     // S_LOGINED after ECH_VERIFY_ACCOUNT; wait-queue system skipped)
