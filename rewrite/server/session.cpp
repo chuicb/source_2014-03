@@ -2830,6 +2830,10 @@ void Session::HandleSelectUnit( KEvent& ev )
     m_charName  = row.nick;
     m_charClass = row.unitClass;
     m_mapID     = row.mapId;
+    // Phase 17 (D8): KInventory::Init -> Clear() resets m_setGetMyInventory
+    // on every SELECT_UNIT (GSUserFunction.cpp:4971), so the once-only
+    // GET_MY_INVENTORY gate starts fresh per selected unit.
+    m_invSentCats.clear();
     m_charLevel = UnitDB::CheckLevelUp( row.exp );   // Phase 4 (room slot)
     m_charExp   = row.exp;
     RegisterCharUID();                               // Phase 5 (invite target)
@@ -2888,11 +2892,25 @@ void Session::HandleGetMyInventory( KEvent& ev )
                 (unsigned char)r.expandedSocket;          // Phase 14
             byCat[r.slotCategory][r.itemUid] = info;
         }
-        for( const auto& cat : byCat )
+        // D8b once-only (Inventory.cpp:382-400 + GetInventoryInfo:430-443):
+        // iterate the original bounds [ST_EQUIP=1, ST_END=16) skipping
+        // ST_BANK(8) / ST_E_EQUIP(9); GetInventoryInfo(bForce=false) marks
+        // the category on the FIRST call even when empty, so a second
+        // GET_MY_INVENTORY in the same session carries no NOTs at all
+        // (empty maps are skipped before the send).
+        for( int cat = 1; cat < 16; ++cat )
         {
+            if( cat == 8 || cat == 9 )      // ST_BANK / ST_E_EQUIP
+                continue;
+            if( m_invSentCats.count( cat ) != 0 )
+                continue;
+            m_invSentCats.insert( cat );
+            const auto it = byCat.find( cat );
+            if( it == byCat.end() || it->second.empty() )
+                continue;
             KEGS_SELECT_UNIT_INVENTORY_INFO_NOT n{};
-            n.m_iSlotCategory = cat.first;
-            n.m_mapItem = cat.second;
+            n.m_iSlotCategory = cat;
+            n.m_mapItem = it->second;
             KEvent o;
             o.SetData( PI_GS_USER, nullptr,
                        EGS_SELECT_UNIT_INVENTORY_INFO_NOT, n );
@@ -2910,6 +2928,34 @@ void Session::HandleGetMyInventory( KEvent& ev )
     KEvent out;
     out.SetData( PI_GS_USER, nullptr, EGS_GET_MY_INVENTORY_ACK, ack );
     SendEvent( out );
+}
+
+// Phase 17 (D8): ERM_GET_ITEM_COMPLETE_NOT -- GSUserRoomCommon.cpp:2808
+// (drop insert, guard: room>0 && type != GIT_RESULT_ITEM; our drops are
+// always GIT_DROP_ITEM) and :3068 (temp claim, guard: room>0 only).  The
+// room side (DungeonRoom.cpp:8597) accepts S_PLAY/S_RESULT, then
+// RoomUserManager::AddItem -> KRoomUser::AddItem(itemID, 1) once per map
+// key -- the map VALUE is never read, so each distinct item id counts
+// exactly +1 per pickup, and unknown templets are dropped.  The tally
+// surfaces at settlement through ERM_UPDATE_DUNGEON_UNIT_INFO_NOT.
+// .m_mapGetItem -> EGS_UPDATE_UNIT_INFO_NOT.m_mapItemObtained.
+void Session::TallyPickedP17(
+    const std::vector<KInventoryItemInfo>& touched )
+{
+    Room* room = GetRoom();
+    if( room == nullptr ||
+        ( room->State() != RS_PLAY && room->State() != RS_RESULT ) )
+        return;
+    std::set<int> ids;
+    for( const KInventoryItemInfo& info : touched )
+    {
+        const int id = info.m_kItemInfo.m_iItemID;
+        if( Phase9::FindItem( id ) == nullptr )
+            continue;                        // RoomUser::AddItem templet gate
+        ids.insert( id );
+    }
+    for( const int id : ids )
+        ++m_itemTally[id];
 }
 
 // GSUserField.cpp:42 EGS_STATE_CHANGE_FIELD_REQ
@@ -3697,9 +3743,12 @@ void Session::HandleLeaveRoom( KEvent& ev )
     m_roomUID = 0;
     m_roomSlot = -1;
     // Phase 16: ClearTempInventory on room exit (GSUserRoomCommon.cpp:2724)
-    // -- temp items are dropped with the room.
+    // -- temp items are dropped with the room.  The D8 picked-item tally
+    // lives on the room user (KRoomUser::Reset at RoomUser.cpp:232) and
+    // dies with the room the same way.
     m_tempItems.clear();
     m_tempNextUID = 0;
+    m_itemTally.clear();
     // GS stays in S_ROOM until the client's STATE_CHANGE_FIELD (the original
     // FSM keeps S_ROOM here too; FIELD gate accepts ROOM).
     fprintf( stderr, "[sess %llu] LEAVE_ROOM reason=%d\n",
@@ -4096,6 +4145,11 @@ void Session::RunSettlement( Room* room )
         KEGS_UPDATE_UNIT_INFO_NOT up{};
         up.m_kUnitInfo = u->BuildUnitInfo( row );
         up.m_bGameEnd = true;
+        // Phase 17 (D8): ResultProcess.cpp:1776 GetItemList ->
+        // ERM_UPDATE_DUNGEON_UNIT_INFO_NOT.m_mapGetItem ->
+        // GSUserDungeon.cpp:1447 m_mapItemObtained (result-screen
+        // acquired-items lines).
+        up.m_mapItemObtained = u->m_itemTally;
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_UPDATE_UNIT_INFO_NOT, up );
         u->SendEvent( out );
@@ -5223,6 +5277,7 @@ void Session::HandleGetItem( KEvent& ev )
             KEvent re;
             re.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REALTIME_NOT, rt );
             SendEvent( re );
+            TallyPickedP17( touched );        // D8: ERM_GET_ITEM_COMPLETE_NOT
             fprintf( stderr, "[sess %llu] GET_ITEM +item id=%d slots=%d\n",
                      (unsigned long long)m_id, d->itemID,
                      (int)touched.size() );
@@ -5344,6 +5399,7 @@ void Session::HandleGetTempItem( KEvent& ev )
         re.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REALTIME_NOT, rt );
         SendEvent( re );
     }
+    TallyPickedP17( touched );               // D8: claim-site COMPLETE_NOT
 }
 
 // ---------------------------------------------------------------------------

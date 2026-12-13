@@ -1175,6 +1175,7 @@ lottery）→ `EGS_DROP_ITEM_NOT`（逐人）→ `EGS_GET_ITEM_REQ`（驗證 +
   `PricePvPPoint` 閘維持未做——templet 未抽該欄）。
 - **D8** `KERM_GET_ITEM_COMPLETE_NOT`（結果畫面行）未發；
   `m_setGetMyInventory` once-only 閘未做（每次全量重發）。
+  （→ **Phase 17 補齊**：room tally→`m_mapItemObtained`、once-only＋SELECT_UNIT 清）
 - **D9** 掉落無 `SERV_ITEM_DROP_EVENT` 概率事件、無 enchant roll
   （`m_cEnchantLevel` 恆0）。
 
@@ -1853,7 +1854,13 @@ TryA1StubAck 空 ACK stub → Phase 14 起改 Dispatch 真 handler。
     `GetEquippedItemBonusRate`，包 `GetEquippedSetItemBonusRate`）——
     我方無對應 rate 套用（roomStat 不含 EXP/ED rate 欄）。
   - **D15-2** `GetSetItemMaxLevel>1` 路徑未驗（fixture 全 max0 →
-    恆走 uiUnitLevel 分支）。
+    恆走 uiUnitLevel 分支）。→ **Phase 17 判死（data-dead）**：掃
+    `phase15_data.h` 全部 SetMaxLevel>0 sets（10–144 等）的 tier
+    options 共 **635 個、0 個 level-sensitive**（`phase12_data.h`
+    全列比對：incHP=0 且 levelLinked=0；level 只經 `hpOne` 與
+    levelLinked 兩條路進公式）→ 分支即使取 setMax 亦無任何可觀測
+    差異，無真實資料可做 fixture；分支保留（`session.cpp:6527` 與
+    原 `Inventory.cpp:2489-2497` 逐位一致），defer 關閉。
 
 
 ## Phase 16 — inventory space truth（D3 + D7）＋ temp inventory（D3），2026-12-12
@@ -1928,3 +1935,55 @@ units 語意5 斷言、fill-to-cap、滿倉 BUY 151＋ED 不動、temp 停放→
 騰位 claim0→104、DELETE 恆0（含 miss uid）、LEAVE 清 temp）；
 `a1_audit --all` **59/0**；`npx tsc --noEmit` 0；golden / art /
 e2e / e2e:p5 / e2e:field / build 全綠。
+
+## Phase 17 — room picked-item tally＋ GET_MY_INVENTORY once-only（D8），2026-12-12
+
+關閉 Phase 9 的 D8（兩個子項）。同批對 D15-2 做 data-dead 判死（見 Phase 15 章）。
+
+### D8a — `KERM_GET_ITEM_COMPLETE_NOT` → 結果畫面行
+
+- **GS 端**：GET_ITEM 直插入成功（`GSUserRoomCommon.cpp:2808`，guard
+  `GetRoomUID()>0 && type != GIT_RESULT_ITEM`）與 temp claim 成功
+  （`:3068`，guard 只有 room>0）→ `SendToCnRoom(ERM_GET_ITEM_COMPLETE_NOT,
+  {unitUID, mapInsertedItem})`；event id **1524**（`EventID_Server.h:308`）、
+  struct `KERM_GET_ITEM_COMPLETE_NOT{UidType; map<int,int>}`（`ServerPacket.h:745`）。
+- **Room 端**：`DungeonRoom.cpp:8597`（S_PLAY / S_RESULT gate）→
+  `RoomUserManager::AddItem` → `KRoomUser::AddItem(itemID, **1**)`——
+  **map value 恆不讀**、每個 distinct itemID 每次 pickup 只 +1、
+  templet 查無即丟（`RoomUser.cpp:489`）。
+- **揭露**：settlement `ResultProcess.cpp:1776` `GetItemList` →
+  `ERM_UPDATE_DUNGEON_UNIT_INFO_NOT.m_mapGetItem` → GS
+  `GSUserDungeon.cpp:1447` → **`EGS_UPDATE_UNIT_INFO_NOT.m_mapItemObtained`**
+  （`ClientPacket.h:1879`；我方 `wire8.h:200` struct 與 PUT/GET 早已備妥、
+  只是從未填值——`a1` byte-order 本就一致）。
+- **我方（單進程 port）**：`Session::m_itemTally`（session.h:335）＋
+  `TallyPickedP17(touched)`（session.cpp:2942）：room gate（RS_PLAY/
+  RS_RESULT）→ distinct itemID（`FindItem` templet 驗證）各 +1；呼叫點＝
+  HandleGetItem 直插入成功（RT NOT 後）與 HandleGetTempItem claim 成功；
+  `RunSettlement` 填 `up.m_mapItemObtained = u->m_itemTally`
+  （session.cpp:4152）；LEAVE_ROOM 與 temp 一起清（session.cpp:3751，
+  原 `KRoomUser.cpp:232` Reset）。
+- `GIT_RESULT_ITEM`（結算畫面道具拾取）路徑我方不存在 → 不發即合原 guard。
+
+### D8b — `m_setGetMyInventory` once-only
+
+- 原 `GetSelectUnitInventoryInfo`（`Inventory.cpp:382`）→ 迴圈
+  `[ST_EQUIP=1, ST_END=16)`、skip `ST_BANK(8)/ST_E_EQUIP(9)`、
+  `GetInventoryInfo(bForce=false)`（`:430`）：cat 已在 set → 直接 return
+  （map 空 → 不發 NOT）；不在 → **先 insert 再組包**（空 cat 也記為已發）。
+- set 由 `KInventory::Clear()`（`Inventory.cpp:88`）清、`Init()` 內呼叫
+  （`:116`）→ **SELECT_UNIT 時重置**（`GSUserFunction.cpp:4971`）。
+- 我方：`Session::m_invSentCats`（session.h:341）；HandleSelectUnit 清
+  （session.cpp:2836）；HandleGetMyInventory 同 bounds 迴圈＋先 mark 再發
+  （空 cat 亦 mark → 第二通零 NOT）。
+
+### Phase 17 test results (all green)
+
+`./build/rewrite_testclient` → **0 FAIL**、PASS 尾行含 `+17`
+（Test_P17_RoomTally：(a) 首次 GET_MY_INVENTORY 帶 category NOTs、
+第二次 bare ACK 零 NOT；(b) wipe → 殺怪直撃（RT NOT）→ fill-to-cap →
+第二撃 temp → claim ACK0 → END_GAME settlement 的
+`UPDATE_UNIT_INFO_NOT.m_mapItemObtained` 含 direct id 且 **sum ≥ 2**
+（run1 direct=109945 / claim=113570；run2 direct=130086 / claim=109945，
+兩執行緒路徑都被計入））；`a1_audit --all` **59/0**；`npx tsc --noEmit` 0；
+golden / art / e2e / e2e:p5 / e2e:field / build 全綠。

@@ -5380,6 +5380,362 @@ static void Test_P16_InventorySpace()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 17 (D8): GET_MY_INVENTORY once-only gate (Inventory.h:911
+// m_setGetMyInventory -- GetInventoryInfo bForce=false marks the category
+// on the first call even when empty, so a second call carries no NOTs at
+// all; cleared by KInventory::Init at SELECT_UNIT) and the picked-item
+// tally: GSUserRoomCommon.cpp:2808/:3068 ERM_GET_ITEM_COMPLETE_NOT ->
+// RoomUser::AddItem (+1 per distinct item id, map value ignored) ->
+// ResultProcess.cpp:1776 -> GSUserDungeon.cpp:1447
+// EGS_UPDATE_UNIT_INFO_NOT.m_mapItemObtained (result-screen lines).
+// Depends on Test_P16 leaving a non-empty inventory (main order).
+static void Test_P17_RoomTally()
+{
+    printf( "\n[P17] GET_MY_INVENTORY once-only + picked-item tally\n" );
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P17 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P17 field + unit uid" );
+
+    // ---- (a) once-only: first call carries NOTs, second call is bare ---
+    {
+        int nots = 0;
+        ok = SendSimple( fd, spi, EGS_GET_MY_INVENTORY_REQ );
+        CHECK( ok, "P17 first GET_MY_INVENTORY sent" );
+        for( ;; )
+        {
+            if( !RecvEvent( fd, spi, ev ) ) break;
+            if( ev.m_usEventID == EGS_GET_MY_INVENTORY_ACK ) break;
+            if( ev.m_usEventID == EGS_SELECT_UNIT_INVENTORY_INFO_NOT )
+                ++nots;
+        }
+        CHECK( nots > 0, "P17 first GET_MY_INVENTORY carries category NOTs" );
+
+        ok = SendSimple( fd, spi, EGS_GET_MY_INVENTORY_REQ );
+        std::vector<unsigned> seen;
+        ok = RecvUntil( fd, spi, EGS_GET_MY_INVENTORY_ACK, &ev, &seen );
+        bool anyNot = false;
+        for( unsigned id : seen )
+            if( id == EGS_SELECT_UNIT_INVENTORY_INFO_NOT ) anyNot = true;
+        CHECK( ok && !anyNot,
+               "P17 second GET_MY_INVENTORY is once-only (ACK, no NOTs)" );
+    }
+
+    // ---- (b) dungeon run: one direct pickup + one claim pickup --------
+    // fresh inventory so the first pickup inserts directly (no temp)
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid = "
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+
+    {
+        KEGS_CREATE_TUTORIAL_ROOM_REQ creq{};
+        creq.m_RoomInfo.m_RoomType = 1;
+        creq.m_RoomInfo.m_iDungeonID = 30040;
+        creq.m_RoomInfo.m_DifficultyLevel = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, creq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CREATE_TUTORIAL_ROOM_ACK, &ev );
+        CHECK( ok, "P17 CREATE_TUTORIAL ACK" );
+    }
+    if( !ok ) { ::close( fd ); return; }
+    {
+        KEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK, &ev );
+        CHECK( ok, "P17 MY_USER_UNIT_INFO ACK" );
+    }
+    {
+        int diff = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CHANGE_DUNGEON_DIFFICULTY_REQ,
+                   diff );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CHANGE_DUNGEON_DIFFICULTY_ACK, &ev );
+        CHECK( ok, "P17 CHANGE_DIFFICULTY ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CHANGE_DUNGEON_DIFFICULTY_NOT;
+        CHECK( ok, "P17 CHANGE_DIFFICULTY NOT" );
+    }
+    {
+        KEGS_CHANGE_READY_REQ req;
+        req.m_bReady = true;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CHANGE_READY_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CHANGE_READY_ACK, &ev );
+        CHECK( ok, "P17 CHANGE_READY ACK" );
+        ok = RecvEvent( fd, spi, ev ) && ev.m_usEventID == EGS_CHANGE_READY_NOT;
+        CHECK( ok, "P17 CHANGE_READY NOT" );
+    }
+    {
+        KEGS_STATE_CHANGE_GAME_START_REQ req{};
+        req.m_sWorldID = 63;
+        req.m_iDungeonID = 30040;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_GAME_START_REQ,
+                   req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_STATE_CHANGE_GAME_START_ACK, &ev );
+        CHECK( ok, "P17 GAME_START ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_STATE_CHANGE_GAME_START_NOT;
+        CHECK( ok, "P17 GAME_START NOT" );
+    }
+    {
+        KEGS_GAME_LOADING_REQ req;
+        req.m_iLoadingProgress = 100;
+        req.m_iUnitLevel = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_GAME_LOADING_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_GAME_LOADING_ACK, &ev );
+        CHECK( ok, "P17 GAME_LOADING ACK" );
+        ok = RecvUntil( fd, spi, EGS_PLAY_START_NOT, &ev );
+        CHECK( ok, "P17 PLAY_START_NOT after loading" );
+    }
+    if( !ok ) { ::close( fd ); return; }
+
+    // kill loop: create NPC26 (kMonster14 ~90% group drop), die it, pick
+    // the first non-coin drop; returns the picked item id or -1.
+    auto killAndPick = [&]( bool wantTemp, int& outItem,
+                            int& outTemp ) -> bool {
+        for( int attempt = 0; attempt < 12; ++attempt )
+        {
+            int64_t npcUid = 0;
+            {
+                KEGS_NPC_UNIT_CREATE_REQ nreq{};
+                KNPCUnitReq one{};
+                one.m_NPCID = 26;
+                one.m_Level = 1;
+                one.m_bActive = true;
+                nreq.m_vecNPCUnitReq.push_back( one );
+                KEvent q;
+                q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_CREATE_REQ,
+                           nreq );
+                if( !( SendEvent( fd, spi, q ) &&
+                       RecvUntil( fd, spi, EGS_NPC_UNIT_CREATE_ACK, &ev ) ) )
+                    return false;
+                if( !( RecvEvent( fd, spi, ev ) &&
+                       ev.m_usEventID == EGS_NPC_UNIT_CREATE_NOT ) )
+                    return false;
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_NPC_UNIT_CREATE_NOT np;
+                ks.Get( np );
+                ks.EndReading();
+                if( np.m_vecNPCUnitAck.empty() ||
+                    np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID <= 0 )
+                    return false;
+                npcUid = np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID;
+            }
+            {
+                KEGS_NPC_UNIT_DIE_REQ dreq{};
+                dreq.m_nDieNPCUID = (int)npcUid;
+                KEvent q;
+                q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_DIE_REQ, dreq );
+                if( !( SendEvent( fd, spi, q ) &&
+                       RecvUntil( fd, spi, EGS_NPC_UNIT_DIE_ACK, &ev ) ) )
+                    return false;
+                if( !( RecvEvent( fd, spi, ev ) &&
+                       ev.m_usEventID == EGS_NPC_UNIT_DIE_NOT ) )
+                    return false;
+                if( !( RecvEvent( fd, spi, ev ) &&
+                       ev.m_usEventID == EGS_DROP_ITEM_NOT ) )
+                    return false;
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_DROP_ITEM_NOT dp;
+                ks.Get( dp );
+                ks.EndReading();
+                for( const auto& d : dp.m_DropItemDataList )
+                {
+                    if( d.m_iItemID == 127000 || d.m_iItemID == 127010 ||
+                        d.m_iItemID == 127020 )
+                        continue;   // ED coins never enter the inventory
+                    KEGS_GET_ITEM_REQ greq{};
+                    greq.m_iDropItemUID = d.m_iDropItemUID;
+                    greq.m_kItemInfo.m_iItemID = d.m_iItemID;
+                    KEvent q2;
+                    q2.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ,
+                                greq );
+                    if( !( SendEvent( fd, spi, q2 ) &&
+                           RecvUntil( fd, spi, EGS_GET_ITEM_ACK, &ev ) ) )
+                        return false;
+                    {
+                        KSerializer ks2;
+                        ks2.BeginReading( &ev.m_kbuff );
+                        KPacketOK gack;
+                        ks2.Get( gack );
+                        ks2.EndReading();
+                        if( gack.m_iOK != 0 )
+                            continue;
+                    }
+                    outItem = d.m_iItemID;
+                    if( wantTemp )
+                    {
+                        if( RecvUntil( fd, spi,
+                                       EGS_GET_ITEM_TEMP_INVENTORY_NOT,
+                                       &ev ) )
+                        {
+                            KSerializer ks3;
+                            ks3.BeginReading( &ev.m_kbuff );
+                            KEGS_GET_ITEM_TEMP_INVENTORY_NOT tn;
+                            ks3.Get( tn );
+                            ks3.EndReading();
+                            outTemp = tn.m_kTempInvenItem.m_iTempItemUID;
+                            return outTemp > 0;
+                        }
+                        return false;
+                    }
+                    // direct insert: the REALTIME_NOT must follow the
+                    // GET_ITEM_NOT broadcast
+                    return RecvUntil( fd, spi,
+                                      EGS_GET_ITEM_REALTIME_NOT, &ev );
+                }
+            }
+        }
+        return false;
+    };
+
+    int directId = -1, directTmp = 0;
+    ok = killAndPick( false, directId, directTmp );
+    CHECK( ok && directId > 0, "P17 direct pickup (RT NOT) after wipe" );
+
+    // fill every category to the cap so the next pickup cannot fit
+    {
+        static char sql[1 << 20];
+        size_t off = 0;
+        auto sizeOf = []( int c ) -> int {
+            switch( c ) {
+            case 4: return 24;
+            case 7: return 224;
+            default: return 16;
+            }
+        };
+        for( int cat = 1; cat <= 7; ++cat )
+        {
+            for( int sl = 0; sl < sizeOf( cat ); ++sl )
+            {
+                int n = snprintf( sql + off, sizeof( sql ) - off,
+                    "INSERT INTO unit_items(unit_uid,item_id,"
+                    "slot_category,slot_id,quantity,period_type,usage_type)"
+                    " SELECT %lld,30247,%d,%d,1,0,3"
+                    " WHERE NOT EXISTS(SELECT 1 FROM unit_items"
+                    " WHERE unit_uid=%lld AND slot_category=%d"
+                    " AND slot_id=%d);",
+                    (long long)uid, cat, sl, (long long)uid, cat, sl );
+                if( n <= 0 || off + (size_t)n >= sizeof( sql ) )
+                { off = sizeof( sql ); break; }
+                off += (size_t)n;
+            }
+            if( off >= sizeof( sql ) ) break;
+        }
+        ok = off < sizeof( sql ) && P5_SqlExec( sql );
+        CHECK( ok, "P17 fill all categories to cap" );
+    }
+
+    int claimId = -1, tempUID = 0;
+    ok = killAndPick( true, claimId, tempUID );
+    CHECK( ok && tempUID > 0, "P17 second pickup parks in temp" );
+
+    // free one slot per category, then claim -> ACK0 (tally site #2)
+    {
+        char sql[512];
+        snprintf( sql, sizeof( sql ),
+                  "DELETE FROM unit_items WHERE item_uid IN "
+                  "(SELECT MIN(item_uid) FROM unit_items WHERE unit_uid=%lld"
+                  " AND item_id=30247 GROUP BY slot_category);",
+                  (long long)uid );
+        CHECK( P5_SqlExec( sql ), "P17 free one slot per category" );
+    }
+    int claimOk = -1;
+    {
+        KEGS_GET_TEMP_ITEM_REQ creq{};
+        creq.m_iTempItemUID = tempUID;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_REQ, creq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_GET_TEMP_ITEM_ACK, &ev );
+        CHECK( ok, "P17 claim ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_TEMP_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            claimOk = ack.m_iOK;
+            CHECK( ack.m_iOK == 0 && ack.m_iTempItemUID == tempUID,
+                   "P17 claim ok (ACK0)" );
+        }
+    }
+
+    // ---- settlement: UPDATE_UNIT_INFO_NOT carries the tally ------------
+    {
+        KEGS_END_GAME_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_END_GAME_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_END_GAME_ACK, &ev );
+        CHECK( ok, "P17 END_GAME ACK" );
+        ok = RecvUntil( fd, spi, EGS_END_GAME_NOT, &ev );
+        CHECK( ok, "P17 END_GAME NOT" );
+    }
+    {
+        KEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ req{};
+        req.m_kMyPlayResult.m_TotalScore = 100;
+        req.m_kMyPlayResult.m_ComboScore = 50;
+        req.m_kMyPlayResult.m_TechScore = 200;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK, &ev );
+        CHECK( ok, "P17 MY_USER_UNIT_INFO ACK (post END_GAME)" );
+    }
+    ok = RecvUntil( fd, spi, EGS_END_GAME_DUNGEON_RESULT_DATA_NOT, &ev );
+    CHECK( ok, "P17 RESULT_DATA NOT" );
+    ok = RecvUntil( fd, spi, EGS_UPDATE_UNIT_INFO_NOT, &ev );
+    CHECK( ok, "P17 UPDATE_UNIT_INFO NOT" );
+    if( ok )
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_UPDATE_UNIT_INFO_NOT up;
+        ks.Get( up );
+        ks.EndReading();
+        CHECK( up.m_bGameEnd, "P17 UPDATE_UNIT_INFO gameEnd" );
+        long sum = 0;
+        for( const auto& kv : up.m_mapItemObtained )
+            sum += kv.second;
+        const auto it = up.m_mapItemObtained.find( directId );
+        CHECK( it != up.m_mapItemObtained.end() && it->second >= 1,
+               "P17 tally counts the direct pickup" );
+        fprintf( stderr, "[P17] tally sum=%ld direct=%d(claim=%d ok=%d)\n",
+                 sum, directId, claimId, claimOk );
+        CHECK( claimOk == 0 && sum >= 2,
+               "P17 tally counts direct + claim (sum >= 2)" );
+    }
+
+    {
+        KEGS_LEAVE_ROOM_REQ lreq{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_LEAVE_ROOM_ACK, &ev );
+        CHECK( ok, "P17 LEAVE_ROOM ACK" );
+    }
+    ::close( fd );
+    printf( "[P17] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -5587,13 +5943,16 @@ int main( int argc, char** argv )
     // Phase 16 (inventory space truth D3/D7 + temp inventory)
     Test_P16_InventorySpace();
 
+    // Phase 17 (D8: GET_MY_INVENTORY once-only + picked-item tally)
+    Test_P17_RoomTally();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

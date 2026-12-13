@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -130,6 +131,9 @@ private:
     void HandleDeleteTempItem( KEvent& ev );
     bool AddTempItemP16( int itemID, char enchant,
                          KTempInventoryItemInfo& out );
+    // Phase 17 (D8): room picked-item tally (see m_itemTally).
+    void TallyPickedP17(
+        const std::vector<KInventoryItemInfo>& touched );
     void SendUpdateChangeEquippedItem(                  // GSUserFunction.cpp:9370
         const std::vector<KInventoryItemInfo>& vec );
     // Phase 11: equipped-item stat bonuses (GetEquippedStat /
@@ -321,6 +325,20 @@ private:
     // on LEAVE_ROOM (ClearTempInventory on room exit).
     std::map<int, KTempInventoryItemInfo> m_tempItems;
     int             m_tempNextUID = 0;
+
+    // Phase 17 (D8): picked-item tally -- RoomUser::m_mapGetItemList port
+    // (GSUserRoomCommon.cpp:2808/:3068 -> ERM_GET_ITEM_COMPLETE_NOT ->
+    // DungeonRoom.cpp:8597 AddItem).  One +1 per distinct item id per
+    // pickup (the original map VALUE is ignored by RoomUserManager::
+    // AddItem), surfaced at settlement as EGS_UPDATE_UNIT_INFO_NOT.
+    // m_mapItemObtained; cleared with the temp inventory on LEAVE_ROOM.
+    std::map<int, int> m_itemTally;
+
+    // Phase 17 (D8): GET_MY_INVENTORY once-only gate -- Inventory.h:911
+    // m_setGetMyInventory (GetInventoryInfo bForce=false marks the cat on
+    // first call even when empty, so later calls send no NOTs at all);
+    // the original set is cleared by KInventory::Init at SELECT_UNIT.
+    std::set<int>      m_invSentCats;
 
     // Phase 6 (C6): field presence — registry membership + last pose
     // (FIELD_UNIT_SYNC_DATA_NOT updates; initial KFieldUserInfo.m_vPos
