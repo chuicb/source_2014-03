@@ -6,7 +6,21 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as process from 'node:process';
-import { parseXFile, collectMeshes } from '../src/xfile';
+import * as THREE from 'three';
+import { parseXFile, collectMeshes, type XFile } from '../src/xfile';
+import { buildClips } from '../src/viewer';
+
+function frameNames(file: XFile): Set<string> {
+  const names = new Set<string>();
+  const walk = (frames: XFile['frames']): void => {
+    for (const f of frames) {
+      names.add(f.name);
+      walk(f.children);
+    }
+  };
+  walk(file.frames);
+  return names;
+}
 
 let pass = 0;
 let fail = 0;
@@ -33,6 +47,10 @@ ok(manifest.length >= 3, `manifest has >=3 models (${manifest.length})`);
 
 let totalVertices = 0;
 let totalFaces = 0;
+let totalAnimSets = 0;
+let totalAnimKeys = 0;
+let totalChannels = 0;
+let totalBoundChannels = 0;
 
 for (const item of manifest) {
   const rel = path.basename(item.model);
@@ -141,6 +159,71 @@ for (const item of manifest) {
     referenced.has(path.basename(t)));
   ok(inManifest, `mesh references a manifest texture (${[...referenced].join(', ')})`);
 
+  // ---- AnimationSet structure (viewer playback input) ----
+  const frameSet = frameNames(file);
+  let keyCount = 0;
+  let timesOk = true;
+  let arityOk = true;
+  let namedOk = true;
+  let channels = 0;
+  let bound = 0;
+  for (const set of file.animations) {
+    for (const ch of set.channels) {
+      channels += 1;
+      if (!ch.boneName) namedOk = false;
+      if (frameSet.has(ch.boneName)) bound += 1;
+      if (ch.keys.length === 0) arityOk = false;
+      for (const k of ch.keys) {
+        keyCount += 1;
+        // raw times need NOT be monotonic: one Animation may hold several
+        // AnimationKey blocks that each restart at 0 (viewer sorts per type)
+        if (!Number.isFinite(k.time) || k.time < 0) timesOk = false;
+        const want = k.type === 0 ? 4
+          : (k.type === 1 || k.type === 2) ? 3
+          : (k.type === 3 || k.type === 4) ? 16
+          : -1;
+        if (want < 0 || k.values.length !== want) arityOk = false;
+      }
+    }
+  }
+  if (file.animations.length > 0) {
+    ok(namedOk, `anim channels carry bone names (${channels} ch)`);
+    ok(timesOk, `key times finite & >= 0 (${keyCount} keys)`);
+    ok(arityOk, `key value arity by type (0→4,1/2→3,3/4→16)`);
+    ok(bound > 0, `anim channels bind to frames (${bound}/${channels})`);
+
+    // exercise the viewer's clip-building path (sort + dedupe + tracks)
+    const byName = new Map<string, THREE.Object3D>();
+    const addFrames = (frames: XFile['frames']): void => {
+      for (const f of frames) {
+        if (!byName.has(f.name)) byName.set(f.name, new THREE.Object3D());
+        addFrames(f.children);
+      }
+    };
+    addFrames(file.frames);
+    const tps = file.animTicksPerSecond ?? 3000;
+    const { clips } = buildClips(file, byName, tps);
+    ok(clips.length > 0, `buildClips produces clips (${clips.length})`);
+    let tracksOk = true;
+    let strictlyIncreasing = true;
+    for (const clip of clips) {
+      for (const tr of clip.tracks) {
+        const n = tr.times.length;
+        const stride = n > 0 ? tr.values.length / n : -1;
+        if (n === 0 || !Number.isInteger(stride) || stride <= 0) tracksOk = false;
+        for (let i = 1; i < n; i++) {
+          if (!(tr.times[i] > tr.times[i - 1])) strictlyIncreasing = false;
+        }
+      }
+    }
+    ok(tracksOk, `clip tracks well-formed (values = times × stride)`);
+    ok(strictlyIncreasing, `track times strictly increasing after dedupe`);
+  }
+  totalAnimSets += file.animations.length;
+  totalAnimKeys += keyCount;
+  totalChannels += channels;
+  totalBoundChannels += bound;
+
   totalVertices += v;
   totalFaces += f;
 }
@@ -154,6 +237,14 @@ const formats = new Set(manifest.map((m) => {
 }));
 ok(formats.has('bin') && formats.has('txt'),
   `both .x formats exercised (${[...formats].join(',')})`);
+
+ok(totalAnimSets > 0, `animation sets parsed (${totalAnimSets})`);
+ok(totalAnimKeys > 100, `animation keys parsed (${totalAnimKeys})`);
+// a few exporter artifacts reference frames the file never defines
+// (e.g. darkness Object36 / karuso Object79 — bone-ref only, 2 total)
+const unbound = totalChannels - totalBoundChannels;
+ok(totalBoundChannels > 0 && unbound <= 4,
+  `anim channels bind to frames (${totalBoundChannels}/${totalChannels}, ${unbound} missing-node)`);
 
 console.log(`\n${fail === 0 ? 'PASS' : 'FAIL'} ${pass}/${pass + fail} model checks — ` +
   `${manifest.length} meshes, ${totalVertices} verts, ${totalFaces} faces`);

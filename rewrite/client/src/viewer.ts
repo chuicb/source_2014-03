@@ -12,7 +12,17 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { DDSLoader } from 'three/addons/loaders/DDSLoader.js';
 import { TGALoader } from 'three/addons/loaders/TGALoader.js';
-import { collectMeshes, parseXFile, type XMaterial, type XMesh } from './xfile';
+import {
+  collectMeshes,
+  parseXFile,
+  type XAnimChannel,
+  type XFile,
+  type XMaterial,
+  type XMesh,
+} from './xfile';
+
+/** DX default when AnimTicksPerSecond is absent (MS .x spec) */
+const DEFAULT_TICKS_PER_SECOND = 3000;
 
 interface ManifestEntry {
   model: string;
@@ -27,8 +37,12 @@ interface ManifestEntry {
 let overlay: HTMLDivElement | null = null;
 let renderer: THREE.WebGLRenderer | null = null;
 let controls: OrbitControls | null = null;
+let mixer: THREE.AnimationMixer | null = null;
+let playActions: THREE.AnimationAction[] = [];
+let animPaused = false;
 let raf = 0;
 let disposed = false;
+const clock = new THREE.Clock();
 
 const ddsLoader = new DDSLoader();
 const tgaLoader = new TGALoader();
@@ -145,16 +159,126 @@ async function buildMesh(
   return mesh;
 }
 
-function frameRoot(file: ReturnType<typeof parseXFile>): THREE.Group {
+function frameRoot(file: XFile): { root: THREE.Group; byName: Map<string, THREE.Object3D> } {
   const root = new THREE.Group();
-  for (const { mesh, matrix } of collectMeshes(file)) {
+  const byName = new Map<string, THREE.Object3D>();
+  type FrameT = XFile['frames'][number];
+
+  const buildFrame = (frame: FrameT, parent: THREE.Object3D): void => {
     const holder = new THREE.Group();
-    if (matrix) holder.matrix.fromArray(matrix); // .x row-major → three column-major transpose
-    holder.matrixAutoUpdate = !matrix;
+    holder.name = frame.name;
+    if (frame.matrix) {
+      // .x row-major → three column-major transpose (same fromArray trick
+      // as before), but decomposed into TRS so AnimationMixer tracks can
+      // override the local transform (matrixAutoUpdate=false would ignore them)
+      const m = new THREE.Matrix4().fromArray(frame.matrix);
+      m.decompose(holder.position, holder.quaternion, holder.scale);
+    }
+    parent.add(holder);
+    if (!byName.has(frame.name)) byName.set(frame.name, holder);
+    for (const child of frame.children) buildFrame(child, holder);
+    for (const mesh of frame.meshes) void buildMeshHolder(mesh, holder);
+  };
+  for (const frame of file.frames) buildFrame(frame, root);
+  for (const { mesh, matrix } of collectMeshes(file)) {
+    // global meshes (no frame) keep the direct matrix path
+    const holder = new THREE.Group();
+    if (matrix) {
+      const m = new THREE.Matrix4().fromArray(matrix);
+      m.decompose(holder.position, holder.quaternion, holder.scale);
+    }
     root.add(holder);
     void buildMeshHolder(mesh, holder);
   }
-  return root;
+  return { root, byName };
+}
+
+/**
+ * Build one AnimationClip per AnimationSet: type0 quat (wxyz → three xyzw),
+ * type1 scale, type2 position, type3/4 matrix (decomposed to TRS).
+ * Channels whose bone name matches no frame are skipped.
+ */
+export function buildClips(
+  file: XFile,
+  byName: Map<string, THREE.Object3D>,
+  tps: number,
+): { clips: THREE.AnimationClip[]; bound: number; skipped: number } {
+  const clips: THREE.AnimationClip[] = [];
+  let bound = 0;
+  let skipped = 0;
+  for (const set of file.animations) {
+    const tracks: THREE.KeyframeTrack[] = [];
+    for (const channel of set.channels) {
+      const target = channel.boneName ? byName.get(channel.boneName) : undefined;
+      if (!target || channel.keys.length === 0) {
+        skipped += 1;
+        continue;
+      }
+      bound += 1;
+      const uuid = target.uuid;
+      // group keys by type (one Animation may hold several AnimationKey objs)
+      const byType = new Map<number, typeof channel.keys>();
+      for (const key of channel.keys) {
+        const list = byType.get(key.type) ?? [];
+        list.push(key);
+        byType.set(key.type, list);
+      }
+      for (const [type, rawKeys] of byType) {
+        // multiple AnimationKey blocks restart at 0 and some exporters emit
+        // duplicate times — sort, then keep the LAST value at each instant
+        // (equal times would otherwise divide-by-zero in the interpolant)
+        const keys = [...rawKeys].sort((a, b) => a.time - b.time);
+        const deduped: typeof keys = [];
+        for (const k of keys) {
+          if (deduped.length > 0 && deduped[deduped.length - 1].time === k.time) {
+            deduped.pop();
+          }
+          deduped.push(k);
+        }
+        const times = deduped.map((k) => k.time / tps);
+        if (type === 0) {
+          const values: number[] = [];
+          for (const k of deduped) {
+            const [w, x, y, z] = k.values; // .x stores w,x,y,z
+            values.push(x, y, z, w); // three track order x,y,z,w
+          }
+          tracks.push(new THREE.QuaternionKeyframeTrack(
+            `${uuid}.quaternion`, times, values));
+        } else if (type === 1) {
+          const values: number[] = [];
+          for (const k of deduped) values.push(...k.values);
+          tracks.push(new THREE.VectorKeyframeTrack(`${uuid}.scale`, times, values));
+        } else if (type === 2) {
+          const values: number[] = [];
+          for (const k of deduped) values.push(...k.values);
+          tracks.push(new THREE.VectorKeyframeTrack(`${uuid}.position`, times, values));
+        } else if (type === 3 || type === 4) {
+          const pos: number[] = [];
+          const quat: number[] = [];
+          const scale: number[] = [];
+          const m = new THREE.Matrix4();
+          const p = new THREE.Vector3();
+          const q = new THREE.Quaternion();
+          const s = new THREE.Vector3();
+          for (const k of deduped) {
+            m.fromArray(k.values); // same row-major→transpose trick
+            m.decompose(p, q, s);
+            pos.push(p.x, p.y, p.z);
+            quat.push(q.x, q.y, q.z, q.w);
+            scale.push(s.x, s.y, s.z);
+          }
+          tracks.push(new THREE.VectorKeyframeTrack(`${uuid}.position`, times, pos));
+          tracks.push(new THREE.QuaternionKeyframeTrack(`${uuid}.quaternion`, times, quat));
+          tracks.push(new THREE.VectorKeyframeTrack(`${uuid}.scale`, times, scale));
+        }
+      }
+    }
+    if (tracks.length > 0) {
+      // duration -1 = derive from tracks
+      clips.push(new THREE.AnimationClip(set.name, -1, tracks));
+    }
+  }
+  return { clips, bound, skipped };
 }
 
 // buildMesh is async (textures); collect promises so callers can await
@@ -176,26 +300,47 @@ async function loadModel(
   scene: THREE.Scene,
   entry: ManifestEntry,
   info: HTMLElement,
-): Promise<{ center: THREE.Vector3; dist: number } | null> {
+): Promise<{ center: THREE.Vector3; dist: number; anims: number } | null> {
   currentEntry = entry;
   info.textContent = `loading ${entry.model} …`;
   const buf = await (await fetch(entry.model)).arrayBuffer();
   const file = parseXFile(new Uint8Array(buf));
   const meshes = collectMeshes(file);
   pendingBuilds.length = 0;
-  const root = frameRoot(file);
+  const { root, byName } = frameRoot(file);
   await Promise.all(pendingBuilds);
   scene.add(root);
+
+  // AnimationSet playback: bind channels to frame holders by bone name
+  mixer?.stopAllAction();
+  mixer = null;
+  playActions = [];
+  animPaused = false;
+  const tps = file.animTicksPerSecond ?? DEFAULT_TICKS_PER_SECOND;
+  const { clips, bound, skipped } = buildClips(file, byName, tps);
+  if (clips.length > 0) {
+    mixer = new THREE.AnimationMixer(root);
+    for (const clip of clips) {
+      const action = mixer.clipAction(clip);
+      action.play();
+      playActions.push(action);
+    }
+  }
 
   const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
   const size = box.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
 
+  const animPart = clips.length > 0
+    ? `, anim ${clips.length} clip(s) ${bound} bone(s)` +
+      (skipped > 0 ? ` (${skipped} unbound)` : '') +
+      (file.animTicksPerSecond == null ? `, ${tps} tps (default)` : '')
+    : '';
   info.textContent =
-    `${entry.entry} — ${meshes.length} meshes, ` +
-    `${entry.bytes}→${entry.uncompressed}B (MSZIP), ${entry.why}`;
-  return { center, dist: maxDim * 2.0 };
+    `${entry.entry} — ${meshes.length} meshes${animPart}, ` +
+    `${entry.bytes}→${entry.uncompressed}B, ${entry.why}`;
+  return { center, dist: maxDim * 2.0, anims: clips.length };
 }
 
 export async function openModelViewer(
@@ -227,9 +372,13 @@ export async function openModelViewer(
   select.style.cssText =
     'background:#0b0e13;color:#d7e0ea;border:1px solid #35475e;border-radius:4px;' +
     'padding:6px;font:inherit;font-size:12px;';
+  const playBtn = document.createElement('button');
+  playBtn.textContent = '⏸ anim';
+  playBtn.disabled = true;
+  playBtn.title = 'pause/resume AnimationSet playback';
   const closeBtn = document.createElement('button');
   closeBtn.textContent = 'Close';
-  bar.append(title, select, closeBtn);
+  bar.append(title, select, playBtn, closeBtn);
 
   const canvas = document.createElement('canvas');
   canvas.width = 760;
@@ -265,7 +414,10 @@ export async function openModelViewer(
   controls.enableDamping = true;
 
   const show = async (): Promise<void> => {
-    // clear previous model
+    // clear previous model (and its animation)
+    mixer?.stopAllAction();
+    mixer = null;
+    playActions = [];
     for (let i = scene.children.length - 1; i >= 0; i--) {
       const child = scene.children[i];
       if (child instanceof THREE.Group || child instanceof THREE.Mesh) {
@@ -291,18 +443,29 @@ export async function openModelViewer(
         controls!.target.copy(center);
         controls!.update();
       }
-      log?.('sys', `[model] ${entry.entry} — ${entry.why}`);
+      playBtn.disabled = !target || target.anims === 0;
+      playBtn.textContent = '⏸ anim';
+      log?.('sys', `[model] ${entry.entry} — ${entry.why}` +
+        (target && target.anims > 0 ? ` (${target.anims} clip(s) playing)` : ''));
     } catch (e) {
       info.textContent = `error: ${e instanceof Error ? e.message : String(e)}`;
       log?.('err', `[model] ${String(e)}`);
+      playBtn.disabled = true;
     }
   };
 
   select.addEventListener('change', () => void show());
   closeBtn.addEventListener('click', closeModelViewer);
+  playBtn.addEventListener('click', () => {
+    if (!mixer || playActions.length === 0) return;
+    animPaused = !animPaused;
+    for (const action of playActions) action.paused = animPaused;
+    playBtn.textContent = animPaused ? '▶ anim' : '⏸ anim';
+  });
 
   const tick = (): void => {
     if (disposed) return;
+    mixer?.update(clock.getDelta());
     controls?.update();
     renderer?.render(scene, camera);
     raf = requestAnimationFrame(tick);
@@ -316,6 +479,9 @@ export function closeModelViewer(): void {
   if (!overlay) return;
   disposed = true;
   cancelAnimationFrame(raf);
+  mixer?.stopAllAction();
+  mixer = null;
+  playActions = [];
   controls?.dispose();
   controls = null;
   renderer?.dispose();

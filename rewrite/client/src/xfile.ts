@@ -58,12 +58,31 @@ export interface XFrame {
   children: XFrame[];
 }
 
+/** one AnimationKey entry — `type` per .x spec: 0=quat(wxyz) 1=scale 2=pos 3/4=matrix(row-major16) */
+export interface XAnimKey {
+  time: number;
+  type: number;
+  values: number[];
+}
+
+/** one `Animation { { bone } AnimationKey… }` — keys drive a Frame by name */
+export interface XAnimChannel {
+  boneName: string;
+  keys: XAnimKey[];
+}
+
+export interface XAnimationSet {
+  name: string;
+  channels: XAnimChannel[];
+}
+
 export interface XFile {
   frames: XFrame[];
   /** meshes declared outside any frame */
   globalMeshes: XMesh[];
   /** top-level `Material name { … }` objects (texture sources for refs) */
   globalMaterials: XMaterial[];
+  animations: XAnimationSet[];
   animTicksPerSecond: number | null;
 }
 
@@ -600,44 +619,52 @@ function parseFrame(r: XReader): XFrame {
 }
 
 /** skip `AnimationKey` payloads (viewer v1 plays no animation). */
-function parseAnimationKey(r: XReader): void {
+function parseAnimationKey(r: XReader): XAnimKey[] {
   r.readHead();
   const keyType = r.readInt();
   const numKeys = r.readInt();
+  const keys: XAnimKey[] = [];
   for (let k = 0; k < numKeys; k++) {
-    r.readInt(); // time
+    const time = r.readInt();
+    let values: number[];
     if (keyType === 0) {
       r.readInt(); // must be 4
-      for (let i = 0; i < 4; i++) r.readFloat();
+      values = [];
+      for (let i = 0; i < 4; i++) values.push(r.readFloat());
       r.checkForSemicolon(); // text: `;;` after quaternion (assimp)
     } else if (keyType === 1 || keyType === 2) {
       r.readInt(); // must be 3
-      r.readFloat(); r.readFloat(); r.readFloat();
+      values = [r.readFloat(), r.readFloat(), r.readFloat()];
       r.testForSeparator(); // text: ReadVector3 trailing separator
     } else if (keyType === 3 || keyType === 4) {
       r.readInt(); // must be 16
-      for (let i = 0; i < 16; i++) r.readFloat();
+      values = [];
+      for (let i = 0; i < 16; i++) values.push(r.readFloat());
       r.checkForSemicolon(); // text: `;;` after matrix (assimp)
     } else {
       throw new XParseError(`unknown animation key type ${keyType}`);
     }
+    keys.push({ time, type: keyType, values });
     r.checkForSeparator(); // per-key `,` / `;` (assimp: after every key)
   }
   r.checkClosingBrace();
+  return keys;
 }
 
-function parseAnimation(r: XReader): void {
+function parseAnimation(r: XReader): XAnimChannel {
   r.readHead();
+  const channel: XAnimChannel = { boneName: '', keys: [] };
   for (;;) {
     const t = r.getToken();
     if (t === null) throw new XParseError('EOF in animation');
     if (t === '}') break;
-    if (t === 'AnimationKey') parseAnimationKey(r);
+    if (t === 'AnimationKey') channel.keys.push(...parseAnimationKey(r));
     else if (t === '{') {
-      r.getToken(); // bone name
+      channel.boneName = r.getToken() ?? '';
       r.checkClosingBrace();
     } else skipUnknown(r);
   }
+  return channel;
 }
 
 /**
@@ -655,7 +682,8 @@ export function parseXFile(data: Uint8Array): XFile {
   r.floatSize = parseInt(m[5] + m[6], 10) === 64 ? 8 : 4;
 
   const out: XFile = {
-    frames: [], globalMeshes: [], globalMaterials: [], animTicksPerSecond: null,
+    frames: [], globalMeshes: [], globalMaterials: [], animations: [],
+    animTicksPerSecond: null,
   };
   for (;;) {
     const t = r.getToken();
@@ -674,13 +702,14 @@ export function parseXFile(data: Uint8Array): XFile {
       out.animTicksPerSecond = r.readInt();
       r.checkClosingBrace();
     } else if (t === 'AnimationSet') {
-      r.readHead();
+      const set: XAnimationSet = { name: r.readHead() || 'animset', channels: [] };
       for (;;) {
         const s = r.getToken();
         if (s === null || s === '}') break;
-        if (s === 'Animation') parseAnimation(r);
+        if (s === 'Animation') set.channels.push(parseAnimation(r));
         else skipUnknown(r);
       }
+      out.animations.push(set);
     } else if (t === 'Material') {
       out.globalMaterials.push(parseMaterial(r));
     } else if (t === '}') {
