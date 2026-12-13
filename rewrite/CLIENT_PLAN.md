@@ -180,6 +180,21 @@ run) — the protocol and state machine are the contract; art is data.
   server-flag-only (`active_flags_tw.txt` = ServerDefine dump, NOT client
   flags) — the exe has no such field; removed from wire3 + wire.ts
   regen. Battery green after the fix.
+- A1 wire audit deepened (2026-12-13): `tools/a1_audit.py --all` now
+  auto-discovers **all 346 serialized structs** (declared ≡ serialized, no
+  gaps; the 61-entry login list became `--a1`), caches the 96 MB
+  decompile (33s → 10s), understands the second exe body form
+  (`KSerializer::Put/Get<T>` templates for element structs, best-candidate
+  scoring against our decl), and resolves Hex-Rays receiver aliases
+  (`v2 = &obj->parent; v2->m_bar` → `parent.m_bar`) instead of mixing
+  bare/dotted names. Result **OK=328 / TRIAGED=9 / VERIFIED=9 / BAD=0**.
+  Real fixes found: `KEGS_GET_SKILL_REQ` was missing `m_vecNowLearnSkill`
+  (the exe writes it first — a real-client stream misalignment invisible
+  to our self-consistent testclient), plus three field names aligned to
+  the original decl (`m_ItemID`, `m_mapResultItem`, `unitUID`). `wire.ts`
+  regenerated (+464 stale struct catch-up incl. Phase-16 temp inventory,
+  −16 renames/field). Battery green: testclient 0 FAIL, full client
+  suite, a1 346/0.
 - A1 dispatch-gap run: 278 client AddServerPacket expectations vs our
   switches -> 222 unhandled REQs; shipped 61 unblocking stub-ACKs
   (51 KPacketOK + 10 exe-verified layouts, `server/wire8.*` +

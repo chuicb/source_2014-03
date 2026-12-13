@@ -1121,6 +1121,15 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 - **驗收**：`test:model` **359/359**（＋結構斷言：bone 名／time 有限非負／value arity 按 type／每檔 channel 綁 frame；＋**buildClips 真跑**：clip>0、values=times×stride、dedupe 後時刻嚴格遞增——抓到過一版 dedupe 迭代自身 bug）；`tsc` 0、`test:golden`/`test:art`/`e2e`×4/`build` 全綠、testclient **691/0**、a1 **61/0**（server 零改動）。
 - **尾修（同日）**：多 AnimationSet 檔（`Stone_EarthBreaker` Broken/Wait **共用同一批 bone**）原設計全部同時 `action.play()` → mixer 把兩套姿態混成半姿態——改**單 set 選播**：bar 增 set 下拉、`loadModel` 只建 mixer 不播、`playSet(idx)` 停舊播新（預設 set0、切換模型重播）、⏸/▶ 只作用當前 set；test +`clips<=sets` 與 multi-set 斷言（stone 必產2 clips、全域17 clips）→ **377/377**；全套綠＋testclient **691/0**。**defer 餘**：KSM 角色 mesh（RE 鎖定）＝C5 唯一未竟項。
 
+### 已完成：A1 wire 對拍深化——全 surface 346 struct（2026-12-13）
+
+- **工具**（`rewrite/tools/a1_audit.py`）：`--all` 改**自動發現**＝SRCS 全部 `SERIALIZE_DEFINE` struct（declared≡serialized **346**、零缺口；原 61 手動登錄改 `--a1` 子集）；96MB decompile 改 process 快取（33s→10s）；新增第二種 exe 本體形式 **`KSerializer::Put/Get<T>` 模板形**（元素／資料 struct 不走 `SerializeHelper::PutInto`；多候選以「命中我方 decl 欄位數」取勝，防 Hex-Rays 模板誤標）；**receiver-aware alias 解析**（`v2 = &obj->parent; v2->m_bar` → `parent.m_bar`——此前 bare/dotted 混淆會把 top-level 欄位與嵌套別名互判）＋alias raw-first（`GetFrom(this,(Tree*)v2)` ＝首欄讀法）。
+- **真修正＝ `KEGS_GET_SKILL_REQ` 漏欄**：exe PutInto 首欄 `Put<vector<int>>(… m_vecNowLearnSkill)`，我方只有 2 欄（page＋map）＝對 real client 首欄錯位（testclient 同構故測不出）→ `wire8.h/.cpp` 補 `m_vecNowLearnSkill` 首欄＋PUT/GET、`gen_wire_ts.py` 重生 wire.ts。
+- **欄名對齊原版 3 處**（wire 序相同、audit 以名為身份）：`USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK.m_iItemID → m_ItemID`、`ITEM_EXCHANGE_ACK.m_mapInsertedItem → m_mapResultItem`（map<int,int> 同型）、`USER_COMMUNITY_SURVEY_NEW_ACK.m_unitUID → unitUID`（exe 原文無前綴小寫；decl 允許名單＋`unitUID`）。
+- **分類終局**：**OK=328／TRIAGED=9／VERIFIED=9／MISMATCH=0（exit 0）**。TRIAGED＝decompiler 假象（元素 serializer inlining、stale-IDB 尾巴…理由在 script）；VERIFIED＝handler-inline 證據（`GET_WISH_LIST` 容器＝`map<int,int>`——`Left->_Myval.second` 迴圈與 pair node 實錘、`GET_NEXT_SKILL_PAGE`={m_iOK,m_iED}、`SUPPORT_MATERIAL`＝bare bool 等）；8 個舊 TRIAGED 在 receiver-aware 下轉**正當 OK**（刻意移出 TRIAGED，未來回歸才會浮現）。
+- **附帶**：`wire.ts` stale 補齊（+464/−16：Phase16 temp-inventory 等整批結構首度進 client proto＋本次 4 處欄位）。
+- **驗收**：`a1_audit.py --all` **346/0**、testclient **0 FAIL**（`PASS:` 696、尾行 sub-tests green、無新增 check；P9 coin／P12 item id 為既有 RNG 浮動）、`tsc` 0、`test:golden`/`test:art`/`e2e`×4/`build`/`test:model`（377）全綠、vite 200；server/testclient 重建＋server 重起（wire8 變更）。
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）

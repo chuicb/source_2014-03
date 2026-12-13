@@ -17,7 +17,9 @@ Checks (per struct, where both sides exist):
 
 Usage:
   a1_audit.py <struct> [...]
-  a1_audit.py --all        (A1 login-path structs registered below)
+  a1_audit.py --all        (full surface: every struct with a
+                            SERIALIZE_DEFINE on our side, auto-discovered)
+  a1_audit.py --a1         (A1 login-path structs registered below)
 """
 import re
 import sys
@@ -30,6 +32,26 @@ DECLS = [OURS + '/' + f for f in
 SRCS = [OURS + '/' + f for f in
         ('packets.cpp', 'event.cpp', 'wire8.cpp', 'wire7.cpp', 'wire6.cpp',
          'wire5.cpp', 'wire4.cpp', 'wire3.cpp')]
+
+# full-surface cache: the decompile is ~96 MB, read it (and our headers)
+# once per process instead of once per struct.
+_CACHE = {}
+
+
+def discover_all():
+    """every struct that has a SERIALIZE_DEFINE on our side, in DECLS
+    declaration order (declared == serialized surface, 346 as of C7)."""
+    seen, out = set(), []
+    for p in SRCS:
+        try:
+            txt = _read(p)
+        except OSError:
+            continue
+        for m in re.finditer(r'SERIALIZE_DEFINE_(?:PUT|GET)\(\s*(K\w+)\s*,', txt):
+            if m.group(1) not in seen:
+                seen.add(m.group(1))
+                out.append(m.group(1))
+    return out
 
 A1_STRUCTS = [
     'KAccountInfo', 'KAccountOption', 'KAccountBlockInfo',
@@ -94,6 +116,13 @@ TRIAGED = {
     'KMissionInstance': 'KSubMissionInstance element inlined after vec',
     'KQuestInstance': 'KSubQuestInstance element inlined after vec',
     'KUserPShopAgencyInfo': 'KSellPShopItemBackupData element inlined',
+    # C7 full-surface run: same element-inlining artifact (trailing
+    # tokens == the element struct's declared fields). The other C7
+    # element cases (COMMUNITY_USER_LIST/TUTORIAL_STUDENT_LIST/...) now
+    # align automatically under receiver-aware extraction and are OK;
+    # they are deliberately NOT listed so a future regression surfaces.
+    'KEGS_DROP_ITEM_NOT':
+        'KDropItemData element loop after m_DropItemDataList/m_CreatePos',
     # IDB type library is STALE for these (fields exist in code, names do
     # not): serialization ops verified present at shifted offsets.
     'KEGS_SELECT_UNIT_1_NOT':
@@ -117,6 +146,20 @@ VERIFIED_MISSING = {
     'KEGS_PARTY_BAN_USER_NOT': 'empty struct -- no fields',
     'KPerformerInfo':
         'inlined in KEvent GetFrom; Event.h registers the same TAG',
+    # C7: no standalone SerializeHelper body under the K-prefixed name;
+    # handler-level evidence below.
+    'KEGS_GET_WISH_LIST_ACK':
+        'GetFrom inlined in the cash-shop handler as a raw first-member '
+        'cast (std::set<int>*); container proven map<int,int> by the '
+        "Left->_Myval.second <= 0 filter loop and pair-typed tree node",
+    'KEGS_GET_NEXT_SKILL_PAGE_ED_ACK':
+        'CX2SkillTree::Handler_EGS_GET_NEXT_SKILL_PAGE_ED_ACK reads via '
+        'inlined GetFrom (IDB types the local KEGS_GET_NEXT_BANK_ED_ACK); '
+        'init writes m_iOK=0, m_iED=0 == our 2 fields',
+    'KEGS_SUPPORT_MATERIAL_EVENT_TIME_ACK':
+        'CX2UIShop::Handler reads a bare bool via KSerializer::Get(&v7, '
+        '&kEvent) -- no struct wrapper on the client side; payload = our '
+        'single m_bActive',
 }
 
 # known typedefs in the original ClientPacket.h / our wire7.h
@@ -125,8 +168,10 @@ ALIASES = {'KECH_GET_CHANNEL_LIST_ACK', 'KECH_GET_SERVERGROUP_LIST_ACK',
 
 
 def _read(path):
-    with open(path, encoding='utf-8', errors='replace') as f:
-        return f.read()
+    if path not in _CACHE:
+        with open(path, encoding='utf-8', errors='replace') as f:
+            _CACHE[path] = f.read()
+    return _CACHE[path]
 
 
 def decl_fields(struct, depth=0):
@@ -145,7 +190,7 @@ def decl_fields(struct, depth=0):
             # `m_foo = 0;` (ctor init as last resort) + KServerSetData's
             # lowercase trio. First match = first declared field.
             fields = re.findall(
-                r'\b(m_\w+|serverSetID|serverSetName|userCountLevel)'
+                r'\b(m_\w+|serverSetID|serverSetName|userCountLevel|unitUID)'
                 r'\s*(?:\[\s*\d+\s*\])?\s*[;=]', body)
             if fields:
                 return fields
@@ -169,46 +214,92 @@ def flatten(seq, depth=0):
     return out
 
 
+def _body_fields(body, struct):
+    """ordered exe tokens of one serializer body (shared by the
+    SerializeHelper and KSerializer::Put/Get<T> candidate forms)."""
+    # drop vector/map-clear preamble lines: Hex-Rays renders element
+    # dtors as bogus `::~pair(...(NoticeInfo *)&Myfirst->m_field)` calls
+    body = '\n'.join(ln for ln in body.splitlines()
+                     if '::~' not in ln and 'NoticeInfo' not in ln)
+    fields = []
+    # raw/cast first-member idioms: `Get(ks, (unsigned int *)obj)` or
+    # `Put(ks, (wstring*)obj)` -- both read/write the FIRST member
+    if re.search(r'(?:Get|Put)\(\s*(?:ks|this),\s*\(.*?\)\s*obj\)', body, re.S):
+        fields.append('__RAW_FIRST__')
+    # alias raw-first: `v2 = obj;` then GetFrom/Put called with the alias
+    # cast to a foreign type -- reads the FIRST member through the struct
+    # pointer (e.g. KItemQuantityUpdate's map via (Tree_val*)v2).
+    m_alias = re.search(r'(\w+)\s*=\s*obj\s*;', body)
+    if m_alias:
+        alias = m_alias.group(1)
+        if re.search(r'(?:SerializeHelper::)?(?:GetFrom|Put|Get)\b[^(]*'
+                     r'\(\s*(?:ks|this),\s*\([^)]*\*\)\s*%s\s*\)' % alias,
+                     body, re.S):
+            fields.append('__RAW_FIRST__')
+    # any `->field` chain, receiver-aware: Hex-Rays aliases locals
+    # (`v2 = obj;` / `v2 = &obj->parent;` then `v2->m_bar`), which must
+    # resolve to `parent.m_bar` -- a bare `m_bar` could otherwise be
+    # mistaken for a top-level field (or vice versa). Filtered to
+    # plausible struct fields (drop STL internals like _Mypair/_Parent
+    # and map-node-cast noise not in our decl).
+    ours = set(decl_fields(struct) or [])
+    aliases = {}
+    for m in re.finditer(
+            r'(\w+)\s*=\s*&?\s*obj(?:->(\w+(?:\.\w+)*))?\s*;', body):
+        aliases[m.group(1)] = m.group(2) or ''
+    for m in re.finditer(r'(\w+)->((?:m_)?\w+(?:\.m_\w+)*)', body):
+        recv, field = m.group(1), m.group(2)
+        if recv == 'obj':
+            tok = field
+        elif recv in aliases:
+            pre = aliases[recv]
+            tok = pre + '.' + field if pre else field
+        else:
+            tok = field  # unknown receiver: best effort (old behaviour)
+        base = tok.split('.')[0]
+        if base.startswith('m_') or base in ours:
+            if tok not in fields:
+                fields.append(tok)
+    # IDB-stale struct tails render as `&obj[1]...` offsets: count the
+    # trailing Get/Put calls and mark them (names unavailable)
+    tail_n = sum(1 for ln in body.splitlines() if 'obj[1]' in ln)
+    if tail_n:
+        fields.append('__TAIL_%d__' % tail_n)
+    seen, seq = set(), []
+    for f in fields:
+        if f not in seen:
+            seen.add(f)
+            seq.append(f)
+    return seq
+
+
 def exe_funcs(struct):
     src = _read(EXE)
     out = {}
+    decl = set(decl_fields(struct) or [])
     for kind in ('PutInto', 'GetFrom'):
-        m = re.search(
+        # candidate bodies: the SerializeHelper free functions (packet
+        # structs) and the KSerializer::Put/Get<T> template methods
+        # (element/nested data structs use the template form).
+        cands = []
+        for m in re.finditer(
             r'SerializeHelper::%s\(KSerializer \*ks, (?:const )?%s \*obj\)\s*\{(.*?)\n\}'
-            % (kind, struct), src, re.S)
-        if not m:
+            % (kind, struct), src, re.S):
+            cands.append(m.group(1))
+        tkind = 'Put' if kind == 'PutInto' else 'Get'
+        for m in re.finditer(
+            r'KSerializer::%s<%s>\(KSerializer \*(?:this|ks),[^)]*\)\s*\{(.*?)\n\}'
+            % (tkind, struct), src, re.S):
+            cands.append(m.group(1))
+        if not cands:
             out[kind] = None
             continue
-        body = m.group(1)
-        # drop vector/map-clear preamble lines: Hex-Rays renders element
-        # dtors as bogus `::~pair(...(NoticeInfo *)&Myfirst->m_field)` calls
-        body = '\n'.join(ln for ln in body.splitlines()
-                         if '::~' not in ln and 'NoticeInfo' not in ln)
-        fields = []
-        # raw/cast first-member idioms: `Get(ks, (unsigned int *)obj)` or
-        # `Put(ks, (wstring*)obj)` -- both read/write the FIRST member
-        if re.search(r'(?:Get|Put)\(\s*ks,\s*\(.*?\)\s*obj\)', body, re.S):
-            fields.append('__RAW_FIRST__')
-        # any `->field` chain (Hex-Rays aliases locals as v2 = obj),
-        # filtered to plausible struct fields (drop STL internals like
-        # _Mypair/_Parent and map-node-cast noise not in our decl)
-        ours = set(decl_fields(struct) or [])
-        for tok in re.findall(r'->((?:m_)?\w+(?:\.m_\w+)*)', body):
-            base = tok.split('.')[0]
-            if base.startswith('m_') or base in ours:
-                if tok not in fields:
-                    fields.append(tok)
-        # IDB-stale struct tails render as `&obj[1]...` offsets: count the
-        # trailing Get/Put calls and mark them (names unavailable)
-        tail_n = sum(1 for ln in body.splitlines() if 'obj[1]' in ln)
-        if tail_n:
-            fields.append('__TAIL_%d__' % tail_n)
-        seen, seq = set(), []
-        for f in fields:
-            if f not in seen:
-                seen.add(f)
-                seq.append(f)
-        out[kind] = seq
+        # Hex-Rays mislabels some template instantiations (stale IDB type
+        # dedup): pick the body whose extracted fields hit our decl most.
+        # Ties keep the first candidate (SerializeHelper listed first).
+        body = max(cands, key=lambda b: len(
+            set(_body_fields(b, struct)) & decl))
+        out[kind] = _body_fields(body, struct)
     return out['PutInto'], out['GetFrom']
 
 
@@ -310,7 +401,7 @@ def audit(struct):
     def cmp_dir(label, exe_seq, our_seq):
         if exe_seq is None or our_seq is None:
             return None
-        _, our_flat = flatten_pair(exe_seq, our_seq)
+        exe_seq, our_flat = flatten_pair(exe_seq, our_seq)
         # stale-IDB tail: compare prefix, then count-only for the tail
         if exe_seq and isinstance(exe_seq[-1], str) \
                 and exe_seq[-1].startswith('__TAIL_'):
@@ -343,7 +434,12 @@ def audit(struct):
 
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
-    structs = A1_STRUCTS if (not args or args[0] == '--all') else args
+    if not args and '--a1' in sys.argv:
+        structs = A1_STRUCTS
+    elif not args or args[0] == '--all':
+        structs = discover_all()
+    else:
+        structs = args
     bad = 0
     for s in structs:
         status, name, probs = audit(s)

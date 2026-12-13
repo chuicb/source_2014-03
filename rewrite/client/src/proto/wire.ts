@@ -5405,6 +5405,102 @@ export function defaultKEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT(): KEGS_CHANGE_EQU
   };
 }
 
+export interface KTempInventoryItemInfo {
+  m_iTempItemUID: number;
+  m_iItemID: number;
+  m_iQuantity: number;
+  m_ucSealData: number;
+  m_cEnchantLevel: number;
+}
+
+export function readKTempInventoryItemInfo(r: Reader): KTempInventoryItemInfo {
+  return {
+    m_iTempItemUID: r.i32(),
+    m_iItemID: r.i32(),
+    m_iQuantity: r.i32(),
+    m_ucSealData: r.u8(),
+    m_cEnchantLevel: r.i8(),
+  };
+}
+
+export function writeKTempInventoryItemInfo(w: Writer, v: KTempInventoryItemInfo): void {
+  w.i32(v.m_iTempItemUID);
+  w.i32(v.m_iItemID);
+  w.i32(v.m_iQuantity);
+  w.u8(v.m_ucSealData);
+  w.i8(v.m_cEnchantLevel);
+}
+
+export function defaultKTempInventoryItemInfo(): KTempInventoryItemInfo {
+  return {
+    m_iTempItemUID: 0,
+    m_iItemID: 0,
+    m_iQuantity: 0,
+    m_ucSealData: 0,
+    m_cEnchantLevel: 0,
+  };
+}
+
+export interface KEGS_GET_ITEM_TEMP_INVENTORY_NOT {
+  m_kTempInvenItem: KTempInventoryItemInfo;
+}
+
+export function readKEGS_GET_ITEM_TEMP_INVENTORY_NOT(r: Reader): KEGS_GET_ITEM_TEMP_INVENTORY_NOT {
+  return {
+    m_kTempInvenItem: readKTempInventoryItemInfo(r),
+  };
+}
+
+export function writeKEGS_GET_ITEM_TEMP_INVENTORY_NOT(w: Writer, v: KEGS_GET_ITEM_TEMP_INVENTORY_NOT): void {
+  writeKTempInventoryItemInfo(w, v.m_kTempInvenItem);
+}
+
+export function defaultKEGS_GET_ITEM_TEMP_INVENTORY_NOT(): KEGS_GET_ITEM_TEMP_INVENTORY_NOT {
+  return {
+    m_kTempInvenItem: defaultKTempInventoryItemInfo(),
+  };
+}
+
+export interface KEGS_GET_TEMP_ITEM_REQ {
+  m_iTempItemUID: number;
+}
+
+export function readKEGS_GET_TEMP_ITEM_REQ(r: Reader): KEGS_GET_TEMP_ITEM_REQ {
+  return {
+    m_iTempItemUID: r.i32(),
+  };
+}
+
+export function writeKEGS_GET_TEMP_ITEM_REQ(w: Writer, v: KEGS_GET_TEMP_ITEM_REQ): void {
+  w.i32(v.m_iTempItemUID);
+}
+
+export function defaultKEGS_GET_TEMP_ITEM_REQ(): KEGS_GET_TEMP_ITEM_REQ {
+  return {
+    m_iTempItemUID: 0,
+  };
+}
+
+export interface KEGS_DELETE_TEMP_ITEM_REQ {
+  m_iTempItemUID: number;
+}
+
+export function readKEGS_DELETE_TEMP_ITEM_REQ(r: Reader): KEGS_DELETE_TEMP_ITEM_REQ {
+  return {
+    m_iTempItemUID: r.i32(),
+  };
+}
+
+export function writeKEGS_DELETE_TEMP_ITEM_REQ(w: Writer, v: KEGS_DELETE_TEMP_ITEM_REQ): void {
+  w.i32(v.m_iTempItemUID);
+}
+
+export function defaultKEGS_DELETE_TEMP_ITEM_REQ(): KEGS_DELETE_TEMP_ITEM_REQ {
+  return {
+    m_iTempItemUID: 0,
+  };
+}
+
 export interface KPartyInfo {
   m_iPartyUID: bigint;
   m_cPartyType: number;
@@ -7628,28 +7724,28 @@ export function defaultKEGS_USE_ITEM_IN_INVENTORY_ACK(): KEGS_USE_ITEM_IN_INVENT
 export interface KEGS_USE_QUICK_SLOT_ACK {
   m_iOK: number;
   m_InventorySlotInfo: KInventoryItemInfo;
-  m_iItemID: number;
+  m_ItemID: number;
 }
 
 export function readKEGS_USE_QUICK_SLOT_ACK(r: Reader): KEGS_USE_QUICK_SLOT_ACK {
   return {
     m_iOK: r.i32(),
     m_InventorySlotInfo: readKInventoryItemInfo(r),
-    m_iItemID: r.i32(),
+    m_ItemID: r.i32(),
   };
 }
 
 export function writeKEGS_USE_QUICK_SLOT_ACK(w: Writer, v: KEGS_USE_QUICK_SLOT_ACK): void {
   w.i32(v.m_iOK);
   writeKInventoryItemInfo(w, v.m_InventorySlotInfo);
-  w.i32(v.m_iItemID);
+  w.i32(v.m_ItemID);
 }
 
 export function defaultKEGS_USE_QUICK_SLOT_ACK(): KEGS_USE_QUICK_SLOT_ACK {
   return {
     m_iOK: 0,
     m_InventorySlotInfo: defaultKInventoryItemInfo(),
-    m_iItemID: 0,
+    m_ItemID: 0,
   };
 }
 
@@ -7769,6 +7865,38 @@ export function defaultKEGS_UPDATE_UNIT_INFO_NOT(): KEGS_UPDATE_UNIT_INFO_NOT {
   };
 }
 
+export interface KEGS_CHAR_LEVEL_UP_NOT {
+  m_iUnitUID: bigint;
+  m_ucLevel: number;
+  m_kBaseStat: KStat;
+  m_kGameStat: KStat;
+}
+
+export function readKEGS_CHAR_LEVEL_UP_NOT(r: Reader): KEGS_CHAR_LEVEL_UP_NOT {
+  return {
+    m_iUnitUID: r.i64(),
+    m_ucLevel: r.u8(),
+    m_kBaseStat: readKStat(r),
+    m_kGameStat: readKStat(r),
+  };
+}
+
+export function writeKEGS_CHAR_LEVEL_UP_NOT(w: Writer, v: KEGS_CHAR_LEVEL_UP_NOT): void {
+  w.i64(v.m_iUnitUID);
+  w.u8(v.m_ucLevel);
+  writeKStat(w, v.m_kBaseStat);
+  writeKStat(w, v.m_kGameStat);
+}
+
+export function defaultKEGS_CHAR_LEVEL_UP_NOT(): KEGS_CHAR_LEVEL_UP_NOT {
+  return {
+    m_iUnitUID: 0n,
+    m_ucLevel: 0,
+    m_kBaseStat: defaultKStat(),
+    m_kGameStat: defaultKStat(),
+  };
+}
+
 export interface KEGS_QUEST_COMPLETE_ACK {
   m_iOK: number;
   m_kCompleteQuestInfo: KCompleteQuestInfo;
@@ -7830,24 +7958,28 @@ export function defaultKGetSkillInfo(): KGetSkillInfo {
 }
 
 export interface KEGS_GET_SKILL_REQ {
+  m_vecNowLearnSkill: ReadonlyArray<number>;
   m_iActiveSkillPageNumber: number;
   m_mapSkillList: ReadonlyArray<[number, KGetSkillInfo]>;
 }
 
 export function readKEGS_GET_SKILL_REQ(r: Reader): KEGS_GET_SKILL_REQ {
   return {
+    m_vecNowLearnSkill: readArray(r, () => r.i32()),
     m_iActiveSkillPageNumber: r.i32(),
     m_mapSkillList: readMap(r, () => r.i32(), () => readKGetSkillInfo(r)),
   };
 }
 
 export function writeKEGS_GET_SKILL_REQ(w: Writer, v: KEGS_GET_SKILL_REQ): void {
+  writeArray(w, v.m_vecNowLearnSkill, (it) => w.i32(it));
   w.i32(v.m_iActiveSkillPageNumber);
   writeMap(w, v.m_mapSkillList, (it) => w.i32(it), (it) => writeKGetSkillInfo(w, it));
 }
 
 export function defaultKEGS_GET_SKILL_REQ(): KEGS_GET_SKILL_REQ {
   return {
+    m_vecNowLearnSkill: [],
     m_iActiveSkillPageNumber: 0,
     m_mapSkillList: [],
   };
@@ -8500,28 +8632,28 @@ export function defaultKEGS_DUNGEON_SECRET_STAGE_ENTER_CHECK_ACK(): KEGS_DUNGEON
 export interface KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK {
   m_iOK: number;
   m_InventorySlotInfo: KInventoryItemInfo;
-  m_iItemID: number;
+  m_ItemID: number;
 }
 
 export function readKEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK(r: Reader): KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK {
   return {
     m_iOK: r.i32(),
     m_InventorySlotInfo: readKInventoryItemInfo(r),
-    m_iItemID: r.i32(),
+    m_ItemID: r.i32(),
   };
 }
 
 export function writeKEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK(w: Writer, v: KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK): void {
   w.i32(v.m_iOK);
   writeKInventoryItemInfo(w, v.m_InventorySlotInfo);
-  w.i32(v.m_iItemID);
+  w.i32(v.m_ItemID);
 }
 
 export function defaultKEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK(): KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK {
   return {
     m_iOK: 0,
     m_InventorySlotInfo: defaultKInventoryItemInfo(),
-    m_iItemID: 0,
+    m_ItemID: 0,
   };
 }
 
@@ -8882,6 +9014,250 @@ export function defaultKEGS_DELETE_ITEM_ACK(): KEGS_DELETE_ITEM_ACK {
   return {
     m_iOK: 0,
     m_kInventoryItemInfo: defaultKInventoryItemInfo(),
+  };
+}
+
+export interface KEGS_REPAIR_ITEM_REQ {
+  m_vecItemUID: ReadonlyArray<bigint>;
+}
+
+export function readKEGS_REPAIR_ITEM_REQ(r: Reader): KEGS_REPAIR_ITEM_REQ {
+  return {
+    m_vecItemUID: readArray(r, () => r.i64()),
+  };
+}
+
+export function writeKEGS_REPAIR_ITEM_REQ(w: Writer, v: KEGS_REPAIR_ITEM_REQ): void {
+  writeArray(w, v.m_vecItemUID, (it) => w.i64(it));
+}
+
+export function defaultKEGS_REPAIR_ITEM_REQ(): KEGS_REPAIR_ITEM_REQ {
+  return {
+    m_vecItemUID: [],
+  };
+}
+
+export interface KEGS_DELETE_ITEM_REQ {
+  m_iItemUID: bigint;
+  m_iQuantity: number;
+}
+
+export function readKEGS_DELETE_ITEM_REQ(r: Reader): KEGS_DELETE_ITEM_REQ {
+  return {
+    m_iItemUID: r.i64(),
+    m_iQuantity: r.i32(),
+  };
+}
+
+export function writeKEGS_DELETE_ITEM_REQ(w: Writer, v: KEGS_DELETE_ITEM_REQ): void {
+  w.i64(v.m_iItemUID);
+  w.i32(v.m_iQuantity);
+}
+
+export function defaultKEGS_DELETE_ITEM_REQ(): KEGS_DELETE_ITEM_REQ {
+  return {
+    m_iItemUID: 0n,
+    m_iQuantity: 0,
+  };
+}
+
+export interface KEGS_IDENTIFY_ITEM_REQ {
+  m_iItemUID: bigint;
+  m_iQuantity: number;
+}
+
+export function readKEGS_IDENTIFY_ITEM_REQ(r: Reader): KEGS_IDENTIFY_ITEM_REQ {
+  return {
+    m_iItemUID: r.i64(),
+    m_iQuantity: r.i32(),
+  };
+}
+
+export function writeKEGS_IDENTIFY_ITEM_REQ(w: Writer, v: KEGS_IDENTIFY_ITEM_REQ): void {
+  w.i64(v.m_iItemUID);
+  w.i32(v.m_iQuantity);
+}
+
+export function defaultKEGS_IDENTIFY_ITEM_REQ(): KEGS_IDENTIFY_ITEM_REQ {
+  return {
+    m_iItemUID: 0n,
+    m_iQuantity: 0,
+  };
+}
+
+export interface KEGS_SEAL_ITEM_REQ {
+  m_iDestItemUID: bigint;
+  m_iSealItemUID: bigint;
+}
+
+export function readKEGS_SEAL_ITEM_REQ(r: Reader): KEGS_SEAL_ITEM_REQ {
+  return {
+    m_iDestItemUID: r.i64(),
+    m_iSealItemUID: r.i64(),
+  };
+}
+
+export function writeKEGS_SEAL_ITEM_REQ(w: Writer, v: KEGS_SEAL_ITEM_REQ): void {
+  w.i64(v.m_iDestItemUID);
+  w.i64(v.m_iSealItemUID);
+}
+
+export function defaultKEGS_SEAL_ITEM_REQ(): KEGS_SEAL_ITEM_REQ {
+  return {
+    m_iDestItemUID: 0n,
+    m_iSealItemUID: 0n,
+  };
+}
+
+export interface KEGS_UNSEAL_ITEM_REQ {
+  m_iDestItemUID: bigint;
+}
+
+export function readKEGS_UNSEAL_ITEM_REQ(r: Reader): KEGS_UNSEAL_ITEM_REQ {
+  return {
+    m_iDestItemUID: r.i64(),
+  };
+}
+
+export function writeKEGS_UNSEAL_ITEM_REQ(w: Writer, v: KEGS_UNSEAL_ITEM_REQ): void {
+  w.i64(v.m_iDestItemUID);
+}
+
+export function defaultKEGS_UNSEAL_ITEM_REQ(): KEGS_UNSEAL_ITEM_REQ {
+  return {
+    m_iDestItemUID: 0n,
+  };
+}
+
+export interface KEGS_ITEM_EVALUATE_REQ {
+  m_iItemUID: bigint;
+}
+
+export function readKEGS_ITEM_EVALUATE_REQ(r: Reader): KEGS_ITEM_EVALUATE_REQ {
+  return {
+    m_iItemUID: r.i64(),
+  };
+}
+
+export function writeKEGS_ITEM_EVALUATE_REQ(w: Writer, v: KEGS_ITEM_EVALUATE_REQ): void {
+  w.i64(v.m_iItemUID);
+}
+
+export function defaultKEGS_ITEM_EVALUATE_REQ(): KEGS_ITEM_EVALUATE_REQ {
+  return {
+    m_iItemUID: 0n,
+  };
+}
+
+export interface KEGS_RESTORE_ITEM_REQ {
+  m_iItemUID: bigint;
+}
+
+export function readKEGS_RESTORE_ITEM_REQ(r: Reader): KEGS_RESTORE_ITEM_REQ {
+  return {
+    m_iItemUID: r.i64(),
+  };
+}
+
+export function writeKEGS_RESTORE_ITEM_REQ(w: Writer, v: KEGS_RESTORE_ITEM_REQ): void {
+  w.i64(v.m_iItemUID);
+}
+
+export function defaultKEGS_RESTORE_ITEM_REQ(): KEGS_RESTORE_ITEM_REQ {
+  return {
+    m_iItemUID: 0n,
+  };
+}
+
+export interface KEGS_RESTORE_ITEM_EVALUATE_REQ {
+  m_iSupportItemUID: bigint;
+  m_iTargetItemUID: bigint;
+}
+
+export function readKEGS_RESTORE_ITEM_EVALUATE_REQ(r: Reader): KEGS_RESTORE_ITEM_EVALUATE_REQ {
+  return {
+    m_iSupportItemUID: r.i64(),
+    m_iTargetItemUID: r.i64(),
+  };
+}
+
+export function writeKEGS_RESTORE_ITEM_EVALUATE_REQ(w: Writer, v: KEGS_RESTORE_ITEM_EVALUATE_REQ): void {
+  w.i64(v.m_iSupportItemUID);
+  w.i64(v.m_iTargetItemUID);
+}
+
+export function defaultKEGS_RESTORE_ITEM_EVALUATE_REQ(): KEGS_RESTORE_ITEM_EVALUATE_REQ {
+  return {
+    m_iSupportItemUID: 0n,
+    m_iTargetItemUID: 0n,
+  };
+}
+
+export interface KEGS_SOCKET_EXPAND_ITEM_REQ {
+  m_iMaterialItemUID: bigint;
+  m_iTargetItemUID: bigint;
+}
+
+export function readKEGS_SOCKET_EXPAND_ITEM_REQ(r: Reader): KEGS_SOCKET_EXPAND_ITEM_REQ {
+  return {
+    m_iMaterialItemUID: r.i64(),
+    m_iTargetItemUID: r.i64(),
+  };
+}
+
+export function writeKEGS_SOCKET_EXPAND_ITEM_REQ(w: Writer, v: KEGS_SOCKET_EXPAND_ITEM_REQ): void {
+  w.i64(v.m_iMaterialItemUID);
+  w.i64(v.m_iTargetItemUID);
+}
+
+export function defaultKEGS_SOCKET_EXPAND_ITEM_REQ(): KEGS_SOCKET_EXPAND_ITEM_REQ {
+  return {
+    m_iMaterialItemUID: 0n,
+    m_iTargetItemUID: 0n,
+  };
+}
+
+export interface KEGS_USE_QUICK_SLOT_REQ {
+  m_sSlotID: number;
+}
+
+export function readKEGS_USE_QUICK_SLOT_REQ(r: Reader): KEGS_USE_QUICK_SLOT_REQ {
+  return {
+    m_sSlotID: r.i16(),
+  };
+}
+
+export function writeKEGS_USE_QUICK_SLOT_REQ(w: Writer, v: KEGS_USE_QUICK_SLOT_REQ): void {
+  w.i16(v.m_sSlotID);
+}
+
+export function defaultKEGS_USE_QUICK_SLOT_REQ(): KEGS_USE_QUICK_SLOT_REQ {
+  return {
+    m_sSlotID: 0,
+  };
+}
+
+export interface KEGS_USE_ITEM_IN_INVENTORY_REQ {
+  m_iItemUID: bigint;
+  m_iTempCode: bigint;
+}
+
+export function readKEGS_USE_ITEM_IN_INVENTORY_REQ(r: Reader): KEGS_USE_ITEM_IN_INVENTORY_REQ {
+  return {
+    m_iItemUID: r.i64(),
+    m_iTempCode: r.i64(),
+  };
+}
+
+export function writeKEGS_USE_ITEM_IN_INVENTORY_REQ(w: Writer, v: KEGS_USE_ITEM_IN_INVENTORY_REQ): void {
+  w.i64(v.m_iItemUID);
+  w.i64(v.m_iTempCode);
+}
+
+export function defaultKEGS_USE_ITEM_IN_INVENTORY_REQ(): KEGS_USE_ITEM_IN_INVENTORY_REQ {
+  return {
+    m_iItemUID: 0n,
+    m_iTempCode: 0n,
   };
 }
 
@@ -9558,6 +9934,78 @@ export function defaultKEGS_ENCHANT_ITEM_ACK(): KEGS_ENCHANT_ITEM_ACK {
     m_iEnchantedItemUID: 0n,
     m_iEnchantedItemID: 0,
     m_vecInventorySlotInfo: [],
+  };
+}
+
+export interface KEGS_ENCHANT_ITEM_REQ {
+  m_iItemUID: bigint;
+  m_bIsRareEnchantStone: boolean;
+  m_bIsNewEnchant: boolean;
+  m_bIsSupportMaterial: boolean;
+  m_bIsEnchantPlus: boolean;
+  m_bIsDestroyGuard: boolean;
+  m_bDebug: boolean;
+}
+
+export function readKEGS_ENCHANT_ITEM_REQ(r: Reader): KEGS_ENCHANT_ITEM_REQ {
+  return {
+    m_iItemUID: r.i64(),
+    m_bIsRareEnchantStone: r.bool(),
+    m_bIsNewEnchant: r.bool(),
+    m_bIsSupportMaterial: r.bool(),
+    m_bIsEnchantPlus: r.bool(),
+    m_bIsDestroyGuard: r.bool(),
+    m_bDebug: r.bool(),
+  };
+}
+
+export function writeKEGS_ENCHANT_ITEM_REQ(w: Writer, v: KEGS_ENCHANT_ITEM_REQ): void {
+  w.i64(v.m_iItemUID);
+  w.bool(v.m_bIsRareEnchantStone);
+  w.bool(v.m_bIsNewEnchant);
+  w.bool(v.m_bIsSupportMaterial);
+  w.bool(v.m_bIsEnchantPlus);
+  w.bool(v.m_bIsDestroyGuard);
+  w.bool(v.m_bDebug);
+}
+
+export function defaultKEGS_ENCHANT_ITEM_REQ(): KEGS_ENCHANT_ITEM_REQ {
+  return {
+    m_iItemUID: 0n,
+    m_bIsRareEnchantStone: false,
+    m_bIsNewEnchant: false,
+    m_bIsSupportMaterial: false,
+    m_bIsEnchantPlus: false,
+    m_bIsDestroyGuard: false,
+    m_bDebug: false,
+  };
+}
+
+export interface KEGS_SOCKET_ITEM_REQ {
+  m_iItemUID: bigint;
+  m_mapSocketInfo: ReadonlyArray<[number, bigint]>;
+  m_bCheat: boolean;
+}
+
+export function readKEGS_SOCKET_ITEM_REQ(r: Reader): KEGS_SOCKET_ITEM_REQ {
+  return {
+    m_iItemUID: r.i64(),
+    m_mapSocketInfo: readMap(r, () => r.i32(), () => r.i64()),
+    m_bCheat: r.bool(),
+  };
+}
+
+export function writeKEGS_SOCKET_ITEM_REQ(w: Writer, v: KEGS_SOCKET_ITEM_REQ): void {
+  w.i64(v.m_iItemUID);
+  writeMap(w, v.m_mapSocketInfo, (it) => w.i32(it), (it) => w.i64(it));
+  w.bool(v.m_bCheat);
+}
+
+export function defaultKEGS_SOCKET_ITEM_REQ(): KEGS_SOCKET_ITEM_REQ {
+  return {
+    m_iItemUID: 0n,
+    m_mapSocketInfo: [],
+    m_bCheat: false,
   };
 }
 
@@ -10324,7 +10772,7 @@ export function defaultKEGS_CONNECT_CHANNEL_CHANGE_ACK(): KEGS_CONNECT_CHANNEL_C
 export interface KEGS_ITEM_EXCHANGE_ACK {
   m_iOK: number;
   m_vecKInventorySlotInfo: ReadonlyArray<KInventoryItemInfo>;
-  m_mapInsertedItem: ReadonlyArray<[number, number]>;
+  m_mapResultItem: ReadonlyArray<[number, number]>;
   m_iExchangeCount: number;
 }
 
@@ -10332,7 +10780,7 @@ export function readKEGS_ITEM_EXCHANGE_ACK(r: Reader): KEGS_ITEM_EXCHANGE_ACK {
   return {
     m_iOK: r.i32(),
     m_vecKInventorySlotInfo: readArray(r, () => readKInventoryItemInfo(r)),
-    m_mapInsertedItem: readMap(r, () => r.i32(), () => r.i32()),
+    m_mapResultItem: readMap(r, () => r.i32(), () => r.i32()),
     m_iExchangeCount: r.i32(),
   };
 }
@@ -10340,7 +10788,7 @@ export function readKEGS_ITEM_EXCHANGE_ACK(r: Reader): KEGS_ITEM_EXCHANGE_ACK {
 export function writeKEGS_ITEM_EXCHANGE_ACK(w: Writer, v: KEGS_ITEM_EXCHANGE_ACK): void {
   w.i32(v.m_iOK);
   writeArray(w, v.m_vecKInventorySlotInfo, (it) => writeKInventoryItemInfo(w, it));
-  writeMap(w, v.m_mapInsertedItem, (it) => w.i32(it), (it) => w.i32(it));
+  writeMap(w, v.m_mapResultItem, (it) => w.i32(it), (it) => w.i32(it));
   w.i32(v.m_iExchangeCount);
 }
 
@@ -10348,7 +10796,7 @@ export function defaultKEGS_ITEM_EXCHANGE_ACK(): KEGS_ITEM_EXCHANGE_ACK {
   return {
     m_iOK: 0,
     m_vecKInventorySlotInfo: [],
-    m_mapInsertedItem: [],
+    m_mapResultItem: [],
     m_iExchangeCount: 0,
   };
 }
@@ -10446,28 +10894,28 @@ export function defaultKEGS_AUTO_PARTY_DUNGEON_GAME_ACK(): KEGS_AUTO_PARTY_DUNGE
 }
 
 export interface KEGS_USER_COMMUNITY_SURVEY_NEW_ACK {
-  m_unitUID: bigint;
+  unitUID: bigint;
   m_cCommunity_Tab_Type: number;
   m_iOK: number;
 }
 
 export function readKEGS_USER_COMMUNITY_SURVEY_NEW_ACK(r: Reader): KEGS_USER_COMMUNITY_SURVEY_NEW_ACK {
   return {
-    m_unitUID: r.i64(),
+    unitUID: r.i64(),
     m_cCommunity_Tab_Type: r.i8(),
     m_iOK: r.i32(),
   };
 }
 
 export function writeKEGS_USER_COMMUNITY_SURVEY_NEW_ACK(w: Writer, v: KEGS_USER_COMMUNITY_SURVEY_NEW_ACK): void {
-  w.i64(v.m_unitUID);
+  w.i64(v.unitUID);
   w.i8(v.m_cCommunity_Tab_Type);
   w.i32(v.m_iOK);
 }
 
 export function defaultKEGS_USER_COMMUNITY_SURVEY_NEW_ACK(): KEGS_USER_COMMUNITY_SURVEY_NEW_ACK {
   return {
-    m_unitUID: 0n,
+    unitUID: 0n,
     m_cCommunity_Tab_Type: 0,
     m_iOK: 0,
   };

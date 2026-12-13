@@ -251,6 +251,7 @@ SERIALIZE_DEFINE_TAG( KGetSkillInfo, eTAG_USERCLASS );
 // learn-commit request -- active page + the skills to learn/upgrade.
 struct KEGS_GET_SKILL_REQ
 {
+    std::vector< int >              m_vecNowLearnSkill;
     int                                m_iActiveSkillPageNumber;
     std::map< int, KGetSkillInfo >     m_mapSkillList;
 };
@@ -463,7 +464,7 @@ struct KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK
 {
     int                 m_iOK;
     KInventoryItemInfo  m_InventorySlotInfo;
-    int                 m_iItemID;
+    int                 m_ItemID;
 };
 SERIALIZE_DEFINE_TAG( KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK, eTAG_USERCLASS );
 
@@ -1086,7 +1087,7 @@ struct KEGS_ITEM_EXCHANGE_ACK
 {
     int                        m_iOK;
     std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
-    std::map< int, int >       m_mapInsertedItem;
+    std::map< int, int >       m_mapResultItem;
     int                        m_iExchangeCount;
 };
 SERIALIZE_DEFINE_TAG( KEGS_ITEM_EXCHANGE_ACK, eTAG_USERCLASS );
@@ -1125,7 +1126,7 @@ SERIALIZE_DEFINE_TAG( KEGS_AUTO_PARTY_DUNGEON_GAME_ACK, eTAG_USERCLASS );
 // exe order: unitUID, tab, iOK
 struct KEGS_USER_COMMUNITY_SURVEY_NEW_ACK
 {
-    UidType m_unitUID;
+    UidType unitUID;
     char    m_cCommunity_Tab_Type;
     int     m_iOK;
 };

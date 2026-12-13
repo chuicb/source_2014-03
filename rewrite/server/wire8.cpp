@@ -254,13 +254,15 @@ SERIALIZE_DEFINE_GET( KGetSkillInfo, obj, ks )
 
 SERIALIZE_DEFINE_PUT( KEGS_GET_SKILL_REQ, obj, ks )
 {
-    return ks.Put( obj. m_iActiveSkillPageNumber )
+    return ks.Put( obj. m_vecNowLearnSkill )
+        && ks.Put( obj. m_iActiveSkillPageNumber )
         && ks.Put( obj. m_mapSkillList )
     ;
 }
 SERIALIZE_DEFINE_GET( KEGS_GET_SKILL_REQ, obj, ks )
 {
-    return ks.Get( obj. m_iActiveSkillPageNumber )
+    return ks.Get( obj. m_vecNowLearnSkill )
+        && ks.Get( obj. m_iActiveSkillPageNumber )
         && ks.Get( obj. m_mapSkillList )
     ;
 }
@@ -605,14 +607,14 @@ SERIALIZE_DEFINE_PUT( KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )
         && ks.Put( obj. m_InventorySlotInfo )
-        && ks.Put( obj. m_iItemID )
+        && ks.Put( obj. m_ItemID )
     ;
 }
 SERIALIZE_DEFINE_GET( KEGS_USE_DEFENCE_DUNGEON_QUICK_SLOT_ACK, obj, ks )
 {
     return ks.Get( obj. m_iOK )
         && ks.Get( obj. m_InventorySlotInfo )
-        && ks.Get( obj. m_iItemID )
+        && ks.Get( obj. m_ItemID )
     ;
 }
 
@@ -1761,7 +1763,7 @@ SERIALIZE_DEFINE_PUT( KEGS_ITEM_EXCHANGE_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )
         && ks.Put( obj. m_vecKInventorySlotInfo )
-        && ks.Put( obj. m_mapInsertedItem )
+        && ks.Put( obj. m_mapResultItem )
         && ks.Put( obj. m_iExchangeCount )
     ;
 }
@@ -1769,7 +1771,7 @@ SERIALIZE_DEFINE_GET( KEGS_ITEM_EXCHANGE_ACK, obj, ks )
 {
     return ks.Get( obj. m_iOK )
         && ks.Get( obj. m_vecKInventorySlotInfo )
-        && ks.Get( obj. m_mapInsertedItem )
+        && ks.Get( obj. m_mapResultItem )
         && ks.Get( obj. m_iExchangeCount )
     ;
 }
@@ -1826,14 +1828,14 @@ SERIALIZE_DEFINE_GET( KEGS_AUTO_PARTY_DUNGEON_GAME_ACK, obj, ks )
 
 SERIALIZE_DEFINE_PUT( KEGS_USER_COMMUNITY_SURVEY_NEW_ACK, obj, ks )
 {
-    return ks.Put( obj. m_unitUID )
+    return ks.Put( obj. unitUID )
         && ks.Put( obj. m_cCommunity_Tab_Type )
         && ks.Put( obj. m_iOK )
     ;
 }
 SERIALIZE_DEFINE_GET( KEGS_USER_COMMUNITY_SURVEY_NEW_ACK, obj, ks )
 {
-    return ks.Get( obj. m_unitUID )
+    return ks.Get( obj. unitUID )
         && ks.Get( obj. m_cCommunity_Tab_Type )
         && ks.Get( obj. m_iOK )
     ;
