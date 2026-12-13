@@ -1762,7 +1762,7 @@ TryA1StubAck 空 ACK stub → Phase 14 起改 Dispatch 真 handler。
 - **D14-6** item_state 初值：原 ctor `CheckAndUpdateItemState` →
   rsg item=2(IS_NOT_EVALUATED)/其他=1(IS_NORMAL)；我方 INSERT 預設
   0(IS_INIT)，僅 evaluate 成功→1、restore-eval→2 過渡時寫（GET
-  初值顯示差）。
+  初值顯示差）。（→ **Phase 18 補齊**：insert/read 雙路 derive＋Test_P18）
 
 ### Phase 14 test results
 
@@ -1987,3 +1987,48 @@ e2e / e2e:p5 / e2e:field / build 全綠。
 （run1 direct=109945 / claim=113570；run2 direct=130086 / claim=109945，
 兩執行緒路徑都被計入））；`a1_audit --all` **59/0**；`npx tsc --noEmit` 0；
 golden / art / e2e / e2e:p5 / e2e:field / build 全綠。
+
+## Phase 18 — item_state 初值 derive（D14-6），2026-12-12
+
+關閉 Phase 14 的 D14-6（item_state 初值顯示差／INSERT 預設 0）。
+
+### 原版語意
+
+- `KInventoryItem::CheckAndUpdateItemState`（`InventoryItem.cpp:370`，
+  flag `SERV_NEW_ITEM_SYSTEM_2013_05` ON）：
+  1. templet 查無 → `IS_NORMAL(1)`；
+  2. `templet->m_vecRandomSocketGroupID` 非空 **且** `m_vecRandomSocket`
+     空 → `IS_NOT_EVALUATED(2)`（「可 감정」道具）；
+  3. 其餘 → `IS_NORMAL(1)`。
+- 呼叫點＝kInfo ctor（`:105`，**每次 construction 都跑**——含 DB 載入）
+  與 `SetRandomSocketOption`（`:367`，evaluate 成功／restore-eval 清空後
+  重算）→ **stored `m_cItemState` 從不被信任**，永遠由 templet＋random
+  sockets 推導。
+- **全 server 無任何 gate 讀 item_state**（grep `GetItemState`/
+  `m_cItemState`：僅 `GSUserInventory.cpp:8264` GET 顯示與
+  `Inventory.cpp:20698` 讀取器；`CheckItemAbuser` 的 `iGetItemState`
+  參數是 GIR_* 取得原因，不同物）→ 本項＝顯示＋DB 初值，零閘門風險。
+
+### 我方實作
+
+- **read-derive**：`DeriveItemState14(row)`（session.cpp，
+  HandleGetMyInventory 前）——rsg templet（`rsgOff>=0 && nRsg>0`）＋
+  `randomSockets.empty()` → 2，否則 1。用在兩個組包點：
+  `HandleGetMyInventory`（cat NOT）與 `InvSlotFromRow`（RT NOT／BUY vec／
+  GET vec 等全部 wire 資訊流）→ stored0 的舊列與 SQL fixture 也顯示推導值。
+- **insert-derive**：`UnitDB::AddUnitItem`（unitdb.cpp，唯一 INSERT
+  點）新增 `item_state` 綁定＝`FindItem(itemId)` rsg → 2 否則 1（新列
+  random 恆空）。evaluate→`SetItemState(1)`、restore-eval→`SetItemState(2)`
+  過渡保留（與推導一致，原版也 persist）。
+- 資料實況：filler **30247 rsg={3010} → 2**、`10040201` rsg={1007,1003}
+  → 2、`30155` rsg={1010} → 2；`77000/109945/130047` 無 rsg → 1
+  （`/tmp/Item.lua` AddItemTemplet 區塊直查）。
+
+### Phase 18 test results (all green)
+
+`./build/rewrite_testclient` → **0 FAIL**、PASS 尾行含 `+18`
+（Test_P18_ItemStateInit 12 斷言：raw SQL 列 stored0 → GET 顯示
+rsg2／plain1（read-derive 蓋掉 stored）、debug BUY 兩件 → stored
+2/1 ＋ wire 2/1（insert-derive）、買入列不混 legacy）；
+`a1_audit --all` **59/0**；`npx tsc --noEmit` 0；golden / art /
+e2e / e2e:p5 / e2e:field / build 全綠。

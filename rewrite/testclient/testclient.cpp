@@ -5736,6 +5736,135 @@ static void Test_P17_RoomTally()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 18 (D14-6): item_state init -- KInventoryItem ctor
+// CheckAndUpdateItemState (InventoryItem.cpp:105/:370) derives the state
+// on EVERY construction, so a stored value is never trusted: templet with
+// a random-socket group list + no assigned random sockets ->
+// IS_NOT_EVALUATED(2), else IS_NORMAL(1) (missing templet -> 1).
+// Covers both paths: raw-DB rows (schema default 0 must be ignored on
+// read) and AddUnitItem inserts (must store the derived value).
+static void Test_P18_ItemStateInit()
+{
+    printf( "\n[P18] item_state init (D14-6 derive on insert + read)\n" );
+    char sql[512];
+
+    // ---- legacy rows: raw SQL insert leaves item_state at default 0 ----
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid = "
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    P5_SqlExec( "INSERT INTO unit_items(unit_uid,item_id,slot_category,"
+                "slot_id,quantity,period_type,usage_type) SELECT unit_uid,"
+                "30155,5,0,1,1,1 FROM units WHERE nick='Villager1';" );
+    P5_SqlExec( "INSERT INTO unit_items(unit_uid,item_id,slot_category,"
+                "slot_id,quantity,period_type,usage_type) SELECT unit_uid,"
+                "77000,5,1,1,2,10 FROM units WHERE nick='Villager1';" );
+    const long long legRsg = P13_SqlInt(
+        "SELECT item_uid FROM unit_items WHERE item_id=30155;" );
+    const long long legPlain = P13_SqlInt(
+        "SELECT item_uid FROM unit_items WHERE item_id=77000;" );
+    CHECK( legRsg > 0 && legPlain > 0, "P18 legacy rows inserted" );
+    snprintf( sql, sizeof( sql ),
+              "SELECT item_state FROM unit_items WHERE item_uid=%lld;",
+              legRsg );
+    CHECK( P13_SqlInt( sql ) == 0, "P18 raw insert stores state 0" );
+
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P18 enter field" ); return; }
+    KEvent ev;
+    CHECK( uid > 0, "P18 field + unit uid" );
+
+    // ---- read path: first GET_MY_INVENTORY must derive 2/1 --------------
+    {
+        bool sent = SendSimple( fd, spi, EGS_GET_MY_INVENTORY_REQ );
+        CHECK( sent, "P18 GET_MY_INVENTORY sent" );
+        int stRsg = -1, stPlain = -1;
+        for( ;; )
+        {
+            if( !RecvEvent( fd, spi, ev ) ) break;
+            if( ev.m_usEventID == EGS_GET_MY_INVENTORY_ACK ) break;
+            if( ev.m_usEventID != EGS_SELECT_UNIT_INVENTORY_INFO_NOT )
+                continue;
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_SELECT_UNIT_INVENTORY_INFO_NOT n;
+            ks.Get( n );
+            ks.EndReading();
+            for( const auto& kv : n.m_mapItem )
+            {
+                if( kv.second.m_iItemUID == legRsg )
+                    stRsg = kv.second.m_kItemInfo.m_cItemState;
+                if( kv.second.m_iItemUID == legPlain )
+                    stPlain = kv.second.m_kItemInfo.m_cItemState;
+            }
+        }
+        CHECK( stRsg == 2,
+               "P18 read-derive: raw rsg row (stored 0) displays 2" );
+        CHECK( stPlain == 1,
+               "P18 read-derive: raw plain row (stored 0) displays 1" );
+    }
+
+    // ---- insert path: debug BUY both items -> stored + wire derived ----
+    long long buyRsg = 0, buyPlain = 0;
+    {
+        KEGS_BUY_ED_ITEM_REQ buy{};
+        buy.m_bDebug = true;
+        buy.m_sPeriod = 0;
+        buy.m_mapItem[30155] = 1;   // rsg {1010} -> 2
+        buy.m_mapItem[77000] = 1;   // no rsg      -> 1
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
+        bool ok = SendEvent( fd, spi, q ) &&
+                  RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P18 BUY ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_BUY_ED_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && ack.m_vecInventorySlotInfo.size() == 2,
+                   "P18 BUY ok, two rows" );
+            buyRsg = P13_SqlInt( "SELECT item_uid FROM unit_items WHERE"
+                                 " item_id=30155 ORDER BY item_uid DESC"
+                                 " LIMIT 1;" );
+            buyPlain = P13_SqlInt( "SELECT item_uid FROM unit_items WHERE"
+                                   " item_id=77000 ORDER BY item_uid DESC"
+                                   " LIMIT 1;" );
+            CHECK( buyRsg > 0 && buyPlain > 0 &&
+                   buyRsg != legRsg && buyPlain != legPlain,
+                   "P18 bought rows distinct from legacy" );
+            snprintf( sql, sizeof( sql ),
+                      "SELECT item_state FROM unit_items WHERE"
+                      " item_uid=%lld;", buyRsg );
+            const long long st1 = P13_SqlInt( sql );
+            snprintf( sql, sizeof( sql ),
+                      "SELECT item_state FROM unit_items WHERE"
+                      " item_uid=%lld;", buyPlain );
+            const long long st2 = P13_SqlInt( sql );
+            CHECK( st1 == 2 && st2 == 1,
+                   "P18 insert-derive stores 2 (rsg) / 1 (plain)" );
+            int w1 = -1, w2 = -1;
+            for( const auto& row : ack.m_vecInventorySlotInfo )
+            {
+                if( row.m_iItemUID == buyRsg )
+                    w1 = row.m_kItemInfo.m_cItemState;
+                if( row.m_iItemUID == buyPlain )
+                    w2 = row.m_kItemInfo.m_cItemState;
+                if( row.m_iItemUID == legRsg || row.m_iItemUID == legPlain )
+                    CHECK( false, "P18 BUY vec must not carry legacy rows" );
+            }
+            CHECK( w1 == 2 && w2 == 1,
+                   "P18 BUY wire rows display derived 2/1" );
+        }
+    }
+
+    ::close( fd );
+    printf( "[P18] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -5946,13 +6075,16 @@ int main( int argc, char** argv )
     // Phase 17 (D8: GET_MY_INVENTORY once-only + picked-item tally)
     Test_P17_RoomTally();
 
+    // Phase 18 (D14-6: item_state derive on insert + read)
+    Test_P18_ItemStateInit();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17+18 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

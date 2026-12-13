@@ -2850,8 +2850,23 @@ void Session::HandleSelectUnit( KEvent& ev )
 // KEGS_SELECT_UNIT_INVENTORY_INFO_NOT (Inventory.cpp:382
 // GetSelectUnitInventoryInfo: ST_EQUIP..ST_END skipping ST_BANK(8) and
 // ST_E_EQUIP(9), empty categories omitted) + GET_MY_INVENTORY_ACK.
-// Deviations: no m_setGetMyInventory once-only gate (we always resend),
-// no bank/equip split (flat table) -- PORTING Phase 9.
+// Once-only gate: m_invSentCats (D8b, Phase 17); item state derived on
+// read (D14-6, Phase 18).
+// Deviations: no bank/equip split (flat table) -- PORTING Phase 9.
+// Phase 18 (D14-6): KInventoryItem::CheckAndUpdateItemState
+// (InventoryItem.cpp:370) runs inside the ctor on EVERY construction --
+// the original never trusts a stored m_cItemState.  A templet that ships
+// a random-socket group list while the item carries no assigned random
+// sockets is "unevaluated" (IS_NOT_EVALUATED=2); everything else
+// (including a missing templet) is IS_NORMAL=1.
+static char DeriveItemState14( const UnitDB::ItemRow& r )
+{
+    const Phase9::ItemTemplet* t = Phase9::FindItem( r.itemId );
+    if( t != nullptr && t->rsgOff >= 0 && t->nRsg > 0 &&
+        r.randomSockets.empty() )
+        return 2;
+    return 1;
+}
 void Session::HandleGetMyInventory( KEvent& ev )
 {
     (void)ev;
@@ -2882,7 +2897,7 @@ void Session::HandleGetMyInventory( KEvent& ev )
             info.m_kItemInfo.m_sEndurance = (short)r.endurance;
             info.m_kItemInfo.m_cEnchantLevel = (char)r.enchant;
             info.m_kItemInfo.m_sPeriod = 0;   // remaining period: none
-            info.m_kItemInfo.m_cItemState = (char)r.itemState;
+            info.m_kItemInfo.m_cItemState = DeriveItemState14( r );
             info.m_kItemInfo.m_vecItemSocket = r.sockets;  // Phase 12
             info.m_kItemInfo.m_ucSealData =
                 (unsigned char)r.sealData;                // Phase 14
@@ -5513,7 +5528,7 @@ KInventoryItemInfo InvSlotFromRow( const UnitDB::ItemRow& r )
     info.m_kItemInfo.m_byteExpandedSocketNum =
         (unsigned char)r.expandedSocket;                 // Phase 14
     info.m_kItemInfo.m_sPeriod = 0;   // remaining period: normal items = 0
-    info.m_kItemInfo.m_cItemState = (char)r.itemState;
+    info.m_kItemInfo.m_cItemState = DeriveItemState14( r );
     return info;
 }
 

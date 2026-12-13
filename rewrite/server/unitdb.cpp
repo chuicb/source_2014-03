@@ -1,6 +1,9 @@
 // Phase-3 unit store implementation -- see unitdb.h.
 #include "unitdb.h"
 #include "settle.h"
+// Phase 18 (D14-6): AddUnitItem derives item_state from the templet's
+// random-socket group list (KInventoryItem ctor port).
+#include "phase9_data.h"
 
 #include <cctype>
 #include <cstdio>
@@ -540,10 +543,23 @@ int64_t UnitDB::AddUnitItem( int64_t unitUid, int itemId, int slotCategory,
 {
     std::lock_guard<std::recursive_mutex> lock( m_mutex );
     if( !m_open || unitUid <= 0 ) return -1;
+    // Phase 18 (D14-6): KInventoryItem ctor CheckAndUpdateItemState
+    // (InventoryItem.cpp:105/:370) runs on every construction, so each
+    // freshly inserted row stores the derived state: templet with a
+    // random-socket group list + no random sockets assigned yet ->
+    // IS_NOT_EVALUATED(2), otherwise IS_NORMAL(1) (templet missing -> 1).
+    // Fresh rows always carry an empty random-socket vector.
+    int itemState = 1;
+    {
+        const Phase9::ItemTemplet* t = Phase9::FindItem( itemId );
+        if( t != nullptr && t->rsgOff >= 0 && t->nRsg > 0 )
+            itemState = 2;
+    }
     const char* sql =
         "INSERT INTO unit_items(unit_uid, item_id, slot_category, slot_id,"
-        " quantity, endurance, enchant_level, period_type, usage_type)"
-        " VALUES(?,?,?,?,?,?,?,?,?);";
+        " quantity, endurance, enchant_level, period_type, usage_type,"
+        " item_state)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?);";
     sqlite3_stmt* stmt = nullptr;
     if( sqlite3_prepare_v2( (sqlite3*)m_db, sql, -1, &stmt, nullptr ) != SQLITE_OK )
         return -1;
@@ -556,6 +572,7 @@ int64_t UnitDB::AddUnitItem( int64_t unitUid, int itemId, int slotCategory,
     sqlite3_bind_int(   stmt, 7, enchant );
     sqlite3_bind_int(   stmt, 8, periodType );
     sqlite3_bind_int(   stmt, 9, usageType );
+    sqlite3_bind_int(   stmt, 10, itemState );
     const bool ok = ( sqlite3_step( stmt ) == SQLITE_DONE );
     const int64_t rowid = ok ? sqlite3_last_insert_rowid( (sqlite3*)m_db ) : -1;
     sqlite3_finalize( stmt );
