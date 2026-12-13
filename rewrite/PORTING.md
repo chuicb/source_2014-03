@@ -1351,7 +1351,9 @@ A/B/C 三表公式）或 flat `m_Stat` 路徑。本章 port 此核心並接到�
 - **D11-2** set bonus（m_SetID → GetSetItem/GetEquippedSetItemCount）→
   **Phase 15 done**（m_SetID 已解析、§9 已 port，見章尾）。
 - **D11-3** enchant-rate 表（GetEnchantRate）未搬：enchant 恆0→rate=1
-  （identity）；非0 enchant 不可達。
+  （identity）；非0 enchant 不可達 → **Phase 20 關閉**（P13 後 enchant>0
+  可達 → `SetEnchantRate` 表經 gen_phase13 → `Phase13::EnchantRateFor`
+  接上 GetEquippedStat step6；見 Phase 20 章）。
 - **D11-4** title / pet / skill / guild stat 貢獻＝0（各系統未實作）；
   dungeon path = base + equip only。
 - **D11-5** PVP resize 已實作（PLAY/default、FREE/TOURNAMENT lv1-only）但
@@ -1584,7 +1586,11 @@ ACK）→ Inventory.cpp:12289 `EnchantItem`（gate→ED→石→roll→aux→app
   （我方 REPAIR_ITEM_NOT 的 m_kGameStat/m_iEquippedTitleID 亦零值
   填充）。
 - **D13-2** `IsEnchantEvent` 事件窗（GameSysValTable 事件列註解）→
-  `kProbEvent` runtime 恆不走；事件窗若開需重接。
+  `kProbEvent` runtime 恆不走；事件窗若開需重接
+  → **Phase 20 關閉（verified-dead）**：TW `GameSysValTable.lua:205-206`
+  `SetEnchantEventStart/EndTime` 整行註解 → default CTime（1970）→
+  `m_tEventEnchantEnd <= tNow` 恆 false → `IsEnchantEvent()` 恆 false
+  ＝我方恒不走（與 D9a 同型；handler 註解已載）。
 - **D13-3** trade/pshop gate **652** 有碼未測（需活躍 trade session）。
 - **D13-4** IsEnchantAbuser／abuser log NOT／ENCHANT_ABUSER_LOG（flag
   OFF）。
@@ -1593,7 +1599,12 @@ ACK）→ Inventory.cpp:12289 `EnchantItem`（gate→ED→石→roll→aux→app
 - **D13-6** title repair discount（title 未 model）＋ global/defence
   dungeon buff 加成（無 buff model）→ discount 僅 socket 面。
 - **D13-7** sealed（IsSealedItem→586）／pcBang（→690） gate 恆 pass
-  （對應 Phase 14 SEAL/UNSEAL 與 pcBang 島）。
+  （對應 Phase 14 SEAL/UNSEAL 與 pcBang 島）
+  → **Phase 20 關閉**：sealed 半＝**596**（`ERR_ENCHANT_ITEM_14`＝
+  NetError_def.h:601 line−5；原註586 是 SEAL handler 的 broken 錯——
+  ordinals 重算修正）已實作＋正測；pcBang 半＝690（`IsDBUpdateItem`
+  false＝pc-bang 權益授予品 `NotDBUpdateItem`）資料死：授予系統＝
+  D14-2 孤島、Item.lua 零 `m_bIsPcBang` templet → 恆 pass 忠實。
 - **D13-8** UAL_GM cheat 正測不可達（m_bDebug 恆拒 16）；
   inventory-lock guard（D12-5 維持）pass。
 - **D13-9** restore scroll（kRestore/kRestoreEvent、RESTORE_SCROLL_*
@@ -2083,3 +2094,64 @@ e2e / e2e:p5 / e2e:field / build 全綠。
     testclient P4 STAGE_LOAD_NOT 解析處加斷言（rate==1 && !pcbang）。
 
 **驗收**：testclient×2 全綠（P4 新斷言）＋ a1 全綠 ＋ client 六件 exit0。
+
+---
+
+## Phase 20（enchant fidelity：D11-3 rate 表＋D13-7 sealed gate＋D13-2 判死）
+
+**recon（三個 Phase 13/11 defer 一併關閉，全部因後續 phase 變可達／可證）**：
+
+- **D11-3 enchant rate 表（`GetEnchantRate`）→ 已接上**
+  - 真值：`XSLEnchantItemManager::GetEnchantRate`（:176）讀
+    `m_mapEnchantRate`（lua `SetEnchantRate(level, percent)`）；唯一
+    stat 消費點＝`GetEquippedStat` step6（Inventory.cpp:2364-2374）：
+    `kAddStat.X += (int)(kItemBaseStat.X * fEnchantRate)`——**rate 乘在
+    flat m_Stat 或 CalcCommonItemStat 輸出＋level-linked 折入之後**
+    （step5→step-NEW→step6 順序），instance/random sockets（step7/8a）
+    **不**乘 rate；miss → `fEnchantRate = 1.f`。
+  - TW 表＝`EnchantTable.lua:276-296`：lv0..20 ＝
+    1.00/1.03/1.06/1.09/1.16/1.23/1.30/1.45/1.60/1.75/2.15/2.55/2.95/
+    3.35/3.75/4.25/4.75/5.25/5.75/6.75/8.75。
+  - 我方＝`gen_phase13.py` 解析＋emit `Phase13::EnchantRateFor(lv)`
+    （越界→1.f）＋ `GetEquippedAddStat` step6 改
+    `add.X += (int)(item.X * rate)`；原 gen 註解「client display only、
+    無 server reader」**為誤**（P11 當時 enchant 恆0 故未驗）。
+  - 舊路 `XSLItemManager::GetItemLevel`（:1925，rate miss→0.f 算 item
+    level）不在 stat fill 路徑，未搬（無 caller 於我方）。
+- **D13-7 sealed gate → 已實作（＋ ordinal 修正）**
+  - 原 `EnchantItem`（Inventory.cpp:12301）gate 序：lookup→**BANK_02**
+    （:12336）→ **`IsSealedItem`→`ERR_ENCHANT_ITEM_14`**（:12341）→
+    pcBang `IsDBUpdateItem==false`→`ERR_PC_BANG_00`（:12361）→ templet
+    NULL `_01` → `canEnchant` `_03` → …。
+  - **ordinal 修正**：`ERR_ENCHANT_ITEM_14`＝NetError_def.h:601 −5 ＝
+    **596**（line−5 規則：BANK_02=575−5=570 ✓）；D13-7 舊註「586」實為
+    `ERR_SEAL_ITEM_07`（SEAL handler 的 broken 錯，:591−5=586）——Phase13
+    recon 當時誤配。
+  - 我方＝`HandleEnchantItem` gate 重排為原序（BANK→seal→templet→
+    canEnchant…）＋ `IsSealed14(target->sealData)`→596（`IsSealed14`
+    定義前移至 handler 之前——原在 Phase14 anon ns，Handler 看不見）。
+  - pcBang 半＝**data-dead**：690 只對 `NotDBUpdateItem` 標記品觸發
+    （僅 pc-bang 權益授予時設，Inventory.cpp:364）→授予系統孤島
+    （D14-2）；且 Item.lua **零** `m_bIsPcBang=true` templet → 無品可
+    觸發 → 恆 pass 忠實（無碼）。
+- **D13-2 `IsEnchantEvent` → verified-dead（無改動）**
+  - TW `GameSysValTable.lua:205-206` `SetEnchantEventStart/EndTime`
+    整行 `--` 註解 → `m_tEventEnchantStart/End` default CTime（1970）→
+    `m_tEventEnchantEnd <= tNow` 恆 true 之反面＝window恆 false →
+    `IsEnchantEvent()` 恆 false → `kProbEvent` 恆不走＝我方現況
+    （HandleEnchantItem 註解已載「event window commented out」）。
+    與 D9a 同型（配置註解→事件死）。
+
+**實作**：
+1. `gen_phase13.py`：`SetEnchantRate` 解析（0..20 sanity）→
+   `EnchantRateFor` emit；`phase13_data.h` 再生成（+16/−2）。
+2. `session.cpp`：`GetEquippedAddStat` step6 乘 rate（含 header 註解
+   更新×2）；`IsSealed14` 前移；`HandleEnchantItem` gate 重排＋596。
+3. `testclient.cpp`：P11 加 rate 正測（cw enchant1→404/551、
+   fw enchant2→221/302、各自歸0還原 golden）；新 `Test_P20_EnchantFidelity`
+   （BUY30155+214390+109950 → SEAL seal_data=101 → ENCHANT→**596**
+   且 lv/stone 不動 → UNSEAL=1 → ENCHANT→iOK0 fee7320 result387/388
+   lv1 stone99）；main 註冊＋PASS 尾行 `+18+20`。
+
+**驗收**：testclient×2 皆0 FAIL、PASS `…+18+20`；a1 **59/0**；
+tsc / golden / art / e2e / e2e:p5 / e2e:field / build 全 exit0。

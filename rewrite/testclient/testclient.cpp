@@ -3136,6 +3136,31 @@ static void Test_P11_Stat()
            sCwOn.m_iDefPhysic == sBase.m_iDefPhysic &&
            sCwOn.m_iDefMagic == sBase.m_iDefMagic,
            "P11 common weapon HP/def deltas 0 (rel 0 + C=0 slots)" );
+    // D11-3 (Phase 20): enchant rate table (EnchantTable SetEnchantRate
+    // lv1=1.03) scales the pre-rate base stat (Inventory.cpp:2364):
+    // (int)(393*1.03)=404, (int)(535*1.03)=551; enchant 0 restores the
+    // rate-1 golden above.
+    {
+        KStat sE1, sE0;
+        P5_SqlExec( "UPDATE unit_items SET enchant_level=1 WHERE item_id="
+                    "10040201 AND unit_uid=(SELECT unit_uid FROM units "
+                    "WHERE nick='Villager1');" );
+        ok = changeSlot( 9, 9, cwC, cwS ) && roomStat( sE1 ) &&
+             changeSlot( cwC, cwS, 9, 9 ) && roomStat( sE1 );
+        CHECK( ok, "P11 enchant1 re-equip NOT" );
+        CHECK( sE1.m_iAtkPhysic - sBase.m_iAtkPhysic == 404 &&
+               sE1.m_iAtkMagic - sBase.m_iAtkMagic == 551 &&
+               sE1.m_iBaseHP == sBase.m_iBaseHP,
+               "P11 enchant1 rate 1.03: AtkP +404 / AtkM +551" );
+        P5_SqlExec( "UPDATE unit_items SET enchant_level=0 WHERE item_id="
+                    "10040201 AND unit_uid=(SELECT unit_uid FROM units "
+                    "WHERE nick='Villager1');" );
+        ok = changeSlot( 9, 9, cwC, cwS ) && roomStat( sE0 ) &&
+             changeSlot( cwC, cwS, 9, 9 ) && roomStat( sE0 );
+        CHECK( ok && sE0.m_iAtkPhysic - sBase.m_iAtkPhysic == 393 &&
+               sE0.m_iAtkMagic - sBase.m_iAtkMagic == 535,
+               "P11 enchant0 restores rate-1 golden (393/535)" );
+    }
     ok = changeSlot( 9, 9, cwC, cwS ) && roomStat( sCwOff );
     CHECK( ok && sCwOff.m_iBaseHP == sBase.m_iBaseHP &&
            sCwOff.m_iAtkPhysic == sBase.m_iAtkPhysic &&
@@ -3153,6 +3178,29 @@ static void Test_P11_Stat()
            sFwOn.m_iDefPhysic == sBase.m_iDefPhysic &&
            sFwOn.m_iDefMagic == sBase.m_iDefMagic,
            "P11 flat weapon m_Stat: AtkP +209 / AtkM +285" );
+    // D11-3 (Phase 20): second table row -- lv2 = 1.06:
+    // (int)(209*1.06)=221, (int)(285*1.06)=302; back to enchant 0 before
+    // the existing unequip assert.
+    {
+        KStat sE2, sE0;
+        P5_SqlExec( "UPDATE unit_items SET enchant_level=2 WHERE item_id="
+                    "2004000 AND unit_uid=(SELECT unit_uid FROM units "
+                    "WHERE nick='Villager1');" );
+        ok = changeSlot( 9, 9, fwC, fwS ) && roomStat( sE2 ) &&
+             changeSlot( fwC, fwS, 9, 9 ) && roomStat( sE2 );
+        CHECK( ok, "P11 enchant2 re-equip NOT" );
+        CHECK( sE2.m_iAtkPhysic - sBase.m_iAtkPhysic == 221 &&
+               sE2.m_iAtkMagic - sBase.m_iAtkMagic == 302,
+               "P11 enchant2 rate 1.06: AtkP +221 / AtkM +302" );
+        P5_SqlExec( "UPDATE unit_items SET enchant_level=0 WHERE item_id="
+                    "2004000 AND unit_uid=(SELECT unit_uid FROM units "
+                    "WHERE nick='Villager1');" );
+        ok = changeSlot( 9, 9, fwC, fwS ) && roomStat( sE0 ) &&
+             changeSlot( fwC, fwS, 9, 9 ) && roomStat( sE0 );
+        CHECK( ok && sE0.m_iAtkPhysic - sBase.m_iAtkPhysic == 209 &&
+               sE0.m_iAtkMagic - sBase.m_iAtkMagic == 285,
+               "P11 enchant0 restores flat golden (209/285)" );
+    }
     ok = changeSlot( 9, 9, fwC, fwS ) && roomStat( sFwOff );
     CHECK( ok && sFwOff.m_iAtkPhysic == sBase.m_iAtkPhysic &&
            sFwOff.m_iAtkMagic == sBase.m_iAtkMagic,
@@ -5870,6 +5918,185 @@ static void Test_P18_ItemStateInit()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 20 (D13-7): EnchantItem sealed gate -- IsSealedItem fires before
+// the templet gates (Inventory.cpp:12341 -> ERR_ENCHANT_ITEM_14, ordinal
+// 596 = NetError_def.h:601 line-5; D13-7's note said 586, which is the
+// SEAL handler's broken-item error instead). The pc-bang half (690) is
+// data-dead: the NotDBUpdateItem grant system is an unmodelled island and
+// Item.lua ships zero m_bIsPcBang templets.
+static void Test_P20_EnchantFidelity()
+{
+    printf( "\n[P20] enchant fidelity: sealed gate596 / unseal reopens\n" );
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid="
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    P5_SqlExec( "UPDATE units SET ed=1000000 WHERE nick='Villager1';" );
+
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P20 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P20 field + unit uid" );
+
+    // --- SQL helpers (P14 pattern) ---
+    auto sqlUid = []( int itemId, int ord ) -> int64_t {
+        char b[280];
+        snprintf( b, sizeof( b ),
+                  "SELECT item_uid FROM unit_items WHERE unit_uid="
+                  "(SELECT unit_uid FROM units WHERE nick='Villager1')"
+                  " AND item_id=%d ORDER BY item_uid LIMIT 1 OFFSET %d;",
+                  itemId, ord );
+        return (int64_t)P13_SqlInt( b );
+    };
+    auto sqlInt20 = []( const char* col, int64_t iuid ) -> long long {
+        char b[200];
+        snprintf( b, sizeof( b ), "SELECT %s FROM unit_items"
+                  " WHERE item_uid=%lld;", col, (long long)iuid );
+        return P13_SqlInt( b );
+    };
+    auto sqlEd = []() -> long long {
+        return P13_SqlInt( "SELECT ed FROM units WHERE nick='Villager1';" );
+    };
+    auto sqlStoneQty = []() -> long long {
+        return P13_SqlInt(
+            "SELECT quantity FROM unit_items WHERE item_uid="
+            "(SELECT item_uid FROM unit_items WHERE unit_uid="
+            "(SELECT unit_uid FROM units WHERE nick='Villager1')"
+            " AND item_id=109950 LIMIT 1);" );
+    };
+    // one REQ -> matching ACK, parsed into out (req14 pattern).
+    auto req20 = [&]( unsigned short reqId, unsigned short ackId,
+                      const auto& pkt, auto& out ) -> bool {
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, reqId, pkt );
+        if( !SendEvent( fd, spi, q ) || !RecvUntil( fd, spi, ackId, &ev ) )
+            return false;
+        KSerializer r;
+        r.BeginReading( &ev.m_kbuff );
+        const bool parsed = r.Get( out );
+        r.EndReading();
+        return parsed;
+    };
+    auto ench20 = [&]( int64_t target, KEGS_ENCHANT_ITEM_ACK& out ) -> bool {
+        KEGS_ENCHANT_ITEM_REQ req{};
+        req.m_iItemUID = target;
+        req.m_bIsRareEnchantStone = false;
+        req.m_bIsNewEnchant = false;      // old weapon stone path (P13)
+        req.m_bIsSupportMaterial = false;
+        req.m_bIsEnchantPlus = false;
+        req.m_bIsDestroyGuard = false;
+        req.m_bDebug = false;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_ENCHANT_ITEM_REQ, req );
+        if( !SendEvent( fd, spi, q ) || !RecvEvent( fd, spi, ev ) )
+            return false;
+        if( ev.m_usEventID != EGS_ENCHANT_ITEM_ACK )
+            return false;
+        KSerializer r;
+        r.BeginReading( &ev.m_kbuff );
+        r.Get( out );
+        r.EndReading();
+        return true;
+    };
+
+    // --- fixtures: flail (weapon, canEnchant, P14 proved this scroll
+    // seals it), elite seal scroll, old weapon stone ---
+    int64_t uidW = -1, uidScroll = -1;
+    {
+        KEGS_BUY_ED_ITEM_REQ buy{};
+        buy.m_bDebug = true;
+        buy.m_sPeriod = 0;
+        buy.m_mapItem[30155] = 1;      // Baradon's Flail (IT_WEAPON)
+        buy.m_mapItem[214390] = 100;   // Poru Seal (violet) -> qty100
+        buy.m_mapItem[109950] = 100;   // old weapon stone -> qty100
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P20 BUY ack" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_BUY_ED_ITEM_ACK b;
+            ks.Get( b );
+            ks.EndReading();
+            CHECK( b.m_iOK == 0 && b.m_vecInventorySlotInfo.size() == 3,
+                   "P20 BUY vec==3 (debug)" );
+        }
+        uidW = sqlUid( 30155, 0 );
+        uidScroll = sqlUid( 214390, 0 );
+        CHECK( uidW > 0 && uidScroll > 0, "P20 fixture uids" );
+    }
+    if( !ok ) { ::close( fd ); return; }
+
+    // ==================== SEAL -> ENCHANT must reject596 ====================
+    {
+        KEGS_SEAL_ITEM_REQ r{};
+        KEGS_SEAL_ITEM_ACK a{};
+        r.m_iDestItemUID = uidW;
+        r.m_iSealItemUID = uidScroll;
+        ok = req20( EGS_SEAL_ITEM_REQ, EGS_SEAL_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P20 seal ok iOK0" );
+        char msg[140];
+        snprintf( msg, sizeof( msg ), "P20 seal sql seal_data=%lld (want 101)",
+                  sqlInt20( "seal_data", uidW ) );
+        CHECK( sqlInt20( "seal_data", uidW ) == 101, msg );
+
+        KEGS_ENCHANT_ITEM_ACK e;
+        ok = ench20( uidW, e );
+        CHECK( ok, "P20 sealed enchant delivered" );
+        snprintf( msg, sizeof( msg ), "P20 sealed enchant ok %d == 596",
+                  e.m_iOK );
+        CHECK( e.m_iOK == 596, msg );
+        snprintf( msg, sizeof( msg ), "P20 sealed enchant lv untouched %lld",
+                  sqlInt20( "enchant_level", uidW ) );
+        CHECK( sqlInt20( "enchant_level", uidW ) == 0, msg );
+        const long long stone0 = sqlStoneQty();
+        snprintf( msg, sizeof( msg ), "P20 sealed enchant stone untouched"
+                  " %lld", stone0 );
+        CHECK( stone0 == 100, msg );
+    }
+
+    // ==================== UNSEAL -> gate opens -> full path ====================
+    {
+        KEGS_UNSEAL_ITEM_REQ ur{};
+        KEGS_UNSEAL_ITEM_ACK ua{};
+        ur.m_iDestItemUID = uidW;
+        ok = req20( EGS_UNSEAL_ITEM_REQ, EGS_UNSEAL_ITEM_ACK, ur, ua );
+        CHECK( ok && ua.m_iOK == 0, "P20 unseal ok iOK0" );
+        char msg[160];
+        snprintf( msg, sizeof( msg ), "P20 unseal sql seal_data=%lld (want 1)",
+                  sqlInt20( "seal_data", uidW ) );
+        CHECK( sqlInt20( "seal_data", uidW ) == 1, msg );
+
+        const long long ed0 = sqlEd();
+        KEGS_ENCHANT_ITEM_ACK e;
+        ok = ench20( uidW, e );
+        CHECK( ok, "P20 open enchant delivered" );
+        snprintf( msg, sizeof( msg ), "P20 open enchant ok %d == 0", e.m_iOK );
+        CHECK( e.m_iOK == 0, msg );
+        snprintf( msg, sizeof( msg ), "P20 open enchant fee ed %lld == %lld",
+                  e.m_iED, ed0 - 7320 );
+        CHECK( e.m_iED == ed0 - 7320, msg );   // (int)(146400*.1*.5)=7320
+        CHECK( e.m_iEnchantResult == 387 || e.m_iEnchantResult == 388,
+               "P20 open enchant result SUCCESS|NO_CHANGE" );
+        const long long wantLv =
+            ( e.m_iEnchantResult == 387 ) ? 1 : 0;
+        snprintf( msg, sizeof( msg ), "P20 open enchant lv %lld == %lld",
+                  sqlInt20( "enchant_level", uidW ), wantLv );
+        CHECK( sqlInt20( "enchant_level", uidW ) == wantLv, msg );
+        snprintf( msg, sizeof( msg ), "P20 open enchant stone %lld == 99",
+                  sqlStoneQty() );
+        CHECK( sqlStoneQty() == 99, msg );
+    }
+
+    ::close( fd );
+    printf( "[P20] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -6083,13 +6310,17 @@ int main( int argc, char** argv )
     // Phase 18 (D14-6: item_state derive on insert + read)
     Test_P18_ItemStateInit();
 
+    // Phase 20 (D13-7: EnchantItem sealed gate596; D11-3 rate asserts in
+    // Test_P11_Stat)
+    Test_P20_EnchantFidelity();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17+18 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17+18+20 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

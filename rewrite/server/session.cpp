@@ -6196,9 +6196,9 @@ void Session::SendUpdateChangeEquippedItem(
 // (XSLCharacterStatTable.cpp:246), consumed through the GetRoomUserInfo
 // stat fills (GSUserFunction.cpp:11547 -> CalculatePvp/DungeonUnitStat).
 // Deferred with the rewrite (PORTING Phase 11 D-notes): item/random/template
-// socket options, set bonuses, enchant-rate table (enchant is always 0 ->
-// identity), title/pet/skill/guild stat (all absent) and the level-up
-// stat-refresh NOT.
+// socket options, set bonuses, enchant-rate table (identity until Phase 20
+// closed D11-3 with Phase13::EnchantRateFor), title/pet/skill/guild stat
+// (all absent) and the level-up stat-refresh NOT.
 namespace {
 
 // XSLCharacterStatTable.cpp:329/:348 -- formula-exact float ports
@@ -6473,8 +6473,8 @@ bool CalcInsertSocketCostP12( int itemId, int stoneId, int assignedCount,
 
 // KInventory::GetEquippedStat (Inventory.cpp:2198) over this unit's
 // ST_E_EQUIP rows: skip rules (endurance / broken / level gate), flat
-// m_Stat path vs common-item CalcCommonItemStat path, enchant rate = 1
-// (enchant always 0 in the rewrite), then the Phase 12 socket segments:
+// m_Stat path vs common-item CalcCommonItemStat path, enchant rate table
+// (Phase 13 EnchantRateFor -- Phase 20 closes D11-3), then the Phase 12 socket segments:
 // step 5 socket rel + common path, step-NEW templet level-linked options
 // into the pre-rate base, step 7 instance sockets, 8a random sockets
 // (empty -- appraisal deferred), 8b templet non-linked options,
@@ -6549,13 +6549,19 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
             item.hp += s.hp;   item.atkP += s.atkP; item.atkM += s.atkM;
             item.defP += s.defP; item.defM += s.defM;
         }
-        // step 6: enchant rate -- level 0 is the identity and non-zero
-        // enchant levels are unreachable (D-note, same as Phase 11).
-        add.hp   += item.hp;
-        add.atkP += item.atkP;
-        add.atkM += item.atkM;
-        add.defP += item.defP;
-        add.defM += item.defM;
+        // step 6: enchant rate (XSLEnchantItemManager::GetEnchantRate ->
+        // Inventory.cpp:2364): the pre-rate base stat -- flat m_Stat or
+        // CalcCommonItemStat output plus the level-linked fold-in --
+        // scales by SetEnchantRate[enchant] (EnchantTable.lua, emitted as
+        // Phase13::EnchantRateFor; miss -> 1.f = original fallback).
+        // Instance / random socket segments (steps 7 / 8a) are NOT
+        // rate-scaled in the original.
+        const float enchRate = Phase13::EnchantRateFor( row.enchant );
+        add.hp   += static_cast<int>( item.hp   * enchRate );
+        add.atkP += static_cast<int>( item.atkP * enchRate );
+        add.atkM += static_cast<int>( item.atkM * enchRate );
+        add.defP += static_cast<int>( item.defP * enchRate );
+        add.defM += static_cast<int>( item.defM * enchRate );
 
         // step 7: instance sockets (level-linked options do not apply)
         {
@@ -7310,6 +7316,11 @@ void Session::HandleRepairItem( KEvent& ev )
 // Persistence: the original skips the DBE round-trip when the result is
 // NO_CHANGE (the qty changes stay buffered for the next flush); we
 // always persist the same final state immediately (D-note).
+// Phase 13 (D13-7, Phase 20): sealed check shared by the ENCHANT gate
+// below and the Phase 14 SEAL/UNSEAL handlers -- >=100 = sealed (moved
+// here from the Phase 14 block so HandleEnchantItem can see it).
+inline bool IsSealed14( int sealData ) { return sealData >= 100; }
+
 void Session::HandleEnchantItem( KEvent& ev )
 {
     if( !CheckState( "ENCHANT_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
@@ -7401,20 +7412,30 @@ void Session::HandleEnchantItem( KEvent& ev )
 
     int level = target->enchant;
     const Phase9::ItemTemplet* t = Phase9::FindItem( target->itemId );
-    // EnchantItem core gates (Inventory.cpp:12334-12416).
-    if( t == nullptr )
-    {
-        replyErr( 367 );                    // ERR_ENCHANT_ITEM_01
-        return;
-    }
+    // EnchantItem core gates, original order (Inventory.cpp:12301:
+    // lookup -> BANK -> seal -> [pc-bang] -> templet -> canEnchant -> ...).
     if( target->slotCategory == Phase9::ST_BANK )
     {
         replyErr( 570 );                    // ERR_BANK_02
         return;
     }
-    // sealed items (ERR_ENCHANT_ITEM_14) and the PC-bang gate
-    // (ERR_PC_BANG_00): seal state / pc-bang items unmodelled -> pass
-    // (D-notes).
+    // :12341 sealed target -> ERR_ENCHANT_ITEM_14 (NetError_def.h:601,
+    // ordinal 596). Seal state is real since Phase 14 (seal_data >= 100).
+    if( IsSealed14( target->sealData ) )
+    {
+        replyErr( 596 );
+        return;
+    }
+    // :12361 pc-bang premium gate -> ERR_PC_BANG_00 (690): fires only for
+    // items granted by the pc-bang benefit (NotDBUpdateItem -- never DB
+    // persisted). That grant system is an unmodelled island (D14-2), and
+    // Item.lua ships zero m_bIsPcBang templets, so no such row can exist
+    // here -- the gate is vacuous = original with no pc-bang items online.
+    if( t == nullptr )
+    {
+        replyErr( 367 );                    // ERR_ENCHANT_ITEM_01
+        return;
+    }
     if( !t->canEnchant )
     {
         replyErr( 369 );                    // ERR_ENCHANT_ITEM_03
@@ -7700,7 +7721,6 @@ inline int SealCount14( int sealData )
 {
     return sealData >= 100 ? sealData - 100 : sealData;
 }
-inline bool IsSealed14( int sealData ) { return sealData >= 100; }
 
 // CXSLInventory::IsUserInventoryCategory (XSLInventory.cpp:28).
 inline bool UserCat14( int cat )

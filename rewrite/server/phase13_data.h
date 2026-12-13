@@ -3,8 +3,8 @@
 // for EGS_ENCHANT_ITEM / EGS_DELETE_ITEM / EGS_REPAIR_ITEM.
 // Probability rows are lottery weights for ERR_ENCHANT_RESULT
 // 00..04 in SetEnchantProbability_LUA order
-// (Up1, NoChange, Down1, DownTo0, Break). SetEnchantRate is
-// client display data (no server reader) and is not emitted.
+// (Up1, NoChange, Down1, DownTo0, Break). SetEnchantRate rows
+// are emitted as EnchantRateFor (GetEquippedStat step 6).
 // Included by session.cpp and testclient.cpp (per-TU statics).
 #pragma once
 
@@ -314,6 +314,20 @@ inline int FirstInLvRange(const LvItem* rows, int n, int lv) {
 inline int SupportForLevel(int lv) {
     return FirstInLvRange(kSupport,
         9, lv);
+}
+
+// SetEnchantRate: stat multiplier applied to the pre-rate base
+// stat in GetEquippedStat step 6 (Inventory.cpp:2364); levels
+// outside the table fall back to 1.f (GetEnchantRate miss).
+inline float EnchantRateFor(int lv) {
+    static const float kRate[21] = {
+        1.00f, 1.03f, 1.06f, 1.09f, 1.16f,
+        1.23f, 1.30f, 1.45f, 1.60f, 1.75f,
+        2.15f, 2.55f, 2.95f, 3.35f, 3.75f,
+        4.25f, 4.75f, 5.25f, 5.75f, 6.75f,
+        8.75f,
+    };
+    return (lv >= 0 && lv <= 20) ? kRate[lv] : 1.0f;
 }
 
 }  // namespace Phase13
