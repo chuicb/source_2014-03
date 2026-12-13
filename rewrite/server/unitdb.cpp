@@ -520,7 +520,7 @@ bool UnitDB::GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out )
     return true;
 }
 
-int UnitDB::NextFreeSlot( int64_t unitUid, int slotCategory )
+int UnitDB::NextFreeSlot( int64_t unitUid, int slotCategory, int maxSlots )
 {
     std::vector<ItemRow> items;
     if( !GetUnitItems( unitUid, items ) ) return -1;
@@ -528,7 +528,8 @@ int UnitDB::NextFreeSlot( int64_t unitUid, int slotCategory )
     std::set<int> used;
     for( const auto& r : items )
         if( r.slotCategory == slotCategory ) used.insert( r.slotId );
-    for( int i = 0; i < 10000; ++i )
+    const int limit = ( maxSlots > 0 ) ? maxSlots : 10000;
+    for( int i = 0; i < limit; ++i )
         if( used.count( i ) == 0 ) return i;
     return -1;
 }

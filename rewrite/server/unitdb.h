@@ -107,7 +107,9 @@ public:
     };
     bool GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out );
     // First unused 0-based slot of the category (-1 when closed).
-    int NextFreeSlot( int64_t unitUid, int slotCategory );
+    // Phase 16: maxSlots > 0 caps the scan at the category's BaseSlotSize
+    // (original GetSlotSize walk) -- full category returns -1.
+    int NextFreeSlot( int64_t unitUid, int slotCategory, int maxSlots = -1 );
     // INSERT one item; returns the new item_uid (>0) or -1.
     int64_t AddUnitItem( int64_t unitUid, int itemId, int slotCategory,
                          int slotId, int quantity, int endurance,

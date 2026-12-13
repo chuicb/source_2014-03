@@ -1160,9 +1160,9 @@ lottery）→ `EGS_DROP_ITEM_NOT`（逐人）→ `EGS_GET_ITEM_REQ`（驗證 +
 - **D2 event drops 不做**：attribute/henir/event lottery 未 roll；對
   30040 是 faithful（`IsItemDropDungeon` 源檢查使其原版也不 roll），但
   其他副本若有 event 資料會缺。
-- **D3 temp inventory / slot-full 未做**：無 `ERR_ITEM_11/12` 臨時背包
-  轉移；`NextFreeSlot` 無槽位上限（`IsEnoughSpaceExist` 恆真）→
-  space 錯誤路徑不可達。
+- **D3 temp inventory / slot-full 未做**（→ **Phase 16 補齊**：見下
+  Phase 16 章——`IsEnoughSpaceP16` 真檢查、`NextFreeSlot` cap、
+  `EGS_GET/DELETE_TEMP` 全鏈）。
 - **D4 RNG**：`rand()` vs 原版 boost `minstd(42)`（KLottery 全域種子）；
   分佈相同序列不同。
 - **D5 kill-time EXP 維持 Phase4b 公式**（partyRate×diffRate）；原版
@@ -1171,9 +1171,8 @@ lottery）→ `EGS_DROP_ITEM_NOT`（逐人）→ `EGS_GET_ITEM_REQ`（驗證 +
 - **D6 fashion/PC房分類旗標未解析**（`m_bFashion→ST_AVARTA`、
   `m_bIsPcBang→ST_PC_BANG` 分支缺）→ **Phase 15 補齊**（gen9
   `SuitableCategory` 改吃 templet、兩分支照原 :11696）。
-- **D7 buy 簡化**：無 stack-merge（新列直插）、無
-  `PricePvPPoint` 閘（templet 未抽該欄）、無 `IsEnoughSpaceExist` 真
-  檢查。
+- **D7 buy 簡化**（→ **Phase 16 補齊 stack-merge＋space 閘**：
+  `PricePvPPoint` 閘維持未做——templet 未抽該欄）。
 - **D8** `KERM_GET_ITEM_COMPLETE_NOT`（結果畫面行）未發；
   `m_setGetMyInventory` once-only 閘未做（每次全量重發）。
 - **D9** 掉落無 `SERV_ITEM_DROP_EVENT` 概率事件、無 enchant roll
@@ -1855,3 +1854,77 @@ TryA1StubAck 空 ACK stub → Phase 14 起改 Dispatch 真 handler。
     我方無對應 rate 套用（roomStat 不含 EXP/ED rate 欄）。
   - **D15-2** `GetSetItemMaxLevel>1` 路徑未驗（fixture 全 max0 →
     恆走 uiUnitLevel 分支）。
+
+
+## Phase 16 — inventory space truth（D3 + D7）＋ temp inventory（D3），2026-12-12
+
+關閉 Phase 9 的 D3（slot-full / temp 背包）與 D7（buy stack-merge）。
+核心真值：**原 BUY `count` = UNITS**（不是 stacks）——價格 `price×count`、
+insert 走 PrepareBuy 的 `#else` 段（`SERV_AUTOMATICALLY_REGISTER_FOR_
+CONSUMABLE_ITEM` flag OFF＝實際路徑，`Inventory.cpp:6008`）：merge 先行
+（同 itemID 同 cat `IncreaseQuantity` 至 templet cap），餘量 rows =
+`min(rem, QUANTITY ? Q :1)`；ENDURANCE 每 unit 一 row qty1。Phase 9 我方
+`quantity=t->quantity*count` 是錯抄（P9 golden qty100 釘死）→ 修碼＋改
+golden（P9 `77000` count=1 → qty1；QUANTITY fixture count1→Q：P10/P12/
+P13/P14 的 `109945/109950/214390/130047/130054/130545/72000/78020`=100、
+`601001`=10，vec 數不變）。
+
+### 真值（recon 錨）
+
+- **space 閘**＝`IsEnoughSpaceExist`（`Inventory.cpp:1458`，flag-OFF
+  overload；:1355 copy-walk 版在 `#ifdef` 內）：pass1 stack room
+  （`GetRemainedQuantityCapacity` = QUANTITY 才有）、pass2 餘量換槽
+  （QUANTITY `ceil(rem/Q)`、其他每 unit 一槽）走 free-slot 預算
+  （`GetSlotSize − used`），cat 需在 `[ST_EQUIP, ST_AVARTA]`（range
+  檢查會拒 ST_NONE/ST_PC_BANG）。PrepareBuy call（:5916）在 ifdef 外
+  ＝恆執行；滿倉 → `ERR_BUY_ED_ITEM_05`(151)，**任何 mutate 前**。
+- **GET_ITEM**（`GSUserRoomCommon.cpp:2530`）：ACK 先行 → insert
+  失敗 → `AddTempInventoryItem` + `EGS_GET_ITEM_TEMP_INVENTORY_NOT`
+  （:2740 分支）；原 temp **硬編碼 quantity=1**（QUANTITY 併入既有
+  temp row ++，cap=Q）。
+- **claim**（:2971）：miss → `ERR_ITEM_11`(104)、insert 滿 →
+  `ERR_ITEM_12`(105)（**temp 保留**）、成功 → ACK{0,itemID,tempUID,
+  vec}＋（有新 row 才）REALTIME_NOT；`EGS_DELETE_TEMP_ITEM_REQ`
+  （:3228）＝**恆 ACK{NET_OK,uid}**（miss 只 warn）；state gate
+  `S_FIELD_MAP|S_ROOM`；**LEAVE_ROOM → ClearTempInventory**（:2724）。
+- **DungeonRoom CreateItemProcess**：drop 不帶 quantity（`ITEM_DATA`
+  無該欄）→ insert 量由 client KItemInfo 供給（原只驗 itemID）。
+
+### 我方實作
+
+- `wire4.h`：`KTempInventoryItemInfo`（ClientPacket.h:6640 五欄序）、
+  `KEGS_GET_ITEM_TEMP_INVENTORY_NOT`、`KEGS_GET/DELETE_TEMP_ITEM_REQ`
+  （兩個 ACK 早在 wire8.h，A1 即審）；`wire4.cpp` PUT/GET。
+- `unitdb`：`NextFreeSlot(unit,cat,maxSlots=-1)` cap＝`BaseSlotSize(cat)`
+  → -1（flat table 無限掃的行為收斂）。
+- `session.cpp`：`IsEnoughSpaceP16` / `PlanInsertP16` / `ApplyInsertP16`
+  （plan 先行、全有或全無；原 partial-fill + `continue` 簡化）＋
+  BUY precheck＋units insert、GET_ITEM plan/apply→temp fallback、
+  `HandleGetTempItem` / `HandleDeleteTempItem` / `AddTempItemP16`
+  （session 計數 uid、PT_QUANTITY merge、qty1）、LEAVE 清 temp
+  （`m_tempItems` / `m_tempNextUID`）。
+- a1：+6（`KTempInventoryItemInfo`、5 packets；`DELETE_TEMP_ITEM_REQ`
+  ＝typedef 進 VERIFIED_MISSING）→ **59 structs /0 mismatched**。
+
+### 偏離記錄
+
+- **D16-1 claim all-or-nothing**：原 DBE 拆分下 partial-merge 可能
+  損餘量 temp 列；我方 plan 先行失敗即留 temp（較安全）。
+- **D16-2 買斷原子性**：原 PrepareBuy 在扣費前 mutate（失敗路徑可能
+  已 merge）；我方 plan/apply 全有或全無，扣費在 apply 後（DB 失敗
+  極罕見時可能白給）。
+- **D16-3 pickup quantity**：原 endurance 量＝client KItemInfo
+  （PrepareInsert `_JIF(>0)` 隱含 ≥1）；我方 GET_ITEM 硬編碼 QUANTITY
+  → templet.quantity、其他 → 1（client 不供量）。temp 則照原恆1。
+- **D16-4 drop 直連 item 死路**：`IsGroupID(id)=id<1000000` 讓
+  `kM*I` 的5位 item id 全被當 group ref（FindGroup miss → 不掉）；
+  只有 group 路徑會掉物品（Phase9 既存事實，測試用 npc26 group4012
+  → 109945）。修 IsGroupID 判別需原版 DCP 標記真值＝defer。
+
+### Phase 16 test results (all green)
+
+`./build/rewrite_testclient` → **0 FAIL**、PASS 尾行含 `+16`（Test_P16：
+units 語意5 斷言、fill-to-cap、滿倉 BUY 151＋ED 不動、temp 停放→105→
+騰位 claim0→104、DELETE 恆0（含 miss uid）、LEAVE 清 temp）；
+`a1_audit --all` **59/0**；`npx tsc --noEmit` 0；golden / art /
+e2e / e2e:p5 / e2e:field / build 全綠。

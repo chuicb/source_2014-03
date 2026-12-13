@@ -407,6 +407,30 @@ void Session::HandleChat( KEvent& ev )
 }
 
 // ---------------------------------------------------------------------------
+// Phase 16: inventory space truth (PORTING D3/D7) -- declared here because
+// TryA1StubAck (BUY) and HandleGetItem both precede the helper namespace;
+// definitions live with InvSlotFromRow below.
+namespace {
+bool IsEnoughSpaceP16( const std::vector<UnitDB::ItemRow>& rows,
+                       const std::map<int, int>& need );
+struct InsertPlanP16
+{
+    struct Merge { int64_t uid; int cat; int slot; int qty; };
+    struct NewRow { int cat; int slot; int qty; };
+    std::vector<Merge> merges;
+    std::vector<NewRow> news;
+    int enchant = 0;
+};
+// Simulates the fill against `rows` (mutated even on failure -- callers
+// discard the copy); all-or-nothing at the caller's plan/apply boundary.
+bool PlanInsertP16( std::vector<UnitDB::ItemRow>& rows, int itemID, int qty,
+                    int enchant, InsertPlanP16& plan );
+bool ApplyInsertP16( UnitDB* db, int64_t charUID, int itemID,
+                     const InsertPlanP16& plan,
+                     std::vector<KInventoryItemInfo>& out );
+} // namespace
+
+// ---------------------------------------------------------------------------
 // A1 stub ACKs -- the exe client registers AddServerPacket(<ACK>, timeout)
 // before sending many REQs we do not implement; without a reply the flow
 // stalls until timeout. Reply success-empty (layouts: wire8.h, verified
@@ -830,43 +854,49 @@ bool Session::TryA1StubAck( const KEvent& ev )
             return true;
         }
 
-        // IsEnoughSpaceExist + InsertItem(fill): QUANTITY items become one
-        // stack of templet.quantity * count; ENDURANCE items become count
-        // separate rows (Inventory.cpp:5953 fill loop, simplified without
-        // stack-merge across existing rows -- fresh units start empty).
-        std::vector<KInventoryItemInfo> inserted;
+        // Phase 16: PrepareBuy space gate (Inventory.cpp:5916 ->
+        // IsEnoughSpaceExist :1458) then the ACTIVE insert walk (the
+        // SERV_AUTOMATICALLY_REGISTER copy-walk is flag-OFF; #else at
+        // :6008): count = UNITS -- merge into existing stacks first,
+        // remainder -> rows of min(rem, templet.quantity) (ENDURANCE: one
+        // qty-1 row per unit). Plan every line before mutating, then
+        // apply (original mutates inside PrepareBuy before the charge;
+        // plan/apply keeps the buy atomic on slot exhaustion).
+        std::vector<UnitDB::ItemRow> rows;
+        if( m_unitDB == nullptr ||
+            !m_unitDB->GetUnitItems( m_charUID, rows ) )
+        {
+            reply( 151, static_cast<int>( row.ed ) );
+            return true;
+        }
+        std::map<int, int> need;
+        for( const auto& b : buys )
+            need[b.first] += b.second;
+        if( !IsEnoughSpaceP16( rows, need ) )
+        {
+            reply( 151, static_cast<int>( row.ed ) );   // ERR_BUY_ED_ITEM_05
+            return true;
+        }
+        std::vector<InsertPlanP16> plans;
         for( const auto& b : buys )
         {
-            const Phase9::ItemTemplet* t = Phase9::FindItem( b.first );
-            const int category = Phase9::SuitableCategory( *t );
-            const int units = ( t->periodType == 2 ) ? 1 : b.second;
-            const int quantity =
-                ( t->periodType == 2 ) ? t->quantity * b.second : 1;
-            for( int i = 0; i < units && iOK == 0; ++i )
+            InsertPlanP16 p;
+            if( !PlanInsertP16( rows, b.first, b.second, 0, p ) )
             {
-                const int slot = m_unitDB->NextFreeSlot( m_charUID, category );
-                if( slot < 0 ) { iOK = 151; break; }   // space -> 05
-                const int64_t itemUid = m_unitDB->AddUnitItem(
-                    m_charUID, b.first, category, slot, quantity,
-                    t->endurance, t->periodType, t->itemType, 0 );
-                if( itemUid <= 0 ) { iOK = 151; break; }
-                KInventoryItemInfo info{};
-                info.m_iItemUID = itemUid;
-                info.m_cSlotCategory = (char)category;
-                info.m_sSlotID = (short)slot;
-                info.m_kItemInfo.m_iItemID = b.first;
-                info.m_kItemInfo.m_cUsageType = (char)t->periodType;
-                info.m_kItemInfo.m_iQuantity = quantity;
-                info.m_kItemInfo.m_sEndurance =
-                    (short)( t->periodType == 1 ? t->endurance : 0 );
-                info.m_kItemInfo.m_cItemState = 0;
-                inserted.push_back( info );
+                reply( 151, static_cast<int>( row.ed ) );
+                return true;
             }
+            plans.push_back( p );
         }
-        if( iOK != 0 )
+        std::vector<KInventoryItemInfo> inserted;
+        for( size_t i = 0; i < buys.size(); ++i )
         {
-            reply( iOK, static_cast<int>( row.ed ) );
-            return true;
+            if( !ApplyInsertP16( m_unitDB, m_charUID, buys[i].first,
+                                 plans[i], inserted ) )
+            {
+                reply( 151, static_cast<int>( row.ed ) );
+                return true;
+            }
         }
 
         const int64_t newED = row.ed - total;
@@ -1577,6 +1607,12 @@ void Session::Dispatch( KEvent& ev )
         break;
     case EGS_GET_ITEM_REQ:                   // GSUserRoomCommon.cpp:2530
         HandleGetItem( ev );
+        break;
+    case EGS_GET_TEMP_ITEM_REQ:              // GSUserRoomCommon.cpp:2971
+        HandleGetTempItem( ev );
+        break;
+    case EGS_DELETE_TEMP_ITEM_REQ:           // GSUserRoomCommon.cpp:3228
+        HandleDeleteTempItem( ev );
         break;
     case EGS_CHANGE_DUNGEON_DIFFICULTY_REQ:  // typedef int (room UI)
         HandleChangeDungeonDifficulty( ev );
@@ -3660,6 +3696,10 @@ void Session::HandleLeaveRoom( KEvent& ev )
 
     m_roomUID = 0;
     m_roomSlot = -1;
+    // Phase 16: ClearTempInventory on room exit (GSUserRoomCommon.cpp:2724)
+    // -- temp items are dropped with the room.
+    m_tempItems.clear();
+    m_tempNextUID = 0;
     // GS stays in S_ROOM until the client's STATE_CHANGE_FIELD (the original
     // FSM keeps S_ROOM here too; FIELD gate accepts ROOM).
     fprintf( stderr, "[sess %llu] LEAVE_ROOM reason=%d\n",
@@ -5134,51 +5174,251 @@ void Session::HandleGetItem( KEvent& ev )
     // item insert (skip IT_OUTLAY: DungeonRoom:8095 never stores them)
     if( templet->itemType != 9 /* IT_OUTLAY */ )
     {
-        const int category = Phase9::SuitableCategory( *templet );
-        const int slot = m_unitDB ? m_unitDB->NextFreeSlot( m_charUID,
-                                                            category ) : -1;
-        if( slot < 0 )
-        {
-            // original: no free slot -> ERR_ITEM_06 + m_bIsGet rollback;
-            // deferring slot caps (PORTING Phase 9) -- first free is
-            // always available in the flat table.
-            fprintf( stderr, "[sess %llu] GET_ITEM slot alloc failed\n",
-                     (unsigned long long)m_id );
-            return;
-        }
+        // Phase 16: PrepareInsert fill (merge into existing stacks, then
+        // rows of min(rem, templet.quantity)). Pickup quantity stays the
+        // Phase 9 convention: PT_QUANTITY -> templet.quantity, endurance
+        // -> 1 (original PrepareInsert skips qty <= 0, so the client's
+        // KItemInfo must carry >= 1 there too).
         const int quantity =
             templet->periodType == 2 /* PT_QUANTITY */ ? templet->quantity
-                                                       : 0;
-        const int64_t itemUid =
-            m_unitDB->AddUnitItem( m_charUID, d->itemID, category, slot,
-                                   quantity, templet->endurance,
-                                   templet->periodType, templet->itemType,
-                                   d->enchant );
-        if( itemUid > 0 )
+                                                       : 1;
+        std::vector<UnitDB::ItemRow> rows;
+        InsertPlanP16 plan;
+        const bool planned =
+            m_unitDB != nullptr &&
+            m_unitDB->GetUnitItems( m_charUID, rows ) &&
+            PlanInsertP16( rows, d->itemID, quantity, d->enchant, plan );
+        if( !planned )
         {
-            KInventoryItemInfo info{};
-            info.m_iItemUID = itemUid;
-            info.m_cSlotCategory = (char)category;
-            info.m_sSlotID = (short)slot;
-            info.m_kItemInfo.m_iItemID = d->itemID;
-            info.m_kItemInfo.m_cUsageType = (char)templet->periodType;
-            info.m_kItemInfo.m_iQuantity = quantity;
-            info.m_kItemInfo.m_sEndurance =
-                (short)( templet->periodType == 1 /* PT_ENDURANCE */
-                             ? templet->endurance : 0 );
-            info.m_kItemInfo.m_cEnchantLevel = d->enchant;
-            info.m_kItemInfo.m_cItemState = 0;   // IS_INIT
+            // original: insert miss -> AddTempInventoryItem ->
+            // EGS_GET_ITEM_TEMP_INVENTORY_NOT (GSUserRoomCommon:2746;
+            // drop already marked got, no REALTIME_NOT). Temp rows store
+            // quantity 1 and merge same-id units (TempInventory.cpp
+            // hardcodes it -- the pickup quantity never enters temp).
+            KTempInventoryItemInfo ti{};
+            if( !AddTempItemP16( d->itemID, d->enchant, ti ) )
+            {
+                fprintf( stderr,
+                         "[sess %llu] GET_ITEM temp add failed id=%d\n",
+                         (unsigned long long)m_id, d->itemID );
+                return;
+            }
+            KEGS_GET_ITEM_TEMP_INVENTORY_NOT tn{};
+            tn.m_kTempInvenItem = ti;
+            KEvent te;
+            te.SetData( PI_GS_USER, nullptr,
+                        EGS_GET_ITEM_TEMP_INVENTORY_NOT, tn );
+            SendEvent( te );
+            fprintf( stderr,
+                     "[sess %llu] GET_ITEM full -> temp uid=%d id=%d\n",
+                     (unsigned long long)m_id, ti.m_iTempItemUID,
+                     ti.m_iItemID );
+            return;
+        }
+        std::vector<KInventoryItemInfo> touched;
+        if( ApplyInsertP16( m_unitDB, m_charUID, d->itemID, plan, touched ) )
+        {
             KEGS_GET_ITEM_REALTIME_NOT rt{};
-            rt.m_vecKInventorySlotInfo.push_back( info );
+            rt.m_vecKInventorySlotInfo = touched;
             KEvent re;
             re.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REALTIME_NOT, rt );
             SendEvent( re );
-            fprintf( stderr, "[sess %llu] GET_ITEM +item uid=%lld id=%d slot=%d\n",
-                     (unsigned long long)m_id, (long long)itemUid,
-                     d->itemID, slot );
+            fprintf( stderr, "[sess %llu] GET_ITEM +item id=%d slots=%d\n",
+                     (unsigned long long)m_id, d->itemID,
+                     (int)touched.size() );
+        }
+        else
+        {
+            fprintf( stderr, "[sess %llu] GET_ITEM apply failed id=%d\n",
+                     (unsigned long long)m_id, d->itemID );
         }
     }
     // KERM_GET_ITEM_COMPLETE_NOT (result-screen line) deferred -- PORTING.
+}
+
+// ---------------------------------------------------------------------------
+// Phase 16: EGS_GET_TEMP_ITEM_REQ (GSUserRoomCommon.cpp:2971) -- claim a
+// parked overflow item. Original async DB split (DBE_GET_TEMP_ITEM ->
+// PrepareTempItemToInventory -> DBE_GET_TEMP_ITEM) collapses to one
+// synchronous apply: temp miss or templet miss -> ERR_ITEM_11 (104);
+// insert with no room -> ERR_ITEM_12 (105) and the temp row is KEPT;
+// success -> erase temp, insert, ACK {0, itemID, tempUID, slots} plus a
+// REALTIME_NOT when new rows landed (original pushes it after the DB
+// round-trip; merge-only claims send none). Inventory-lock gate stays the
+// D12-5 defer (m_bInventoryLock is never set); state S_ROOM|S_FIELD_MAP
+// (SERV_ENTER_FIELD_QUEST_CLEAR). Claim is all-or-nothing -- the original
+// partial-merge path could lose the leftover temp quantity (D16 note).
+void Session::HandleGetTempItem( KEvent& ev )
+{
+    if( !CheckState( "GET_TEMP_ITEM", { GS_S_ROOM, GS_S_FIELD_MAP } ) )
+        return;
+
+    KEGS_GET_TEMP_ITEM_REQ req{};
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        ks.Get( req );
+        if( !ks.EndReading() )
+            return;
+    }
+
+    KEGS_GET_TEMP_ITEM_ACK ack{};
+    auto it = m_tempItems.find( req.m_iTempItemUID );
+    if( it == m_tempItems.end() )
+    {
+        ack.m_iOK = 104;   // ERR_ITEM_11 (no such temp item)
+        ack.m_iTempItemUID = req.m_iTempItemUID;
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_ACK, ack );
+            SendEvent( out );
+        }
+        fprintf( stderr, "[sess %llu] GET_TEMP miss uid=%d\n",
+                 (unsigned long long)m_id, req.m_iTempItemUID );
+        return;
+    }
+    const KTempInventoryItemInfo ti = it->second;
+    const Phase9::ItemTemplet* t = Phase9::FindItem( ti.m_iItemID );
+    if( t == nullptr )
+    {
+        ack.m_iOK = 104;   // PrepareTempItemToInventory templet miss -> 11
+        ack.m_iTempItemUID = req.m_iTempItemUID;
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_ACK, ack );
+            SendEvent( out );
+        }
+        return;
+    }
+    std::vector<UnitDB::ItemRow> rows;
+    InsertPlanP16 plan;
+    const int quantity = ti.m_iQuantity > 0 ? ti.m_iQuantity : 1;
+    const bool planned =
+        m_unitDB != nullptr &&
+        m_unitDB->GetUnitItems( m_charUID, rows ) &&
+        PlanInsertP16( rows, ti.m_iItemID, quantity, ti.m_cEnchantLevel,
+                       plan );
+    if( !planned )
+    {
+        ack.m_iOK = 105;   // ERR_ITEM_12 (inventory full; temp kept)
+        ack.m_iTempItemUID = req.m_iTempItemUID;
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_ACK, ack );
+            SendEvent( out );
+        }
+        fprintf( stderr, "[sess %llu] GET_TEMP full uid=%d\n",
+                 (unsigned long long)m_id, req.m_iTempItemUID );
+        return;
+    }
+    std::vector<KInventoryItemInfo> touched;
+    if( !ApplyInsertP16( m_unitDB, m_charUID, ti.m_iItemID, plan, touched ) )
+    {
+        ack.m_iOK = 105;   // apply failure leaves the temp row in place
+        ack.m_iTempItemUID = req.m_iTempItemUID;
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_ACK, ack );
+            SendEvent( out );
+        }
+        return;
+    }
+    m_tempItems.erase( it );
+    ack.m_iOK = 0;
+    ack.m_iItemID = ti.m_iItemID;
+    ack.m_iTempItemUID = ti.m_iTempItemUID;
+    ack.m_vecInventorySlotInfo = touched;
+    {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_ACK, ack );
+            SendEvent( out );
+        }
+    fprintf( stderr, "[sess %llu] GET_TEMP ok uid=%d id=%d slots=%d\n",
+             (unsigned long long)m_id, ti.m_iTempItemUID, ti.m_iItemID,
+             (int)touched.size() );
+    if( !plan.news.empty() )
+    {
+        KEGS_GET_ITEM_REALTIME_NOT rt{};
+        rt.m_vecKInventorySlotInfo = touched;
+        KEvent re;
+        re.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REALTIME_NOT, rt );
+        SendEvent( re );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 16: EGS_DELETE_TEMP_ITEM_REQ (GSUserRoomCommon.cpp:3228) -- drop a
+// parked item: delete (a missing uid only warns) -> ACK {NET_OK, uid}.
+// State S_ROOM|S_FIELD_MAP (same flag pair as the claim).
+void Session::HandleDeleteTempItem( KEvent& ev )
+{
+    if( !CheckState( "DELETE_TEMP_ITEM", { GS_S_ROOM, GS_S_FIELD_MAP } ) )
+        return;
+
+    KEGS_GET_TEMP_ITEM_REQ req{};
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        ks.Get( req );
+        if( !ks.EndReading() )
+            return;
+    }
+    const auto it = m_tempItems.find( req.m_iTempItemUID );
+    if( it == m_tempItems.end() )
+    {
+        fprintf( stderr, "[sess %llu] DELETE_TEMP missing uid=%d (warn only)\n",
+                 (unsigned long long)m_id, req.m_iTempItemUID );
+    }
+    else
+    {
+        m_tempItems.erase( it );
+        fprintf( stderr, "[sess %llu] DELETE_TEMP uid=%d\n",
+                 (unsigned long long)m_id, req.m_iTempItemUID );
+    }
+    KEGS_DELETE_TEMP_ITEM_ACK ack{};
+    ack.m_iOK = 0;
+    ack.m_iTempItemUID = req.m_iTempItemUID;
+    {
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_DELETE_TEMP_ITEM_ACK, ack );
+        SendEvent( out );
+    }
+}
+
+// KTempInventory::AddTempInventoryItem (TempInventory.cpp) under the TW
+// flag pair SERV_ENTER_FIELD_QUEST_CLEAR (uids from the session counter)
+// + SERV_ENCHANT_ITEM_DROP_EVENT (enchant carried on the row). PT_QUANTITY
+// merges into the first non-full temp stack of the same item (++qty);
+// otherwise a new row with quantity 1 (hardcoded in the original -- the
+// drop's pickup quantity never enters temp; seal byte0, drops are fresh).
+bool Session::AddTempItemP16( int itemID, char enchant,
+                              KTempInventoryItemInfo& out )
+{
+    const Phase9::ItemTemplet* t = Phase9::FindItem( itemID );
+    if( t == nullptr )
+        return false;
+    if( t->periodType == 2 /* PT_QUANTITY */ )
+    {
+        for( auto& kv : m_tempItems )
+        {
+            if( kv.second.m_iItemID != itemID )
+                continue;
+            if( kv.second.m_iQuantity >= t->quantity )
+                continue;
+            ++kv.second.m_iQuantity;
+            out = kv.second;
+            return true;
+        }
+    }
+    KTempInventoryItemInfo ti{};
+    ti.m_iTempItemUID = ++m_tempNextUID;
+    ti.m_iItemID = itemID;
+    ti.m_iQuantity = 1;
+    ti.m_ucSealData = 0;
+    ti.m_cEnchantLevel = enchant;
+    m_tempItems.emplace( ti.m_iTempItemUID, ti );
+    out = ti;
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -5230,6 +5470,194 @@ KInventoryItemInfo InvSlotEmpty( int cat, int slot )
     info.m_cSlotCategory = (char)cat;
     info.m_sSlotID = (short)slot;
     return info;
+}
+
+// ---- Phase 16: space check + merge fill (declared near TryA1StubAck) ----
+
+// KInventory::IsEnoughSpaceExist (Inventory.cpp:1458 -- the ACTIVE TW
+// overload; the copy-walk variant at :1355 sits behind the flag-OFF
+// SERV_AUTOMATICALLY_REGISTER_FOR_CONSUMABLE_ITEM): pass 1 subtracts
+// existing PT_QUANTITY stack room (templet.quantity - row qty) per item,
+// pass 2 converts the remainder to slots (QUANTITY: ceil(rem /
+// templet.quantity), else one slot per unit) and spends each category's
+// free-slot budget (BaseSlotSize - occupied). Suitable category outside
+// [ST_EQUIP, ST_AVARTA] fails (original range check, hits ST_NONE and
+// ST_PC_BANG alike).
+bool IsEnoughSpaceP16( const std::vector<UnitDB::ItemRow>& rows,
+                       const std::map<int, int>& need )
+{
+    std::map<int, int> remain = need;
+    std::map<int, int> freeByCat;
+    for ( const auto& kv : need )
+    {
+        const Phase9::ItemTemplet* t = Phase9::FindItem( kv.first );
+        if ( t == nullptr )
+            return false;
+        const int cat = Phase9::SuitableCategory( *t );
+        if ( cat < Phase9::ST_EQUIP || cat > Phase9::ST_AVARTA )
+            return false;
+        if ( freeByCat.count( cat ) == 0 )
+        {
+            int used = 0;
+            for ( const auto& r : rows )
+                if ( r.slotCategory == cat )
+                    ++used;
+            freeByCat[cat] = Phase9::BaseSlotSize( cat ) - used;
+        }
+        if ( t->periodType == 2 /* PT_QUANTITY */ )
+        {
+            for ( const auto& r : rows )
+            {
+                if ( r.itemId != kv.first || r.quantity <= 0 )
+                    continue;
+                const int room = t->quantity - r.quantity;
+                if ( room > 0 )
+                    remain[kv.first] -= std::min( remain[kv.first], room );
+            }
+        }
+    }
+    for ( const auto& kv : remain )
+    {
+        if ( kv.second <= 0 )
+            continue;
+        const Phase9::ItemTemplet* t = Phase9::FindItem( kv.first );
+        const int cat = Phase9::SuitableCategory( *t );
+        int needSlots;
+        if ( t->periodType == 2 )
+        {
+            if ( t->quantity <= 0 )
+                return false;
+            needSlots = kv.second / t->quantity;
+            if ( kv.second % t->quantity > 0 )
+                ++needSlots;
+        }
+        else
+        {
+            needSlots = kv.second;
+        }
+        freeByCat[cat] -= needSlots;
+        if ( freeByCat[cat] < 0 )
+            return false;
+    }
+    return true;
+}
+
+// PrepareInsert fill semantics (Inventory.cpp:6349 -> FillTheUnFullSlot +
+// InsertToEmptySlotForTest, iMaxQuantity = QUANTITY ? templet.quantity :1):
+// PT_QUANTITY merges into existing rows of the same item up to
+// templet.quantity, remainder -> new rows of min(rem, quantity); other
+// period types -> one qty-1 row per unit. All-or-nothing here: returns
+// false with `rows` dirty when slots run out (callers discard the copy;
+// original partial-fill + continue quirks simplified -- PORTING D16).
+bool PlanInsertP16( std::vector<UnitDB::ItemRow>& rows, int itemID, int qty,
+                    int enchant, InsertPlanP16& plan )
+{
+    if ( qty <= 0 )
+        return false;
+    const Phase9::ItemTemplet* t = Phase9::FindItem( itemID );
+    if ( t == nullptr )
+        return false;
+    const int cat = Phase9::SuitableCategory( *t );
+    if ( cat < Phase9::ST_EQUIP || cat > Phase9::ST_AVARTA )
+        return false;
+    int rem = qty;
+    if ( t->periodType == 2 )
+    {
+        for ( auto& r : rows )
+        {
+            if ( rem <= 0 )
+                break;
+            if ( r.itemId != itemID || r.slotCategory != cat )
+                continue;
+            if ( r.quantity >= t->quantity )
+                continue;
+            const int take = std::min( rem, t->quantity - r.quantity );
+            r.quantity += take;
+            plan.merges.push_back( { r.itemUid, cat, r.slotId, r.quantity } );
+            rem -= take;
+        }
+    }
+    while ( rem > 0 )
+    {
+        std::set<int> used;
+        for ( const auto& r : rows )
+            if ( r.slotCategory == cat )
+                used.insert( r.slotId );
+        int slot = -1;
+        const int cap = Phase9::BaseSlotSize( cat );
+        for ( int s = 0; s < cap; ++s )
+            if ( used.count( s ) == 0 ) { slot = s; break; }
+        if ( slot < 0 )
+            return false;
+        const int take =
+            ( t->periodType == 2 ) ? std::min( rem, t->quantity ) : 1;
+        UnitDB::ItemRow nr{};
+        nr.itemId      = itemID;
+        nr.slotCategory = cat;
+        nr.slotId      = slot;
+        nr.quantity    = take;
+        nr.endurance   = t->endurance;
+        nr.enchant     = enchant;
+        nr.periodType  = t->periodType;
+        nr.usageType   = t->itemType;
+        rows.push_back( nr );
+        plan.news.push_back( { cat, slot, take } );
+        rem -= take;
+    }
+    plan.enchant = enchant;
+    return true;
+}
+
+// Persist a plan: quantity updates first, then new rows; `out` carries
+// every touched slot (merges + inserts) via InvSlotFromRow.
+bool ApplyInsertP16( UnitDB* db, int64_t charUID, int itemID,
+                     const InsertPlanP16& plan,
+                     std::vector<KInventoryItemInfo>& out )
+{
+    if ( db == nullptr )
+        return false;
+    const Phase9::ItemTemplet* t = Phase9::FindItem( itemID );
+    if ( t == nullptr )
+        return false;
+    for ( const auto& m : plan.merges )
+        if ( !db->SetItemQuantity( charUID, m.uid, m.qty ) )
+            return false;
+    std::vector<int64_t> newUids;
+    for ( const auto& n : plan.news )
+    {
+        const int64_t uid = db->AddUnitItem( charUID, itemID, n.cat, n.slot,
+                                             n.qty, t->endurance,
+                                             t->periodType, t->itemType,
+                                             plan.enchant );
+        if ( uid <= 0 )
+            return false;
+        newUids.push_back( uid );
+    }
+    // Build the ACK/NOT payloads from the persisted rows.
+    std::vector<UnitDB::ItemRow> cur;
+    if ( !db->GetUnitItems( charUID, cur ) )
+        return false;
+    auto rowByUid = [&]( int64_t uid ) -> const UnitDB::ItemRow* {
+        for ( const auto& r : cur )
+            if ( r.itemUid == uid )
+                return &r;
+        return nullptr;
+    };
+    for ( const auto& m : plan.merges )
+    {
+        const UnitDB::ItemRow* r = rowByUid( m.uid );
+        if ( r == nullptr )
+            return false;
+        out.push_back( InvSlotFromRow( *r ) );
+    }
+    for ( int64_t uid : newUids )
+    {
+        const UnitDB::ItemRow* r = rowByUid( uid );
+        if ( r == nullptr )
+            return false;
+        out.push_back( InvSlotFromRow( *r ) );
+    }
+    return true;
 }
 
 // IsSuitableSlot (Inventory.cpp:938) -- full TWHK switch incl. the

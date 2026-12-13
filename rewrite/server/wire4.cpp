@@ -1748,3 +1748,56 @@ SERIALIZE_DEFINE_GET( KEGS_CHANGE_EQUIPPED_ITEM_IN_FIELD_NOT, obj, ks )
         && ks.Get( obj. m_iEquippedTitleID )
         ;
 }
+
+// ---- Phase 16: temp inventory (ClientPacket.h:6640 / :1851-1856) ----
+SERIALIZE_DEFINE_PUT( KTempInventoryItemInfo, obj, ks )
+{
+	return ks.Put( obj. m_iTempItemUID )
+		&& ks.Put( obj. m_iItemID )
+		&& ks.Put( obj. m_iQuantity )
+		&& ks.Put( obj. m_ucSealData )
+		&& ks.Put( obj. m_cEnchantLevel )
+		;
+}
+SERIALIZE_DEFINE_GET( KTempInventoryItemInfo, obj, ks )
+{
+	return ks.Get( obj. m_iTempItemUID )
+		&& ks.Get( obj. m_iItemID )
+		&& ks.Get( obj. m_iQuantity )
+		&& ks.Get( obj. m_ucSealData )
+		&& ks.Get( obj. m_cEnchantLevel )
+		;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_GET_ITEM_TEMP_INVENTORY_NOT, obj, ks )
+{
+	return ks.Put( obj. m_kTempInvenItem )
+		;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_ITEM_TEMP_INVENTORY_NOT, obj, ks )
+{
+	return ks.Get( obj. m_kTempInvenItem )
+		;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_GET_TEMP_ITEM_REQ, obj, ks )
+{
+	return ks.Put( obj. m_iTempItemUID )
+		;
+}
+SERIALIZE_DEFINE_GET( KEGS_GET_TEMP_ITEM_REQ, obj, ks )
+{
+	return ks.Get( obj. m_iTempItemUID )
+		;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_DELETE_TEMP_ITEM_REQ, obj, ks )
+{
+	return ks.Put( obj. m_iTempItemUID )
+		;
+}
+SERIALIZE_DEFINE_GET( KEGS_DELETE_TEMP_ITEM_REQ, obj, ks )
+{
+	return ks.Get( obj. m_iTempItemUID )
+		;
+}

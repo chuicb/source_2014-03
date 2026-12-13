@@ -1612,6 +1612,52 @@ struct KEGS_GET_ITEM_REALTIME_NOT
 
 SERIALIZE_DEFINE_TAG( KEGS_GET_ITEM_REALTIME_NOT, eTAG_USERCLASS );
 
+// ClientPacket.h:6640 DECL_DATA(KTempInventoryItemInfo) -- Phase 16 temp
+// inventory. TWHK: SERV_ENCHANT_ITEM_DROP_EVENT on -> m_cEnchantLevel
+// present; SERV_ENTER_FIELD_QUEST_CLEAR on -> uids come from the
+// session counter (not the drop uid).
+struct KTempInventoryItemInfo
+{
+	int							m_iTempItemUID;
+	int							m_iItemID;
+	int							m_iQuantity;
+	unsigned char				m_ucSealData;
+	char						m_cEnchantLevel;
+};
+
+SERIALIZE_DEFINE_TAG( KTempInventoryItemInfo, eTAG_USERCLASS );
+
+// ClientPacket.h:1851 -- overflow pickup parked when the insert cannot
+// fit (GSUserRoomCommon.cpp:2746 AddTempInventoryItem branch).
+struct KEGS_GET_ITEM_TEMP_INVENTORY_NOT
+{
+	KTempInventoryItemInfo		m_kTempInvenItem;
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_GET_ITEM_TEMP_INVENTORY_NOT, eTAG_USERCLASS );
+
+// ClientPacket.h:1856 EGS_GET_TEMP_ITEM_REQ -- claim a parked item.
+struct KEGS_GET_TEMP_ITEM_REQ
+{
+	int							m_iTempItemUID;
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_GET_TEMP_ITEM_REQ, eTAG_USERCLASS );
+
+// ClientPacket.h:1869 typedef KEGS_DELETE_TEMP_ITEM_REQ ->
+// KEGS_GET_TEMP_ITEM_REQ (same layout; kept a distinct struct so the A1
+// packet audit can see it in wire4.h).
+struct KEGS_DELETE_TEMP_ITEM_REQ
+{
+	int							m_iTempItemUID;
+};
+
+SERIALIZE_DEFINE_TAG( KEGS_DELETE_TEMP_ITEM_REQ, eTAG_USERCLASS );
+
+// EGS_GET_TEMP_ITEM_ACK / EGS_DELETE_TEMP_ITEM_ACK already live in
+// wire8.h (A1-era stub ACKs, layouts identical to ClientPacket.h:1862 /
+// :1872) -- declared there, used here.
+
 
 struct KDungeonRewardED
 {

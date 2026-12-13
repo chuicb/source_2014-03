@@ -864,6 +864,10 @@ static void Test_EntryChain_ToVillage()
 // ---------------------------------------------------------------------------
 // Phase 4: one full solo dungeon run against the in-process room FSM
 // (El Forest Gate Normal 30040: sub0 -> sub1 -> stage1 -> game end).
+// P5_SqlExec is defined further down (with the P5 helpers) but the P9
+// fixture wipe inside Test_P4 needs it earlier.
+static bool P5_SqlExec( const char* sql );
+
 static void Test_P4_DungeonRun()
 {
     printf( "[P4] dungeon run: tutorial room -> solo clear -> back to WAIT\n" );
@@ -1784,6 +1788,11 @@ static void Test_P4_DungeonRun()
         // real shop item77000: price100, PT_QUANTITY qty100, IT_QICK_SLOT
         // -> ST_QUICK_SLOT(6). ED baseline = the off-sale ack above.
         {
+            // Villager1 persists across runs (the previous run's P16
+            // leaves stacks behind) -- clear them so count=1 starts fresh
+            P5_SqlExec( "DELETE FROM unit_items WHERE item_id = 77000"
+                        " AND unit_uid = (SELECT unit_uid FROM units"
+                        " WHERE nick='Villager1');" );
             KEGS_BUY_ED_ITEM_REQ req{};
             req.m_bDebug = false;
             req.m_sPeriod = 0;
@@ -1811,10 +1820,10 @@ static void Test_P4_DungeonRun()
                     const KInventoryItemInfo& s =
                         ack.m_vecInventorySlotInfo[0];
                     CHECK( s.m_kItemInfo.m_iItemID == 77000 &&
-                           s.m_kItemInfo.m_iQuantity == 100 &&
+                           s.m_kItemInfo.m_iQuantity == 1 &&
                            s.m_cSlotCategory == 6 &&
                            s.m_iItemUID > 0,
-                           "P9 bought slot fields (qty100, cat6)" );
+                           "P9 bought slot fields (qty1, cat6)" );
                 }
             }
         }
@@ -1839,11 +1848,11 @@ static void Test_P4_DungeonRun()
                 if( n.m_iSlotCategory != 6 ) continue;
                 for( const auto& kv : n.m_mapItem )
                     if( kv.second.m_kItemInfo.m_iItemID == 77000 &&
-                        kv.second.m_kItemInfo.m_iQuantity == 100 )
+                        kv.second.m_kItemInfo.m_iQuantity == 1 )
                         found = true;
             }
             CHECK( found,
-                   "P9 GET_MY_INVENTORY lists77000 qty100 in cat6" );
+                   "P9 GET_MY_INVENTORY lists77000 qty1 in cat6" );
         }
     }
     {
@@ -2711,7 +2720,7 @@ static void Test_P10_Equip()
         req.m_mapItem[64000] = 1;
         req.m_mapItem[2004000] = 1;
         req.m_mapItem[2006000] = 1;
-        req.m_mapItem[77000] = 1;
+        req.m_mapItem[77000] = 100;   // units -> one qty100 stack row
         KEvent q;
         q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
         ok = SendEvent( fd, spi, q ) &&
@@ -2749,7 +2758,7 @@ static void Test_P10_Equip()
         }
         // second stack row (fresh InsertNewItem: no cross-row merge)
         req.m_mapItem.clear();
-        req.m_mapItem[77000] = 1;
+        req.m_mapItem[77000] = 100;   // units -> fresh qty100 row (cap)
         KEvent q2;
         q2.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
         ok = SendEvent( fd, spi, q2 ) &&
@@ -3251,7 +3260,7 @@ static void Test_P12_Sockets()
     buy.m_bDebug = true;
     buy.m_sPeriod = 0;
     buy.m_mapItem[10040201] = 1;   // RARE weapon, 2 sockets
-    buy.m_mapItem[109945] = 1;     // magic stone, qty 100
+    buy.m_mapItem[109945] = 100;   // units -> one qty100 stack
     // accessory fixtures (verified against Item.lua m_vecSocketOption):
     // 30165 FACE3 ep19->slot13: flat defP/defM 30 + opt2301 HP rate 0.01
     // 30177 BODY  ep20->slot14: flat atk 3/3 def 18/18 + opt2302 rate 0.02
@@ -3610,8 +3619,8 @@ static void Test_P13_Lifecycle()
         buy.m_sPeriod = 0;
         // BUY map value = number of stacks; these templets stack at 100.
         buy.m_mapItem[10040201] = 2;   // weapon x2 (canEnchant, PT_ENDURANCE)
-        buy.m_mapItem[109945] = 1;     // DELETE stack fixture (qty 100)
-        buy.m_mapItem[109950] = 1;     // normal stones (qty 100)
+        buy.m_mapItem[109945] = 100;   // units -> qty100 stack fixture
+        buy.m_mapItem[109950] = 100;   // units -> one qty100 stack
         buy.m_mapItem[30165] = 1;      // canEnchant=false
         KEvent q;
         q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
@@ -3823,7 +3832,7 @@ static void Test_P13_Lifecycle()
         KEGS_BUY_ED_ITEM_REQ buy{};
         buy.m_bDebug = true;
         buy.m_sPeriod = 0;
-        buy.m_mapItem[109950] = 1;     // one stack -> qty 100
+        buy.m_mapItem[109950] = 100;   // units -> one qty100 stack
         KEvent q;
         q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
         ok = SendEvent( fd, spi, q ) &&
@@ -4117,13 +4126,13 @@ static void Test_P14_Lifecycle()
         buy.m_bDebug = true;
         buy.m_sPeriod = 0;
         buy.m_mapItem[30155] = 4;   // seal / eval / restore / expand targets
-        buy.m_mapItem[214390] = 1;  // IG_ELITE seal scroll (qty 100)
-        buy.m_mapItem[130047] = 1;  // identify source (qty 100)
-        buy.m_mapItem[130054] = 1;  // identify require (qty 100)
-        buy.m_mapItem[130545] = 1;  // non-cube / canUse=false negatives
-        buy.m_mapItem[72000]  = 1;  // quick-slot potion (cool 60s)
-        buy.m_mapItem[78020]  = 1;  // canUse=true use-item (qty 100)
-        buy.m_mapItem[601001] = 1;  // useLv=5 memo -> level gate
+        buy.m_mapItem[214390] = 100;  // units -> qty100 scroll stack
+        buy.m_mapItem[130047] = 100;  // units -> qty100 stack
+        buy.m_mapItem[130054] = 100;  // units -> qty100 stack
+        buy.m_mapItem[130545] = 100;  // units -> qty100 stack
+        buy.m_mapItem[72000]  = 100;  // units -> qty100 potion stack
+        buy.m_mapItem[78020]  = 100;  // units -> qty100 stack
+        buy.m_mapItem[601001] = 10;   // units -> qty10 memo stack (Q=10)
         KEvent q;
         q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
         ok = SendEvent( fd, spi, q ) &&
@@ -4807,6 +4816,570 @@ static void Test_P15_SetBonus()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 16: inventory space truth (PORTING D3/D7) + temp inventory (D3).
+// BUY count = UNITS (merge into PT_QUANTITY stacks first, remainder ->
+// rows of min(rem, templet.quantity); ENDURANCE one qty1 row per unit,
+// Inventory.cpp:6008 #else walk); a full category fails the space gate
+// BEFORE any mutation (ERR_BUY_ED_ITEM_05 = 151, ED untouched); a drop
+// pickup whose insert cannot fit parks in the temp inventory
+// (EGS_GET_ITEM_TEMP_INVENTORY_NOT); claim: miss -> 104, full -> 105
+// (temp kept), success -> 0 + slots; delete always ACK0; LEAVE_ROOM
+// clears the temp list.
+static void Test_P16_InventorySpace()
+{
+    printf( "\n[P16] space truth (D3/D7) + temp inventory\n" );
+    // fresh inventory so the units/merge tests start from empty
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid = "
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P16 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P16 field + unit uid" );
+
+    int lastED = -1;
+    std::vector<KInventoryItemInfo> lastVec;
+    auto buy = [&]( int iid, int count, bool debug, int wantOK,
+                    size_t wantVec ) -> bool {
+        KEGS_BUY_ED_ITEM_REQ req;
+        req.m_bDebug = debug;
+        req.m_sPeriod = 0;
+        req.m_mapItem[iid] = count;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
+        if( !( SendEvent( fd, spi, q ) &&
+               RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev ) ) )
+            return false;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_BUY_ED_ITEM_ACK ack;
+        ks.Get( ack );
+        ks.EndReading();
+        lastED = ack.m_iED;
+        lastVec = ack.m_vecInventorySlotInfo;
+        if( ack.m_iOK != wantOK ||
+            ack.m_vecInventorySlotInfo.size() != wantVec )
+        {
+            fprintf( stderr, "[P16] buy id=%d count=%d debug=%d: iOK=%d "
+                     "(want %d) vec=%zu (want %zu)\n", iid, count,
+                     (int)debug, ack.m_iOK, wantOK,
+                     ack.m_vecInventorySlotInfo.size(), wantVec );
+            return false;
+        }
+        return true;
+    };
+
+    // ---- units semantics on a fresh unit -------------------------------
+    // price = price * count: one real unit of77000 (price100) = -100 ED
+    const long long ed0 = P5_SqlED( "Villager1" );
+    CHECK( ed0 > 0, "P16 unit holds ED" );
+    ok = buy( 77000, 1, false, 0, 1 );
+    CHECK( ok && lastED == (int)( ed0 - 100 ),
+           "P16 buy price*count: ED -100 for count=1" );
+    CHECK( ok && lastVec.size() == 1 &&
+           lastVec[0].m_kItemInfo.m_iQuantity == 1,
+           "P16 count=units: fresh QUANTITY row qty1 (original: qty100)" );
+    // +50 merges into the existing stack (PrepareInsert merge-first)
+    ok = buy( 77000, 50, true, 0, 1 );
+    CHECK( ok && lastVec.size() == 1 &&
+           lastVec[0].m_kItemInfo.m_iQuantity == 51,
+           "P16 merge: +50 into qty1 stack -> qty51, one slot touched" );
+    // +99: stack fills to the templet cap100, remainder50 -> new row
+    ok = buy( 77000, 99, true, 0, 2 );
+    CHECK( ok && lastVec.size() == 2 &&
+           lastVec[0].m_kItemInfo.m_iQuantity == 100 &&
+           lastVec[1].m_kItemInfo.m_iQuantity == 50,
+           "P16 overflow: fill to100 + new row min(rem,Q)=50" );
+    // ENDURANCE: count = units -> three separate qty1 rows
+    ok = buy( 10040201, 3, true, 0, 3 );
+    CHECK( ok, "P16 endurance count=units: three rows" );
+    CHECK( lastED == (int)( ed0 - 100 ),
+           "P16 debug buys leave ED untouched" );
+
+    // ---- fill every shop category (ST_EQUIP..ST_AVARTA) to its cap ----
+    // filler = templet30247 (period0); NOT EXISTS keeps the buy rows
+    {
+        static char sql[1 << 20];
+        size_t off = 0;
+        auto sizeOf = []( int c ) -> int {
+            switch( c ) {
+            case 4: return 24;      // ST_SPECIAL
+            case 7: return 224;     // ST_AVARTA
+            default: return 16;     // equip/acc/material/quest/quick
+            }
+        };
+        for( int cat = 1; cat <= 7; ++cat )
+        {
+            for( int sl = 0; sl < sizeOf( cat ); ++sl )
+            {
+                int n = snprintf( sql + off, sizeof( sql ) - off,
+                    "INSERT INTO unit_items(unit_uid,item_id,"
+                    "slot_category,slot_id,quantity,period_type,usage_type)"
+                    " SELECT %lld,30247,%d,%d,1,0,3"
+                    " WHERE NOT EXISTS(SELECT 1 FROM unit_items"
+                    " WHERE unit_uid=%lld AND slot_category=%d"
+                    " AND slot_id=%d);",
+                    (long long)uid, cat, sl, (long long)uid, cat, sl );
+                if( n <= 0 || off + (size_t)n >= sizeof( sql ) )
+                {
+                    off = sizeof( sql );   // signal overflow
+                    break;
+                }
+                off += (size_t)n;
+            }
+            if( off >= sizeof( sql ) )
+                break;
+        }
+        CHECK( off < sizeof( sql ), "P16 fill SQL built" );
+        ok = off < sizeof( sql ) && P5_SqlExec( sql );
+        CHECK( ok, "P16 fill all categories to cap" );
+    }
+
+    // ---- full category: BUY -> ERR_BUY_ED_ITEM_05, ED untouched -------
+    ok = buy( 72000, 1, false, 151, 0 );
+    CHECK( ok && lastED == (int)( ed0 - 100 ),
+           "P16 full cat BUY -> 151, ED untouched" );
+
+    // ---- dungeon run: group-item drop parks in the temp inventory -----
+    {
+        KEGS_CREATE_TUTORIAL_ROOM_REQ creq{};
+        creq.m_RoomInfo.m_RoomType = 1;
+        creq.m_RoomInfo.m_iDungeonID = 30040;
+        creq.m_RoomInfo.m_DifficultyLevel = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, creq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CREATE_TUTORIAL_ROOM_ACK, &ev );
+        CHECK( ok, "P16 CREATE_TUTORIAL ACK" );
+    }
+    if( !ok ) { ::close( fd ); return; }
+    {
+        KEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ req{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK, &ev );
+        CHECK( ok, "P16 MY_USER_UNIT_INFO ACK" );
+    }
+    {
+        int diff = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CHANGE_DUNGEON_DIFFICULTY_REQ,
+                   diff );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CHANGE_DUNGEON_DIFFICULTY_ACK, &ev );
+        CHECK( ok, "P16 CHANGE_DIFFICULTY ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CHANGE_DUNGEON_DIFFICULTY_NOT;
+        CHECK( ok, "P16 CHANGE_DIFFICULTY NOT" );
+    }
+    {
+        KEGS_CHANGE_READY_REQ req;
+        req.m_bReady = true;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CHANGE_READY_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CHANGE_READY_ACK, &ev );
+        CHECK( ok, "P16 CHANGE_READY ACK" );
+        ok = RecvEvent( fd, spi, ev ) && ev.m_usEventID == EGS_CHANGE_READY_NOT;
+        CHECK( ok, "P16 CHANGE_READY NOT" );
+    }
+    {
+        KEGS_STATE_CHANGE_GAME_START_REQ req{};
+        req.m_sWorldID = 63;
+        req.m_iDungeonID = 30040;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_STATE_CHANGE_GAME_START_REQ,
+                   req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_STATE_CHANGE_GAME_START_ACK, &ev );
+        CHECK( ok, "P16 GAME_START ACK" );
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_STATE_CHANGE_GAME_START_NOT;
+        CHECK( ok, "P16 GAME_START NOT" );
+    }
+    {
+        KEGS_GAME_LOADING_REQ req;
+        req.m_iLoadingProgress = 100;
+        req.m_iUnitLevel = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_GAME_LOADING_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_GAME_LOADING_ACK, &ev );
+        CHECK( ok, "P16 GAME_LOADING ACK" );
+        ok = RecvUntil( fd, spi, EGS_PLAY_START_NOT, &ev );
+        CHECK( ok, "P16 PLAY_START_NOT after loading" );
+    }
+    if( !ok ) { ::close( fd ); return; }
+
+    // one kill loop: park the group-item drop (coins never insert)
+    int tempUID = 0;
+    int tempItem = 0;
+    for( int kill = 0; kill < 12 && tempUID == 0; ++kill )
+    {
+        int64_t npcUid = 0;
+        {
+            KEGS_NPC_UNIT_CREATE_REQ req{};
+            KNPCUnitReq one{};
+            one.m_NPCID = 26;   // kMonster14: ~90%/kill group drop (4012 -> 109945 QUANTITY)
+            one.m_Level = 1;
+            one.m_bActive = true;
+            req.m_vecNPCUnitReq.push_back( one );
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_CREATE_REQ, req );
+            ok = SendEvent( fd, spi, q ) &&
+                 RecvUntil( fd, spi, EGS_NPC_UNIT_CREATE_ACK, &ev );
+            if( !ok ) { CHECK( false, "P16 NPC_CREATE ACK" ); break; }
+            ok = RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_NPC_UNIT_CREATE_NOT;
+            if( !ok ) { CHECK( false, "P16 NPC_CREATE NOT" ); break; }
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_NPC_UNIT_CREATE_NOT np;
+            ks.Get( np );
+            ks.EndReading();
+            if( np.m_vecNPCUnitAck.empty() ||
+                np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID <= 0 )
+            {
+                CHECK( false, "P16 NPC_CREATE uid assigned" );
+                break;
+            }
+            npcUid = np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID;
+        }
+        {
+            KEGS_NPC_UNIT_DIE_REQ req{};
+            req.m_nDieNPCUID = (int)npcUid;
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_DIE_REQ, req );
+            ok = SendEvent( fd, spi, q ) &&
+                 RecvUntil( fd, spi, EGS_NPC_UNIT_DIE_ACK, &ev );
+            if( !ok ) { CHECK( false, "P16 NPC_DIE ACK" ); break; }
+            ok = RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_NPC_UNIT_DIE_NOT;
+            if( !ok ) { CHECK( false, "P16 NPC_DIE NOT" ); break; }
+            ok = RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_DROP_ITEM_NOT;
+            if( !ok ) { CHECK( false, "P16 DROP_ITEM_NOT after die" ); break; }
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_DROP_ITEM_NOT dp;
+            ks.Get( dp );
+            ks.EndReading();
+            // pick every non-coin drop; a full inventory parks it in temp
+            for( const auto& d : dp.m_DropItemDataList )
+            {
+                if( d.m_iItemID == 127000 || d.m_iItemID == 127010 ||
+                    d.m_iItemID == 127020 )
+                    continue;   // ED coins never enter the inventory
+                KEGS_GET_ITEM_REQ req{};
+                req.m_iDropItemUID = d.m_iDropItemUID;
+                req.m_kItemInfo.m_iItemID = d.m_iItemID;
+                KEvent q;
+                q.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, req );
+                bool gok = SendEvent( fd, spi, q ) &&
+                           RecvUntil( fd, spi, EGS_GET_ITEM_ACK, &ev );
+                if( gok )
+                {
+                    KSerializer ks2;
+                    ks2.BeginReading( &ev.m_kbuff );
+                    KPacketOK gack;
+                    ks2.Get( gack );
+                    ks2.EndReading();
+                    if( gack.m_iOK != 0 )
+                    {
+                        fprintf( stderr, "[P16] GET_ITEM id=%d -> %d\n",
+                                 d.m_iItemID, gack.m_iOK );
+                        continue;
+                    }
+                }
+                // insert cannot fit -> TEMP_INVENTORY_NOT after the
+                // room GET_ITEM_NOT broadcast (npc26 never drops OUTLAY,
+                // so the temp packet always follows)
+                if( RecvUntil( fd, spi,
+                               EGS_GET_ITEM_TEMP_INVENTORY_NOT, &ev ) )
+                {
+                    KSerializer ks3;
+                    ks3.BeginReading( &ev.m_kbuff );
+                    KEGS_GET_ITEM_TEMP_INVENTORY_NOT tn;
+                    ks3.Get( tn );
+                    ks3.EndReading();
+                    tempUID = tn.m_kTempInvenItem.m_iTempItemUID;
+                    tempItem = tn.m_kTempInvenItem.m_iItemID;
+                    fprintf( stderr,
+                             "[P16] parked temp uid=%d item=%d qty=%d\n",
+                             tempUID, tempItem,
+                             tn.m_kTempInvenItem.m_iQuantity );
+                    break;
+                }
+            }
+        }
+    }
+    CHECK( tempUID > 0, "P16 group drop parks in temp inventory" );
+    if( tempUID <= 0 ) { ::close( fd ); return; }
+
+    // ---- claim while the inventory is still full -> ERR_ITEM_12 ------
+    {
+        KEGS_GET_TEMP_ITEM_REQ req{};
+        req.m_iTempItemUID = tempUID;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_GET_TEMP_ITEM_ACK, &ev );
+        CHECK( ok, "P16 claim-full ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_TEMP_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 105 && ack.m_iTempItemUID == tempUID,
+                   "P16 full inventory claim -> ERR_ITEM_12 (105)" );
+        }
+    }
+
+    // ---- free one slot per category (drop the first filler each) ------
+    {
+        char sql[512];
+        snprintf( sql, sizeof( sql ),
+                  "DELETE FROM unit_items WHERE item_uid IN "
+                  "(SELECT MIN(item_uid) FROM unit_items WHERE unit_uid=%lld"
+                  " AND item_id=30247 GROUP BY slot_category);",
+                  (long long)uid );
+        CHECK( P5_SqlExec( sql ), "P16 free one slot per category" );
+    }
+
+    // ---- claim now succeeds -> ACK0 + one slot; second claim -> 104 ---
+    {
+        KEGS_GET_TEMP_ITEM_REQ req{};
+        req.m_iTempItemUID = tempUID;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_GET_TEMP_ITEM_ACK, &ev );
+        CHECK( ok, "P16 claim-ok ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_TEMP_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && ack.m_iItemID == tempItem &&
+                   ack.m_iTempItemUID == tempUID &&
+                   ack.m_vecInventorySlotInfo.size() == 1,
+                   "P16 claim ok: ACK0 + itemID + one slot" );
+        }
+        // gone now -> ERR_ITEM_11
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_GET_TEMP_ITEM_ACK, &ev );
+        CHECK( ok, "P16 re-claim ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_TEMP_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 104, "P16 claimed temp gone -> 104" );
+        }
+    }
+
+    // ---- DELETE_TEMP: park another one, delete it (always ACK0) -------
+    auto parkOne = [&]() -> int {
+        // refill so the next pickup cannot fit
+        static char sql[1 << 20];
+        size_t off = 0;
+        auto sizeOf = []( int c ) -> int {
+            switch( c ) {
+            case 4: return 24;
+            case 7: return 224;
+            default: return 16;
+            }
+        };
+        for( int cat = 1; cat <= 7; ++cat )
+            for( int sl = 0; sl < sizeOf( cat ); ++sl )
+            {
+                int n = snprintf( sql + off, sizeof( sql ) - off,
+                    "INSERT INTO unit_items(unit_uid,item_id,"
+                    "slot_category,slot_id,quantity,period_type,usage_type)"
+                    " SELECT %lld,30247,%d,%d,1,0,3"
+                    " WHERE NOT EXISTS(SELECT 1 FROM unit_items"
+                    " WHERE unit_uid=%lld AND slot_category=%d"
+                    " AND slot_id=%d);",
+                    (long long)uid, cat, sl, (long long)uid, cat, sl );
+                if( n <= 0 || off + (size_t)n >= sizeof( sql ) )
+                    return -1;
+                off += (size_t)n;
+            }
+        if( !P5_SqlExec( sql ) )
+            return -1;
+        for( int attempt = 0; attempt < 12; ++attempt )
+        {
+            int64_t npcUid = 0;
+            KEGS_NPC_UNIT_CREATE_REQ nreq{};
+            KNPCUnitReq one{};
+            one.m_NPCID = 26;   // kMonster14: ~90%/kill group drop (4012 -> 109945 QUANTITY)
+            one.m_Level = 1;
+            one.m_bActive = true;
+            nreq.m_vecNPCUnitReq.push_back( one );
+            KEvent q;
+            q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_CREATE_REQ, nreq );
+            if( !( SendEvent( fd, spi, q ) &&
+                   RecvUntil( fd, spi, EGS_NPC_UNIT_CREATE_ACK, &ev ) ) )
+                return -1;
+            if( !( RecvEvent( fd, spi, ev ) &&
+                   ev.m_usEventID == EGS_NPC_UNIT_CREATE_NOT ) )
+                return -1;
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_NPC_UNIT_CREATE_NOT np;
+            ks.Get( np );
+            ks.EndReading();
+            if( np.m_vecNPCUnitAck.empty() )
+                return -1;
+            npcUid = np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID;
+            KEGS_NPC_UNIT_DIE_REQ dreq{};
+            dreq.m_nDieNPCUID = (int)npcUid;
+            KEvent q2;
+            q2.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_DIE_REQ, dreq );
+            if( !( SendEvent( fd, spi, q2 ) &&
+                   RecvUntil( fd, spi, EGS_NPC_UNIT_DIE_ACK, &ev ) ) )
+                return -1;
+            if( !( RecvEvent( fd, spi, ev ) &&
+                   ev.m_usEventID == EGS_NPC_UNIT_DIE_NOT ) )
+                return -1;
+            if( !( RecvEvent( fd, spi, ev ) &&
+                   ev.m_usEventID == EGS_DROP_ITEM_NOT ) )
+                return -1;
+            KSerializer ks2;
+            ks2.BeginReading( &ev.m_kbuff );
+            KEGS_DROP_ITEM_NOT dp;
+            ks2.Get( dp );
+            ks2.EndReading();
+            for( const auto& d : dp.m_DropItemDataList )
+            {
+                if( d.m_iItemID == 127000 || d.m_iItemID == 127010 ||
+                    d.m_iItemID == 127020 )
+                    continue;
+                KEGS_GET_ITEM_REQ greq{};
+                greq.m_iDropItemUID = d.m_iDropItemUID;
+                greq.m_kItemInfo.m_iItemID = d.m_iItemID;
+                KEvent q3;
+                q3.SetData( PI_GS_USER, nullptr, EGS_GET_ITEM_REQ, greq );
+                if( !( SendEvent( fd, spi, q3 ) &&
+                       RecvUntil( fd, spi, EGS_GET_ITEM_ACK, &ev ) ) )
+                    continue;
+                if( RecvUntil( fd, spi,
+                               EGS_GET_ITEM_TEMP_INVENTORY_NOT, &ev ) )
+                {
+                    KSerializer ks3;
+                    ks3.BeginReading( &ev.m_kbuff );
+                    KEGS_GET_ITEM_TEMP_INVENTORY_NOT tn;
+                    ks3.Get( tn );
+                    ks3.EndReading();
+                    return tn.m_kTempInvenItem.m_iTempItemUID;
+                }
+            }
+        }
+        return -1;
+    };
+
+    int t2 = parkOne();
+    CHECK( t2 > 0, "P16 park second temp item" );
+    if( t2 > 0 )
+    {
+        KEGS_DELETE_TEMP_ITEM_REQ dreq{};
+        dreq.m_iTempItemUID = t2;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_DELETE_TEMP_ITEM_REQ, dreq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_DELETE_TEMP_ITEM_ACK, &ev );
+        CHECK( ok, "P16 DELETE_TEMP ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_DELETE_TEMP_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && ack.m_iTempItemUID == t2,
+                   "P16 DELETE_TEMP always ACK0" );
+        }
+        // deleted -> claim misses with104 (also: missing uid -> ACK0 warn)
+        KEGS_GET_TEMP_ITEM_REQ creq{};
+        creq.m_iTempItemUID = t2;
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_REQ, creq );
+        ok = SendEvent( fd, spi, q2 ) &&
+             RecvUntil( fd, spi, EGS_GET_TEMP_ITEM_ACK, &ev );
+        CHECK( ok, "P16 claim-deleted ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_TEMP_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 104, "P16 deleted temp claim -> 104" );
+        }
+        // missing uid delete: still ACK0 (original warns only)
+        dreq.m_iTempItemUID = t2 + 9999;
+        KEvent q3;
+        q3.SetData( PI_GS_USER, nullptr, EGS_DELETE_TEMP_ITEM_REQ, dreq );
+        ok = SendEvent( fd, spi, q3 ) &&
+             RecvUntil( fd, spi, EGS_DELETE_TEMP_ITEM_ACK, &ev );
+        CHECK( ok, "P16 DELETE missing uid ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_DELETE_TEMP_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0, "P16 DELETE missing uid still ACK0" );
+        }
+    }
+
+    // ---- LEAVE_ROOM clears the pending temp list ----------------------
+    int t3 = parkOne();
+    CHECK( t3 > 0, "P16 park third temp item" );
+    if( t3 > 0 )
+    {
+        KEGS_LEAVE_ROOM_REQ lreq{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_LEAVE_ROOM_ACK, &ev );
+        CHECK( ok, "P16 LEAVE_ROOM ACK" );
+        // state stays S_ROOM until STATE_CHANGE_FIELD -> gate still open
+        KEGS_GET_TEMP_ITEM_REQ creq{};
+        creq.m_iTempItemUID = t3;
+        KEvent q2;
+        q2.SetData( PI_GS_USER, nullptr, EGS_GET_TEMP_ITEM_REQ, creq );
+        ok = SendEvent( fd, spi, q2 ) &&
+             RecvUntil( fd, spi, EGS_GET_TEMP_ITEM_ACK, &ev );
+        CHECK( ok, "P16 claim-after-leave ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_GET_TEMP_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 104,
+                   "P16 LEAVE_ROOM clears temp inventory" );
+        }
+    }
+
+    ::close( fd );
+    printf( "[P16] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -5011,13 +5584,16 @@ int main( int argc, char** argv )
     Test_P14_Lifecycle();
     Test_P15_SetBonus();
 
+    // Phase 16 (inventory space truth D3/D7 + temp inventory)
+    Test_P16_InventorySpace();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

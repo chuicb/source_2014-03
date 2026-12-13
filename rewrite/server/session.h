@@ -122,8 +122,14 @@ private:
     void HandleRestoreItem( KEvent& ev );               // :5164 (D13-9)
     void HandleRestoreItemEvaluate( KEvent& ev );       // :10296
     void HandleSocketExpand( KEvent& ev );              // :10763 (D12-3)
-    void HandleUseQuickSlot( KEvent& ev );              // :2360
+    void HandleUseQuickSlot( KEvent& ev );            // :2360
     void HandleUseItemInInventory( KEvent& ev );        // :5080
+    // Phase 16: temp inventory (PORTING D3) -- GSUserRoomCommon.cpp
+    // 2971/3228 handlers + TempInventory.cpp AddTempInventoryItem core.
+    void HandleGetTempItem( KEvent& ev );
+    void HandleDeleteTempItem( KEvent& ev );
+    bool AddTempItemP16( int itemID, char enchant,
+                         KTempInventoryItemInfo& out );
     void SendUpdateChangeEquippedItem(                  // GSUserFunction.cpp:9370
         const std::vector<KInventoryItemInfo>& vec );
     // Phase 11: equipped-item stat bonuses (GetEquippedStat /
@@ -309,6 +315,12 @@ private:
     // m_mapItemCoolTime; TimerManager = boost::timer seconds).
     std::map<int64_t, std::chrono::steady_clock::time_point>
                     m_mapItemCoolTime;
+
+    // Phase 16: temp inventory (TempInventory.h port) -- in-memory only,
+    // uids from the session counter (SERV_ENTER_FIELD_QUEST_CLEAR), cleared
+    // on LEAVE_ROOM (ClearTempInventory on room exit).
+    std::map<int, KTempInventoryItemInfo> m_tempItems;
+    int             m_tempNextUID = 0;
 
     // Phase 6 (C6): field presence — registry membership + last pose
     // (FIELD_UNIT_SYNC_DATA_NOT updates; initial KFieldUserInfo.m_vPos

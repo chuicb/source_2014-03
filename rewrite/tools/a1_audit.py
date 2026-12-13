@@ -64,6 +64,11 @@ A1_STRUCTS = [
     'KEGS_SOCKET_EXPAND_ITEM_REQ', 'KEGS_SOCKET_EXPAND_ITEM_ACK',
     'KEGS_USE_QUICK_SLOT_REQ', 'KEGS_USE_QUICK_SLOT_ACK',
     'KEGS_USE_ITEM_IN_INVENTORY_REQ', 'KEGS_USE_ITEM_IN_INVENTORY_ACK',
+    # Phase 16: temp inventory (ClientPacket.h:1851-1876, data :6640)
+    'KTempInventoryItemInfo',
+    'KEGS_GET_ITEM_TEMP_INVENTORY_NOT',
+    'KEGS_GET_TEMP_ITEM_REQ', 'KEGS_GET_TEMP_ITEM_ACK',
+    'KEGS_DELETE_TEMP_ITEM_REQ', 'KEGS_DELETE_TEMP_ITEM_ACK',
 ]
 
 # Manually triaged mismatches (2026-12-11 full-surface run). Every entry
@@ -95,6 +100,9 @@ TRIAGED = {
 
 # No standalone SerializeHelper symbol in the exe, manually verified:
 VERIFIED_MISSING = {
+    'KEGS_DELETE_TEMP_ITEM_REQ':
+        'ClientPacket.h:1869 typedef -> KEGS_GET_TEMP_ITEM_REQ; exe has '
+        'no separate PutInto body (shares the GET_TEMP_ITEM_REQ serializer)',
     'KECH_GET_SERVERGROUP_LIST_NOT':
         'GetFrom inlined in Handler_ECH_GET_SERVERGROUP_LIST_NOT; body = '
         '[m_mapServerGroupList] == ours',
