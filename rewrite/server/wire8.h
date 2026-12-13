@@ -172,12 +172,21 @@ using KEGS_NPC_UNIT_CREATE_ACK = KPacketOK;
 // Replies use EMPTY containers / zeroed scalars where the server has no
 // real semantics yet; field ORDER and scalar types match the exe exactly.
 
+// KDeletedItemInfo (CommonPacket.h:682) -- shipped exe strides the
+// vector element at 9 bytes (obja = delta/9; QWORD uid + u8 reason).
+struct KDeletedItemInfo
+{
+    UidType m_iItemUID;
+    u_char  m_ucDeleteReason;
+};
+SERIALIZE_DEFINE_TAG( KDeletedItemInfo, eTAG_USERCLASS );
+
 // KItemQuantityUpdate (CommonPacket.h:834) -- both containers echoed
-// empty; element type of m_vecDeleted never materialises on the wire.
+// empty in our flows; element type kept source-exact (9 B/element).
 struct KItemQuantityUpdate
 {
-    std::map< UidType, int > m_mapQuantityChange;
-    std::vector< UidType >   m_vecDeleted;
+    std::map< UidType, int >        m_mapQuantityChange;
+    std::vector< KDeletedItemInfo > m_vecDeleted;
 };
 SERIALIZE_DEFINE_TAG( KItemQuantityUpdate, eTAG_USERCLASS );
 
@@ -1062,9 +1071,28 @@ SERIALIZE_DEFINE_TAG( KEGS_END_TC_GAME_ACK, eTAG_USERCLASS );
 // declared as map<int,double> -- the wire shape of an EMPTY map is
 // identical for both branches. Chain ends at iSummonedRidingPetUID
 // (COBO / GLOBAL_EVENT_TABLE off in the exe).
+// KUserConnectTimeEventInfo (CommonPacket.h:6944) -- exe PutInto writes
+// these 11 fields (client flags: SERV_REPEAT_CONNECT__REWARD_ITEM_EVENT
+// is server-only, m_bRepeatEvent absent from the exe body).
+struct KUserConnectTimeEventInfo
+{
+    int          m_iEventID;
+    float        m_fEventTime;
+    int64_t      m_kCTime;
+    std::wstring m_wstrEventName;
+    bool         m_bInit;
+    bool         m_bGiveOnce;
+    bool         m_bAccountEvent;
+    double       m_fBackUpTime;
+    bool         m_bRepeatRewardEvent;
+    int          m_iBeforeEventID;
+    int          m_iEventItemID;
+};
+SERIALIZE_DEFINE_TAG( KUserConnectTimeEventInfo, eTAG_USERCLASS );
+
 struct KChannelChangeInfo
 {
-    std::map< int, double >          m_mapEventDurationTime;
+    std::map< int, KUserConnectTimeEventInfo > m_mapEventDurationTime;
     int                              m_iEquippedTitleID;
     bool                             m_bIsPcBang;
     int                              m_iPcBangType;
@@ -1127,7 +1155,7 @@ SERIALIZE_DEFINE_TAG( KEGS_AUTO_PARTY_DUNGEON_GAME_ACK, eTAG_USERCLASS );
 struct KEGS_USER_COMMUNITY_SURVEY_NEW_ACK
 {
     UidType unitUID;
-    char    m_cCommunity_Tab_Type;
+    int     m_cCommunity_Tab_Type;  // exe: Put((ByteOrder*)...) = 4 B (src int)
     int     m_iOK;
 };
 SERIALIZE_DEFINE_TAG( KEGS_USER_COMMUNITY_SURVEY_NEW_ACK, eTAG_USERCLASS );

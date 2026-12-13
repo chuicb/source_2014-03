@@ -150,6 +150,19 @@ SERIALIZE_DEFINE_GET( KEGS_CHECK_NICK_NAME_REQ, obj, ks )
     return ks.Get( obj. m_wstrNickName )
     ;
 }
+SERIALIZE_DEFINE_PUT( KDeletedItemInfo, obj, ks )
+{
+    return ks.Put( obj. m_iItemUID )
+        && ks.Put( obj. m_ucDeleteReason )
+    ;
+}
+SERIALIZE_DEFINE_GET( KDeletedItemInfo, obj, ks )
+{
+    return ks.Get( obj. m_iItemUID )
+        && ks.Get( obj. m_ucDeleteReason )
+    ;
+}
+
 SERIALIZE_DEFINE_PUT( KItemQuantityUpdate, obj, ks )
 {
     return ks.Put( obj. m_mapQuantityChange )
@@ -1716,6 +1729,37 @@ SERIALIZE_DEFINE_GET( KEGS_END_TC_GAME_ACK, obj, ks )
     return ks.Get( obj. m_iOK )
         && ks.Get( obj. m_bIsSuccess )
         && ks.Get( obj. m_kUnitInfo )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KUserConnectTimeEventInfo, obj, ks )
+{
+    return ks.Put( obj. m_iEventID )
+        && ks.Put( obj. m_fEventTime )
+        && ks.Put( obj. m_kCTime )
+        && ks.Put( obj. m_wstrEventName )
+        && ks.Put( obj. m_bInit )
+        && ks.Put( obj. m_bGiveOnce )
+        && ks.Put( obj. m_bAccountEvent )
+        && ks.Put( obj. m_fBackUpTime )
+        && ks.Put( obj. m_bRepeatRewardEvent )
+        && ks.Put( obj. m_iBeforeEventID )
+        && ks.Put( obj. m_iEventItemID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KUserConnectTimeEventInfo, obj, ks )
+{
+    return ks.Get( obj. m_iEventID )
+        && ks.Get( obj. m_fEventTime )
+        && ks.Get( obj. m_kCTime )
+        && ks.Get( obj. m_wstrEventName )
+        && ks.Get( obj. m_bInit )
+        && ks.Get( obj. m_bGiveOnce )
+        && ks.Get( obj. m_bAccountEvent )
+        && ks.Get( obj. m_fBackUpTime )
+        && ks.Get( obj. m_bRepeatRewardEvent )
+        && ks.Get( obj. m_iBeforeEventID )
+        && ks.Get( obj. m_iEventItemID )
     ;
 }
 

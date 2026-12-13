@@ -7769,21 +7769,45 @@ export function defaultKEGS_CHECK_NICK_NAME_REQ(): KEGS_CHECK_NICK_NAME_REQ {
   };
 }
 
+export interface KDeletedItemInfo {
+  m_iItemUID: bigint;
+  m_ucDeleteReason: number;
+}
+
+export function readKDeletedItemInfo(r: Reader): KDeletedItemInfo {
+  return {
+    m_iItemUID: r.i64(),
+    m_ucDeleteReason: r.u8(),
+  };
+}
+
+export function writeKDeletedItemInfo(w: Writer, v: KDeletedItemInfo): void {
+  w.i64(v.m_iItemUID);
+  w.u8(v.m_ucDeleteReason);
+}
+
+export function defaultKDeletedItemInfo(): KDeletedItemInfo {
+  return {
+    m_iItemUID: 0n,
+    m_ucDeleteReason: 0,
+  };
+}
+
 export interface KItemQuantityUpdate {
   m_mapQuantityChange: ReadonlyArray<[bigint, number]>;
-  m_vecDeleted: ReadonlyArray<bigint>;
+  m_vecDeleted: ReadonlyArray<KDeletedItemInfo>;
 }
 
 export function readKItemQuantityUpdate(r: Reader): KItemQuantityUpdate {
   return {
     m_mapQuantityChange: readMap(r, () => r.i64(), () => r.i32()),
-    m_vecDeleted: readArray(r, () => r.i64()),
+    m_vecDeleted: readArray(r, () => readKDeletedItemInfo(r)),
   };
 }
 
 export function writeKItemQuantityUpdate(w: Writer, v: KItemQuantityUpdate): void {
   writeMap(w, v.m_mapQuantityChange, (it) => w.i64(it), (it) => w.i32(it));
-  writeArray(w, v.m_vecDeleted, (it) => w.i64(it));
+  writeArray(w, v.m_vecDeleted, (it) => writeKDeletedItemInfo(w, it));
 }
 
 export function defaultKItemQuantityUpdate(): KItemQuantityUpdate {
@@ -10693,8 +10717,68 @@ export function defaultKEGS_END_TC_GAME_ACK(): KEGS_END_TC_GAME_ACK {
   };
 }
 
+export interface KUserConnectTimeEventInfo {
+  m_iEventID: number;
+  m_fEventTime: number;
+  m_kCTime: bigint;
+  m_wstrEventName: string;
+  m_bInit: boolean;
+  m_bGiveOnce: boolean;
+  m_bAccountEvent: boolean;
+  m_fBackUpTime: number;
+  m_bRepeatRewardEvent: boolean;
+  m_iBeforeEventID: number;
+  m_iEventItemID: number;
+}
+
+export function readKUserConnectTimeEventInfo(r: Reader): KUserConnectTimeEventInfo {
+  return {
+    m_iEventID: r.i32(),
+    m_fEventTime: r.f32(),
+    m_kCTime: r.i64(),
+    m_wstrEventName: r.wstr(),
+    m_bInit: r.bool(),
+    m_bGiveOnce: r.bool(),
+    m_bAccountEvent: r.bool(),
+    m_fBackUpTime: r.f64(),
+    m_bRepeatRewardEvent: r.bool(),
+    m_iBeforeEventID: r.i32(),
+    m_iEventItemID: r.i32(),
+  };
+}
+
+export function writeKUserConnectTimeEventInfo(w: Writer, v: KUserConnectTimeEventInfo): void {
+  w.i32(v.m_iEventID);
+  w.f32(v.m_fEventTime);
+  w.i64(v.m_kCTime);
+  w.wstr(v.m_wstrEventName);
+  w.bool(v.m_bInit);
+  w.bool(v.m_bGiveOnce);
+  w.bool(v.m_bAccountEvent);
+  w.f64(v.m_fBackUpTime);
+  w.bool(v.m_bRepeatRewardEvent);
+  w.i32(v.m_iBeforeEventID);
+  w.i32(v.m_iEventItemID);
+}
+
+export function defaultKUserConnectTimeEventInfo(): KUserConnectTimeEventInfo {
+  return {
+    m_iEventID: 0,
+    m_fEventTime: 0,
+    m_kCTime: 0n,
+    m_wstrEventName: "",
+    m_bInit: false,
+    m_bGiveOnce: false,
+    m_bAccountEvent: false,
+    m_fBackUpTime: 0,
+    m_bRepeatRewardEvent: false,
+    m_iBeforeEventID: 0,
+    m_iEventItemID: 0,
+  };
+}
+
 export interface KChannelChangeInfo {
-  m_mapEventDurationTime: ReadonlyArray<[number, number]>;
+  m_mapEventDurationTime: ReadonlyArray<[number, KUserConnectTimeEventInfo]>;
   m_iEquippedTitleID: number;
   m_bIsPcBang: boolean;
   m_iPcBangType: number;
@@ -10705,7 +10789,7 @@ export interface KChannelChangeInfo {
 
 export function readKChannelChangeInfo(r: Reader): KChannelChangeInfo {
   return {
-    m_mapEventDurationTime: readMap(r, () => r.i32(), () => r.f64()),
+    m_mapEventDurationTime: readMap(r, () => r.i32(), () => readKUserConnectTimeEventInfo(r)),
     m_iEquippedTitleID: r.i32(),
     m_bIsPcBang: r.bool(),
     m_iPcBangType: r.i32(),
@@ -10716,7 +10800,7 @@ export function readKChannelChangeInfo(r: Reader): KChannelChangeInfo {
 }
 
 export function writeKChannelChangeInfo(w: Writer, v: KChannelChangeInfo): void {
-  writeMap(w, v.m_mapEventDurationTime, (it) => w.i32(it), (it) => w.f64(it));
+  writeMap(w, v.m_mapEventDurationTime, (it) => w.i32(it), (it) => writeKUserConnectTimeEventInfo(w, it));
   w.i32(v.m_iEquippedTitleID);
   w.bool(v.m_bIsPcBang);
   w.i32(v.m_iPcBangType);
@@ -10902,14 +10986,14 @@ export interface KEGS_USER_COMMUNITY_SURVEY_NEW_ACK {
 export function readKEGS_USER_COMMUNITY_SURVEY_NEW_ACK(r: Reader): KEGS_USER_COMMUNITY_SURVEY_NEW_ACK {
   return {
     unitUID: r.i64(),
-    m_cCommunity_Tab_Type: r.i8(),
+    m_cCommunity_Tab_Type: r.i32(),
     m_iOK: r.i32(),
   };
 }
 
 export function writeKEGS_USER_COMMUNITY_SURVEY_NEW_ACK(w: Writer, v: KEGS_USER_COMMUNITY_SURVEY_NEW_ACK): void {
   w.i64(v.unitUID);
-  w.i8(v.m_cCommunity_Tab_Type);
+  w.i32(v.m_cCommunity_Tab_Type);
   w.i32(v.m_iOK);
 }
 

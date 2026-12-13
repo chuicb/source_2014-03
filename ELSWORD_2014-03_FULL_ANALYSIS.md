@@ -1130,6 +1130,18 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 - **附帶**：`wire.ts` stale 補齊（+464/−16：Phase16 temp-inventory 等整批結構首度進 client proto＋本次 4 處欄位）。
 - **驗收**：`a1_audit.py --all` **346/0**、testclient **0 FAIL**（`PASS:` 696、尾行 sub-tests green、無新增 check；P9 coin／P12 item id 為既有 RNG 浮動）、`tsc` 0、`test:golden`/`test:art`/`e2e`×4/`build`/`test:model`（377）全綠、vite 200；server/testclient 重建＋server 重起（wire8 變更）。
 
+### 已完成：A1c wire 型別層對拍——348 struct 全綠、揪出 3 個隱形真 bug（2026-12-13）
+
+- **第二對拍軸＝declared type**：`rewrite/tools/a1_audit.py` 新增 **type 層**——我方每 struct 的欄位型別／陣列長度 vs **原始 source packet headers**（同 gen_phase3 管線：9 檔 Common/OnlyGlobal Packet headers、flag-resolved `active_flags_tw.txt`、`resolve_ifdefs`+`transform_struct` 正規化）；typedef/using 雙側遞迴解析、typedef→PRIM 單欄比對、空 struct 直接 OK。**與 order 層互補**：order 層管「欄位序列 vs x2.exe」、type 層管「欄位型別 vs 原始碼」——wire 序的真相是 `SERIALIZE_DEFINE_PUT` 本體而非 decl 順序（`KEGS_RESET_SKILL_ACK` 實證），故 type 層不做 decl 順序檢查。
+- **★ 3 個真 wire bug（全是「我方自洽故測不出」類，對 real client 才爆）**：
+  1. `KItemQuantityUpdate.m_vecDeleted`：我方 `vector<UidType>`（8B/元素）→ 改 **`vector<KDeletedItemInfo>`**（9B）——x2.exe PutInto 實錘 `obja = (last-first)/9` ＋逐元素 `Put(QWORD) Put(u8)`；新增 `KDeletedItemInfo{m_iItemUID, u_char m_ucDeleteReason}`（CommonPacket.h:682）＋USERCLASS tag＋PUT/GET。
+  2. `KChannelChangeInfo.m_mapEventDurationTime`：我方 `map<int,double>` → 改 **`map<int,KUserConnectTimeEventInfo>`**——exe `PutInto<int,KUserConnectTimeEventInfo>` 模板參數實錘；新增 11 欄 struct 對齊 exe PutInto 本體（m_iEventID…m_iEventItemID；client flags：`SERV_REPEAT_CONNECT__REWARD_ITEM_EVENT` 為 server-only、exe 無 m_bRepeatEvent）＋PUT/GET。
+  3. `KEGS_USER_COMMUNITY_SURVEY_NEW_ACK.m_cCommunity_Tab_Type`：我方 `char`（1B）→ 改 **`int`**（4B）——exe `Put((ByteOrder*)obj->m_cCommunity_Tab_Type)` 與 source `int` 雙證（欄名 c 前綴誤導）。
+- **parser 工程**（a1_audit）：source decl 行狀態機——**pending 跨行合併**（型別與欄名斷行 `KPcBangReward\n m_kPcBangReward;`）、**brace 分段 emit**（單行 struct `struct X { int m_iOK; };` 與同行多語句）、access-specifier 行（`protected:` 無分號會吞下一行）重置、word-boundary 拒收（`do` 不得誤殺 `double`）、**陣列界常數解析**（`static const int`/`#define`/enum 隱含序，body 內＋跨檔 fallback——`EQUIPPED_SKILL_SLOT_COUNT=4`）、正規化 canon（`u_char/UINT32/unsigned long/UidType/DWORD…` 雙側同空間、strip 後單趟替換）、ctor init 行（`m_x = 0;`）與註解提及不再污染（parity 前去註解＋dedupe）、`_brace_block` 修 body 邊界（舊 `(.*?)\n};` 會跨過單行 struct 吃到後面 struct）。
+- **終局**：**`types: OK=348 SRCMISS=0 TYPEBAD=0 PARSEFAIL=0`**、order 層維持 **0 mismatched**、`--- 348 structs, 0 mismatched`（348＝346＋本批新增 KDeletedItemInfo/KUserConnectTimeEventInfo）；OK=330／VERIFIED=9／TRIAGED=9（order 分類不變）。
+- **附帶**：`wire.ts` 再生 **+92/−8（5 hunks＝3 修復逐欄落地）**；KPerformerInfo（Event.h plain struct、protected 欄）由 SRCMISS 轉 OK。
+- **驗收**：`a1_audit.py --all` **exit 0**、`make build`（server/testclient/golden）、testclient **0 FAIL**（尾行 sub-tests green）、`tsc` 0、`test:golden`/`test:art`/`e2e`×4/`build`/`test:model` 全綠（suite 真 exit 0）；server 重建＋重起（pid 更新）。
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）

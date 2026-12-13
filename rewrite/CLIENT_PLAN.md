@@ -195,6 +195,26 @@ run) — the protocol and state machine are the contract; art is data.
   regenerated (+464 stale struct catch-up incl. Phase-16 temp inventory,
   −16 renames/field). Battery green: testclient 0 FAIL, full client
   suite, a1 346/0.
+- A1c type layer (2026-12-13): `tools/a1_audit.py --all` gained a second
+  axis — declared field **types/array bounds vs the flag-resolved source
+  packet headers** (same 9-header gen_phase3 pipeline), typedef/using
+  recursion, `#define`/enum array-bound resolution, continuation-line
+  and single-line-struct parsing. Result **types OK=348 / SRCMISS=0 /
+  TYPEBAD=0 / PARSEFAIL=0**, order layer unchanged (0 mismatched).
+  Caught **3 latent real-client wire bugs** (our self-consistent tests
+  could never see them): `KItemQuantityUpdate.m_vecDeleted` was
+  `vector<UidType>` (8 B/elem) but the exe strides **9** (`delta/9`,
+  QWORD+u8) → now `vector<KDeletedItemInfo>`;
+  `KChannelChangeInfo.m_mapEventDurationTime` was `map<int,double>` but
+  the exe writes **`map<int,KUserConnectTimeEventInfo>`** (11-field
+  struct) → both defined to the exe body;
+  `USER_COMMUNITY_SURVEY_NEW_ACK.m_cCommunity_Tab_Type` was `char` (1 B)
+  but exe+source both say **`int`** (4 B). `wire.ts` regenerated
+  (+92/−8). Decl order is explicitly NOT checked here — wire order is
+  defined by the original SERIALIZE bodies (order layer vs the exe is
+  the authority; `KEGS_RESET_SKILL_ACK` decl vs PUT order proves it).
+  Battery green: a1 --all exit 0, build, testclient 0 FAIL, tsc, full
+  client suite.
 - A1 dispatch-gap run: 278 client AddServerPacket expectations vs our
   switches -> 222 unhandled REQs; shipped 61 unblocking stub-ACKs
   (51 KPacketOK + 10 exe-verified layouts, `server/wire8.*` +

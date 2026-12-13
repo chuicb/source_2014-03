@@ -15,10 +15,19 @@ Checks (per struct, where both sides exist):
   REQ direction:  exe.Put (what the original client writes) == our Get
   ACK direction:  exe.Get (what the original client reads)  == our Put[:n]
 
+Type layer (A1c): every field WE declare must also exist in the original
+source decl (KncWX2Server/Common/*Packet*.h, flag-resolved with the same
+pipeline gen_phase3 used) with the SAME normalized type + array size, in
+source order.  The exe body proves which fields / what order; the source
+decl proves each field's TYPE (width/signedness/container) -- bool vs int
+is 1 vs 4 wire bytes behind an identical field name, invisible to the
+order audit.
+
 Usage:
   a1_audit.py <struct> [...]
   a1_audit.py --all        (full surface: every struct with a
-                            SERIALIZE_DEFINE on our side, auto-discovered)
+                            SERIALIZE_DEFINE on our side, auto-discovered;
+                            order + type layers)
   a1_audit.py --a1         (A1 login-path structs registered below)
 """
 import re
@@ -182,18 +191,22 @@ def decl_fields(struct, depth=0):
             txt = _read(path)
         except OSError:
             continue
-        m = re.search(r'(?:struct|using)\s+%s\b[^;{]*\{(.*?)\n\};' % struct,
-                      txt, re.S)
+        m = re.search(r'(?:struct|using)\s+%s\b[^;{]*\{' % struct, txt)
         if m:
-            body = m.group(1)
-            # field names in declaration order: `m_foo;`, `m_foo[ 4 ];`,
-            # `m_foo = 0;` (ctor init as last resort) + KServerSetData's
-            # lowercase trio. First match = first declared field.
-            fields = re.findall(
-                r'\b(m_\w+|serverSetID|serverSetName|userCountLevel|unitUID)'
-                r'\s*(?:\[\s*\d+\s*\])?\s*[;=]', body)
-            if fields:
-                return fields
+            # brace-balanced body (the old `(.*?)\n};` regex spanned
+            # past single-line `struct X { ... };` decls into the
+            # following structs)
+            body = _brace_block(txt, m.end() - 1)
+            if body:
+                body = body[1:]
+                # field names in declaration order: `m_foo;`,
+                # `m_foo[ 4 ];`, `m_foo = 0;` (ctor init as last resort)
+                # + KServerSetData's lowercase trio.
+                fields = re.findall(
+                    r'\b(m_\w+|serverSetID|serverSetName|userCountLevel'
+                    r'|unitUID)\s*(?:\[\s*[^;\]]*\])?\s*[;=]', body)
+                if fields:
+                    return fields
         m = re.search(r'using\s+%s\s*=\s*(\w+)' % struct, txt)
         if m and depth < 3:
             return decl_fields(m.group(1), depth + 1)
@@ -432,6 +445,351 @@ def audit(struct):
     return 'OK', struct, None
 
 
+# ---------------------------------------------------------------- type layer
+# Field TYPE truth = the original source headers (the same files the
+# gen_phase* scripts generated the wire structs from).  Loaded once,
+# flag-resolved through gen_phase3's pipeline for byte-identical semantics.
+
+import os
+
+import gen_phase3 as _G3
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))))
+_SRC_FILES = [
+    'KncWX2Server/Common/CommonPacket.h',
+    'KncWX2Server/Common/ClientPacket.h',
+    'KncWX2Server/Common/ServerPacket.h',
+    'KncWX2Server/Common/SystemPacket.h',
+    'KncWX2Server/Common/OnlyGlobal/Packet/ClientPacket_Global.h',
+    'KncWX2Server/Common/OnlyGlobal/Packet/CommonPacket_Global.h',
+    'KncWX2Server/Common/OnlyGlobal/Packet/ServerPacket_Global.h',
+    'KncWX2Server/Common/OnlyGlobal/Packet/SystemPacket_Global.h',
+    'KncWX2Server/Common/Event.h',
+]
+# framework envelope: class KEvent in Event.h is the transport wrapper
+# (event id + payload buffer), not a wire data struct -- audited by its
+# own golden/e2e coverage, skipped here.
+_SRC_SKIP = {'KEvent'}
+# struct decls with no source counterpart that are triaged by hand
+# (empty structs / source uses a different decl form).
+VERIFIED_SRCMISS = {}
+
+_SRC = None
+
+_TYPE_CANON = [
+    # (pattern on whitespace-stripped text, canonical).  Single pass,
+    # longest keys first; both sides funnel through here so e.g. our
+    # `unsigned char` and the source's `u_char` land on the same token.
+    ('unsigned__int64', 'uint64_t'), ('UINT64', 'uint64_t'),
+    ('__int64', 'int64_t'), ('INT64', 'int64_t'), ('UidType', 'int64_t'),
+    ('UINT32', 'uint32_t'), ('DWORD', 'uint32_t'), ('u_int', 'uint32_t'),
+    ('unsignedint', 'uint32_t'), ('UINT', 'uint32_t'),
+    ('UINT16', 'uint16_t'), ('USHORT', 'uint16_t'), ('u_short', 'uint16_t'),
+    ('WORD', 'uint16_t'), ('unsignedshort', 'uint16_t'),
+    ('UINT8', 'uint8_t'), ('UCHAR', 'uint8_t'), ('u_char', 'uint8_t'),
+    ('BYTE', 'uint8_t'), ('unsignedchar', 'uint8_t'),
+    ('INT32', 'int32_t'), ('int16_t', 'short'), ('int8_t', 'char'),
+    ('BOOL', 'int'), ('unsignedlong', 'uint32_t'),
+]
+_CANON_RE = re.compile(
+    r'(?<!\w)(?:%s)(?!\w)'
+    % '|'.join(re.escape(k) for k, _ in sorted(_TYPE_CANON,
+                                                key=lambda p: -len(p[0]))))
+_CANON_MAP = dict(_TYPE_CANON)
+
+
+def _norm_type(t):
+    t = re.sub(r'\s+', '', t)
+    return _CANON_RE.sub(lambda m: _CANON_MAP[m.group(0)], t)
+
+
+def _wire_name(n):
+    if n.startswith('K'):
+        return n
+    if re.match(r'^(EGS_|ELG_|DBE_|ERM_|KEP|EPM|ECH_|ENX_|E_)', n):
+        return 'K' + n
+    return n
+
+
+def _brace_block(text, i):
+    depth = 0
+    for j in range(i, len(text)):
+        if text[j] == '{':
+            depth += 1
+        elif text[j] == '}':
+            depth -= 1
+            if depth == 0:
+                return text[i:j + 1]
+    return None
+
+
+def _load_source():
+    """{wire_name: transformed decl text} + {name: typedef target} from the
+    original packet headers (first definition wins)."""
+    global _SRC
+    if _SRC is not None:
+        return _SRC
+    decls, tdefs = {}, {}
+    for rel in _SRC_FILES:
+        try:
+            with open(os.path.join(REPO, rel), 'rb') as f:
+                text = f.read().decode('euc-kr', errors='replace')
+        except OSError:
+            continue
+        text = _G3.strip_line_comments(_G3.strip_block_comments(text))
+        text = _G3.resolve_ifdefs(text, set(_G3.FLAGS))
+        for m in re.finditer(r'typedef\s+([\w:<> ]+?)\s+(\w+)\s*;', text):
+            tdefs.setdefault(m.group(2), m.group(1).strip())
+        for m in re.finditer(r'DECL_(?:DATA|PACKET)\s*\(\s*(\w+)\s*\)', text):
+            i = text.find('{', m.end())
+            if i < 0:
+                continue
+            blk = _brace_block(text, i)
+            if blk is None:
+                continue
+            d2, _ = _G3.transform_struct(text[m.start():i] + blk, m.group(1))
+            decls.setdefault(_wire_name(m.group(1)), d2)
+        # plain `class/struct KFoo ... {` decls (Event.h's KPerformerInfo)
+        for m in re.finditer(
+                r'(?:^|\n)[ \t]*(?:class|struct)[ \t]+(K\w+)\b[^;{]*\{',
+                text):
+            name = m.group(1)
+            if name in _SRC_SKIP or name in decls:
+                continue
+            blk = _brace_block(text, text.find('{', m.end() - 1))
+            if blk is None:
+                continue
+            d2, _ = _G3.transform_struct(
+                'struct ' + name + ' ' + blk, name)
+            decls[name] = d2
+    _SRC = (decls, tdefs)
+    return _SRC
+
+
+_FIELD_RE = re.compile(
+    r'^(.*?)\s*(\w+)\s*(?:\[\s*([^;\]]*)\s*\])?\s*(?:=[^;]+)?;$')
+_FIELD_REJECT = ('public', 'private', 'protected', 'friend', 'enum',
+                 'typedef', 'using', 'static', 'return', 'struct', 'class',
+                 'union', 'namespace', 'template', 'operator', 'if', 'else',
+                 'for', 'while', 'switch', 'case', 'do', 'goto', 'throw',
+                 'try', 'catch', 'sizeof', 'new', 'delete')
+
+
+def _consts_of(body):
+    """int constants usable as array bounds: `static const int X = N;`
+    and enum entries (with implicit sequencing)."""
+    out = {}
+    for m in re.finditer(
+            r'\bstatic\s+const\s+\w+\s+(\w+)\s*=\s*(\d+)', body):
+        out[m.group(1)] = int(m.group(2))
+    for m in re.finditer(r'#\s*define\s+(\w+)\s+(\d+)', body):
+        out[m.group(1)] = int(m.group(2))
+    for em in re.finditer(r'enum\s+\w+\s*\{(.*?)\}', body, re.S):
+        seq = 0
+        for part in em.group(1).split(','):
+            part = part.split('//')[0].strip()
+            mm = re.match(r'(\w+)\s*(?:=\s*(\d+))?$', part)
+            if mm:
+                if mm.group(2) is not None:
+                    seq = int(mm.group(2))
+                out[mm.group(1)] = seq
+                seq += 1
+    return out
+
+
+_GLOBAL_CONSTS = None
+
+
+def _global_consts():
+    """#define / static const ints declared outside any single struct
+    body (e.g. CommonPacket.h:6387 `#define EQUIPPED_SKILL_SLOT_COUNT 4`)."""
+    global _GLOBAL_CONSTS
+    if _GLOBAL_CONSTS is None:
+        out = {}
+        for path in DECLS:
+            try:
+                txt = _read(path)
+            except OSError:
+                continue
+            for rx in (r'#\s*define\s+(\w+)\s+(\d+)',
+                       r'\bstatic\s+const\s+\w+\s+(\w+)\s*=\s*(\d+)'):
+                for m in re.finditer(rx, txt):
+                    out.setdefault(m.group(1), int(m.group(2)))
+        _GLOBAL_CONSTS = out
+    return _GLOBAL_CONSTS
+
+
+def _parse_body_fields(body):
+    """ordered (type, name, array_n) of a struct body (opening '{'
+    already stripped).  Brace-depth aware (ctor/method bodies and
+    nested types are not top-level fields); merges type/name split
+    across lines (`KPcBangReward\\n m_kPcBangReward;`); resolves
+    identifier array bounds via _consts_of."""
+    consts = _consts_of(body)
+    fields = []
+    depth = 0
+    pending = ''
+
+    def emit(seg):
+        # a brace-segment may hold several `;`-terminated statements
+        for stmt in seg.split(';'):
+            stmt = stmt.strip()
+            if not stmt or depth != 0 or '(' in stmt or ')' in stmt \
+                    or '->' in stmt:
+                continue
+            first = re.match(r'\w+', stmt)
+            if first and first.group(0) in _FIELD_REJECT:
+                continue  # word-boundary: 'double' must not match 'do'
+            m = _FIELD_RE.match(stmt + ';')
+            if not m:
+                continue
+            arr = m.group(3)
+            if arr is not None:
+                arr = arr.strip()
+                if arr.isdigit():
+                    arr = int(arr)
+                elif arr in consts:
+                    arr = consts[arr]
+                elif arr in _global_consts():
+                    arr = _global_consts()[arr]
+            fields.append((m.group(1).strip(), m.group(2), arr))
+
+    for ln in body.splitlines():
+        s = ln.split('//')[0].strip()
+        if not s:
+            continue
+        if s.startswith(('public:', 'private:', 'protected:', 'signals:',
+                         'slots:')):
+            pending = ''  # access specifier ends any dangling decl
+            continue
+        pending = (pending + ' ' + s) if pending else s
+        if '{' in pending or '}' in pending:
+            # fields may share the line with braces (` int m_iOK; }`):
+            # split into text/brace segments and parse each text segment
+            # at the depth it occurs at
+            for tok in re.split(r'([{}])', pending):
+                if tok == '{':
+                    depth += 1
+                elif tok == '}':
+                    depth -= 1
+                    if depth < 0:
+                        depth = 0
+                else:
+                    emit(tok)
+            pending = ''
+            continue
+        if not pending.endswith(';'):
+            continue  # keep merging continuation lines
+        line, pending = pending, ''
+        emit(line)
+    return fields
+
+
+def _fields_of_decl(decl_text):
+    i = decl_text.find('{')
+    if i < 0:
+        return None
+    body = _brace_block(decl_text, i)
+    if body is None:
+        return None
+    return _parse_body_fields(body[1:])  # drop the struct's own '{'
+
+
+def _source_fields(name, depth=0):
+    decls, tdefs = _load_source()
+    if name in decls:
+        return _fields_of_decl(decls[name])
+    if name in tdefs and depth < 4:
+        tgt = tdefs[name]
+        if re.fullmatch(r'\w+', tgt) and (tgt in decls or tgt in tdefs):
+            return _source_fields(tgt, depth + 1)
+        return ('PRIM', tgt)  # typedef bool/int/UidType <packet>
+    return None
+
+
+def _our_fields(name, depth=0):
+    alias = our_alias(name)
+    if alias and depth < 4:
+        return _our_fields(alias, depth + 1)
+    for path in DECLS:
+        try:
+            txt = _read(path)
+        except OSError:
+            continue
+        m = re.search(r'(?:struct|using)\s+%s\b[^;{]*\{' % name, txt)
+        if not m:
+            continue
+        body = _brace_block(txt, m.end() - 1)
+        if not body:
+            continue
+        body = body[1:]
+        fields = _parse_body_fields(body)
+        # parity with the order layer's name extraction (comment-
+        # stripped + deduped so ctor-init/comment mentions don't
+        # skew the count; catches decls this parser would drop)
+        clean = re.sub(r'//.*', '', body)
+        expected = []
+        for f in re.findall(
+                r'\b(m_\w+|serverSetID|serverSetName|userCountLevel'
+                r'|unitUID)\s*(?:\[\s*[^;\]]*\])?\s*[;=]', clean):
+            if f not in expected:
+                expected.append(f)
+        got = [f[1] for f in fields]
+        if got != expected:
+            return ('PARSE-FAIL', got, expected)
+        return fields
+    return None
+
+
+def audit_types(struct):
+    """compare our declared field types vs the original source decl."""
+    if struct in _SRC_SKIP:
+        return 'OK', struct, None
+    our = _our_fields(struct)
+    if our is None:
+        return 'PARSE-FAIL', struct, ['our decl not found']
+    if isinstance(our, tuple) and our and our[0] == 'PARSE-FAIL':
+        return 'PARSE-FAIL', struct, [
+            'field parse mismatch: parsed=%s decl_fields=%s' % (our[1],
+                                                                our[2])]
+    if not our:
+        return 'OK', struct, None  # empty struct: nothing to type-check
+    src = _source_fields(struct)
+    if src is None:
+        return 'SRC-MISSING', struct, None
+    problems = []
+    if isinstance(src, tuple) and src[0] == 'PRIM':
+        if len(our) != 1:
+            problems.append('source is typedef %s but we declare %d fields'
+                            % (src[1], len(our)))
+        elif _norm_type(our[0][0]) != _norm_type(src[1]):
+            problems.append('field %s: type %r != source typedef %r'
+                            % (our[0][1], our[0][0], src[1]))
+        return ('TYPE-MISMATCH', struct, problems) if problems \
+            else ('OK', struct, None)
+    srcmap = {n: (t, a) for t, n, a in src}
+    srcreader = [n for _, n, _ in src]
+    for t, n, a in our:
+        if n not in srcmap:
+            problems.append('field %s (%s) not in source decl' % (n, t))
+            continue
+        st, sa = srcmap[n]
+        if _norm_type(t) != _norm_type(st):
+            problems.append('field %s: type %r != source %r'
+                            % (n, t, st))
+        elif a != sa:
+            problems.append('field %s: array[%s] != source array[%s]'
+                            % (n, a, sa))
+    # NOTE: no decl-order check here -- the wire order comes from the
+    # original SERIALIZE_DEFINE_PUT/GET bodies (audited by the order
+    # layer against the exe), and those legitimately list fields in a
+    # different order than the decl (e.g. KEGS_RESET_SKILL_ACK).
+    if problems:
+        return 'TYPE-MISMATCH', struct, problems
+    return 'OK', struct, None
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     if not args and '--a1' in sys.argv:
@@ -441,6 +799,8 @@ def main():
     else:
         structs = args
     bad = 0
+    tcounts = {'OK': 0, 'SRC-MISSING': 0, 'TYPE-MISMATCH': 0,
+               'PARSE-FAIL': 0}
     for s in structs:
         status, name, probs = audit(s)
         if status in ('OK', 'N/A'):
@@ -466,6 +826,29 @@ def main():
             for p in probs:
                 for line in p.splitlines():
                     print('    %s' % line)
+        # type layer (A1c): independent of the order verdict above
+        tstatus, _, tprobs = audit_types(s)
+        tcounts[tstatus] = tcounts.get(tstatus, 0) + 1
+        if tstatus == 'TYPE-MISMATCH':
+            bad += 1
+            print('TYPEBAD  %s' % name)
+            for p in (tprobs or []):
+                print('    %s' % p)
+        elif tstatus == 'SRC-MISSING':
+            if name in VERIFIED_SRCMISS:
+                print('SRCSUB   %s' % name)
+                print('         (%s)' % VERIFIED_SRCMISS[name])
+            else:
+                bad += 1
+                print('SRCMISS  %s' % name)
+        elif tstatus == 'PARSE-FAIL':
+            bad += 1
+            print('PARSEFAIL %s' % name)
+            for p in (tprobs or []):
+                print('    %s' % p)
+    print('types: OK=%d SRCMISS=%d TYPEBAD=%d PARSEFAIL=%d'
+          % (tcounts.get('OK', 0), tcounts.get('SRC-MISSING', 0),
+             tcounts.get('TYPE-MISMATCH', 0), tcounts.get('PARSE-FAIL', 0)))
     print('--- %d structs, %d mismatched' % (len(structs), bad))
     return 1 if bad else 0
 
