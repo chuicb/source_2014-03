@@ -1437,6 +1437,11 @@ static void Test_P4_DungeonRun()
             printf( "  stage0 npc entries: %zu\n", n );
             CHECK( notPkt.m_iStageID == 0 && n >= 5,
                    "STAGE_LOAD NPC list from dungeon script" );
+            // D9b (Phase 19): no active GET_ITEM_DROP event -> original
+            // sends REE_DROP_EVENT_PROB_DEFAULT (1) and pc-bang false.
+            CHECK( notPkt.m_fItemDropEventProbRate == 1.0f &&
+                   notPkt.m_bWithPlayPcBangEvent == false,
+                   "STAGE_LOAD drop-event rate 1 / no pc-bang" );
         }
         else CHECK( false, "STAGE_LOAD NOT payload" );
 

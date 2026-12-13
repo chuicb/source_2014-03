@@ -1177,7 +1177,12 @@ lottery）→ `EGS_DROP_ITEM_NOT`（逐人）→ `EGS_GET_ITEM_REQ`（驗證 +
   `m_setGetMyInventory` once-only 閘未做（每次全量重發）。
   （→ **Phase 17 補齊**：room tally→`m_mapItemObtained`、once-only＋SELECT_UNIT 清）
 - **D9** 掉落無 `SERV_ITEM_DROP_EVENT` 概率事件、無 enchant roll
-  （`m_cEnchantLevel` 恆0）。
+  （`m_cEnchantLevel` 恆0）→ **Phase 19 關閉（verified-faithful）**：
+  D9a＝TW `PaymentItemTable.lua:139` 事件整段 `--[[:137→--]]:178` 註解
+  （sample 窗 2013-01-26 一小時）→ 原版永不配置、掉落恆0＝我方現況；
+  D9b＝default rate `REE_DROP_EVENT_PROB_DEFAULT=1`（rate 迴圈恰一 roll
+  ＝我方行為）、TW 無 GET_ITEM_DROP 實例、henir/secret/battlefield 消費端
+  不可達；修正 `STAGE_LOAD_NOT` rate 欄 0→1.f＋P4 斷言（見下 Phase 19 章）。
 
 ### Phase 9 test results (all green)
 
@@ -2032,3 +2037,49 @@ rsg2／plain1（read-derive 蓋掉 stored）、debug BUY 兩件 → stored
 2/1 ＋ wire 2/1（insert-derive）、買入列不混 legacy）；
 `a1_audit --all` **59/0**；`npx tsc --noEmit` 0；golden / art /
 e2e / e2e:p5 / e2e:field / build 全綠。
+
+---
+
+## Phase 19（D9 關閉：掉落 enchant roll＋掉落率事件——雙雙 verified-faithful）
+
+**recon（D9 原文混了兩個 flag，實為兩件事）**：
+
+- **D9a 掉落 enchant roll＝`SERV_ENCHANT_ITEM_DROP_EVENT`（flag :272 ON）**
+  - 機制：`CreateItemProcess`（DungeonRoom.cpp:1419）非 GP 掉落 →
+    `EnchantItemDropEventProcess`（:1428→KDropTable.cpp:4000）：時間窗
+    `m_tBeginDate/EndDate`＋templet `m_bCanEnchant`＋UseLevel 區間 lottery
+    → `sItemData.m_cEnchantLevel` → wire `KDropItemData.m_cEnchantLevel`
+    （wire4.h:1592，TWHK flag on）。
+  - **TW 設定整段被註解**：`ServerResource/TW/PaymentItemTable.lua:139`
+    `DropTable:SetEnchantItemDropEvent{…}` 位於 `--[[`(:137) → `--]]`(:178)
+    之內（default/CN/EU/JP/US 同名檔同結構）；sample 窗
+    `'2013-01-26 12:00:00'`–`'13:00:00'`（一小時）即使解註解也早已過期。
+  - 未配置 → `m_kEnchantItemDropEventInfo` 保持 default CTime（1970）→
+    `EnchantItemDropEventProcess` 開窗檢查即 `return` → **原版掉落恆
+    enchant=0＝我方現況，零改動**（`kDropItem.m_cEnchantLevel` 未設＝0、
+    pickup 鏈 `d->enchant`→`PlanInsertP16` 恆0 ✓）。
+- **D9b 掉落率概率事件＝`SERV_ITEM_DROP_EVENT`（flag :411 ON）＋
+  `SERV_PC_BANG_DROP_EVENT`（:517 ON）＋ `SERV_DROP_EVENT_RENEWAL`
+  （:239 ON → float rate 版 struct）**
+  - 引擎：`KGameEventManager::CheckItemDropProbEvent` 掃
+    `m_mapIngEventData[GET_ITEM_DROP]`（實例由 `SetEvent(vecEventList)`
+    載入＝**admin-DB 運行期設定**，非 ship data）；無實例 → `false`
+    → room rate 保持 `REE_DROP_EVENT_PROB_DEFAULT = 1`（Room.h:43）。
+  - rate=1 在 `NpcDropItem`（KDropTable.cpp:1299-1310）的 rate 迴圈＝
+    **恰一次 lottery roll＝我方掉落行為**（rate>1 才重複 roll／小數加權）。
+  - TW ship 無實例：`EventData.lua`（2038 行）只有 `AddReward`(1163×)／
+    `AddConnectEventUserGroup`／`AddNotifyMSGServerInfo`，無 drop-event
+    實例 API。
+  - 消費端：`DT_HENIR`→`HenirNpcDropItem`（DungeonRoom:6326）、
+    `DT_SECRET`→`ExtraStageNpcDropItem`、battlefield `CheckDropEventCount`
+    （BattleFieldRoom:4222）—— henir/secret/battlefield 模式我方不可達
+    （D14-3 同域）；非模式的 `NormalNpcDropItem` 雖收 rate，但
+    default=1 即無效果。`IsItemDropDungeon`（XSLDungeon:1191）只擋
+    91620/91630 兩個 event item（我方 AllowedItemDrop 已同步只擋此二件）。
+  - **修正**：我方 `EGS_DUNGEON_STAGE_LOAD_NOT.m_fItemDropEventProbRate`
+    原送 `0.f` → 原版 no-event 值為 **`1.f`**（DungeonRoom ~:3940
+    else-branch、kNot＝該 NOT 於 :3651 宣告）→ 改送 `1.f`；
+    `m_bWithPlayPcBangEvent=false` 原本即對（原版 reset 值）；
+    testclient P4 STAGE_LOAD_NOT 解析處加斷言（rate==1 && !pcbang）。
+
+**驗收**：testclient×2 全綠（P4 新斷言）＋ a1 全綠 ＋ client 六件 exit0。

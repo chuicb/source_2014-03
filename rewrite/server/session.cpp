@@ -4235,7 +4235,16 @@ void Session::HandleStageLoad( KEvent& ev )
     notPkt.m_iNumMember = room->Occupied();
     notPkt.m_mapNPCData.clear();
     notPkt.m_mapAttribNpcInfo.clear();       // no attribute NPCs in 30040
-    notPkt.m_fItemDropEventProbRate = 0.f;
+    // D9b (Phase 19): original EGS_DUNGEON_STAGE_LOAD_NOT (DungeonRoom.cpp
+    // ~:3940) sets m_fItemDropEventProbRate = REE_DROP_EVENT_PROB_DEFAULT
+    // (=1, Room.h:43) whenever CheckItemDropProbEvent finds no active
+    // GET_ITEM_DROP event (else-branch). Rate 1 in NpcDropItem's rate loop
+    // (KDropTable.cpp:1299-1310) is exactly one lottery roll -- the roll
+    // this server already performs. TW ships no GET_ITEM_DROP instances
+    // (EventData.lua only defines AddReward templates; instances are
+    // admin-DB driven), so 1.f is the ship-state baseline. No pc-bang
+    // event either -> false matches the original's reset.
+    notPkt.m_fItemDropEventProbRate = 1.f;
     notPkt.m_bWithPlayPcBangEvent = false;
 
     // Phase 4c: stage NPC list from the dungeon script (stage_npc.h).
