@@ -1169,7 +1169,8 @@ lottery）→ `EGS_DROP_ITEM_NOT`（逐人）→ `EGS_GET_ITEM_REQ`（驗證 +
   realtime EXP 另乘 DropTable contrib×grade×levelFactor——未重開既有
   已測行為（已知分歧）。
 - **D6 fashion/PC房分類旗標未解析**（`m_bFashion→ST_AVARTA`、
-  `m_bIsPcBang→ST_PC_BANG` 分支缺）。
+  `m_bIsPcBang→ST_PC_BANG` 分支缺）→ **Phase 15 補齊**（gen9
+  `SuitableCategory` 改吃 templet、兩分支照原 :11696）。
 - **D7 buy 簡化**：無 stack-merge（新列直插）、無
   `PricePvPPoint` 閘（templet 未抽該欄）、無 `IsEnoughSpaceExist` 真
   檢查。
@@ -1342,8 +1343,8 @@ A/B/C 三表公式）或 flat `m_Stat` 路徑。本章 port 此核心並接到�
 
 - **D11-1** sockets 全套（item/random/template `GetSocketOptionStat`、%
   option 系統、`kAddStatRelLevel`）＝0 傳入（templet 自帶 RelLV 仍套用）。
-- **D11-2** set bonus（m_SetID → GetSetItem/GetEquippedSetItemCount）未做
-  （m_SetID 未解析）。
+- **D11-2** set bonus（m_SetID → GetSetItem/GetEquippedSetItemCount）→
+  **Phase 15 done**（m_SetID 已解析、§9 已 port，見章尾）。
 - **D11-3** enchant-rate 表（GetEnchantRate）未搬：enchant 恆0→rate=1
   （identity）；非0 enchant 不可達。
 - **D11-4** title / pet / skill / guild stat 貢獻＝0（各系統未實作）；
@@ -1428,7 +1429,7 @@ GSUserInventory.cpp:3523 gate 鏈 → Inventory.cpp:13743 `SocketItem`
   **`GetEquippedAddStat(add, bIsDungeon)`** 段序 = 原版（skip
   end≤0/enchant<0/templet null/level gate → §5 base common/flat →
   §NEW linked 預速率 → §6 rate（enchant0→1）→ §7 instance(F) → §8a
-  random(F，恒空) → §8b templet(F)；§9 set = D11-2 defer）；
+  random(F，恒空) → §8b templet(F)；§9 set → Phase 15 port）；
   `FillRoomUserStat` 兩呼叫點 PVP→`false`、else→`roomType==1`。
 - **`HandleSocketItem`** 全鏈＋dispatch case（CHANGE_INVENTORY_SLOT
   case 後）＋`session.h` decl。**cheat gate**＝原 UAL_GM → 我方
@@ -1438,7 +1439,8 @@ GSUserInventory.cpp:3523 gate 鏈 → Inventory.cpp:13743 `SocketItem`
 
 ### Phase 12 defer（D12）
 
-- **D12-1** set bonus 段⑨（D11-2 維持：SetItem 三路全空）。
+- **D12-1** set bonus 段⑨ → **Phase 15 done**（SetItem 真源＝
+  `ScriptData/ItemTemplet.xlsx` `SetItem` sheet，公開 kom 源皆無）。
 - **D12-2** appraise/identify 鏈 → `m_vecRandomSocket` 恆空、§8a no-op；
   cash-avatar `ItemTypeSocketList`。
 - **D12-3** EXPAND（EGS_SOCKET_EXPAND_ITEM；material 段 11050+ 未讀）。
@@ -1792,3 +1794,64 @@ TryA1StubAck 空 ACK stub → Phase 14 起改 Dispatch 真 handler。
   130545＋72000＋78020＋601001＝11 rows）＋SQL 3 row（206910/
   270851/117434 —— phase9 外 id）；exp=1900（lv3，喂 useLv5 閘）／
   ed=1000000。
+
+
+## Phase 15 — set bonus：GetEquippedStat step 9（D11-2 + D12-1 合併），2026-12-12
+
+- **原鏈**：`Inventory.cpp` §9 `:2455-2517`（SERV_SET_ITEM_OPTION_ADD）
+  —— 9-1 `GetSetItem(setID)` null → continue；9-2
+  `GetEquippedSetItemCount`（raw E_EQUIP 計數、無 skip、fashion 計入）；
+  9-3 walk-down `for (iCnt=count; iCnt>0; --iCnt) find(iCnt)` ＝ **≤count
+  的最高 exact needPartsNum**；9-4 `GetSocketOptionStat(mit->second,
+  bIsDungeon, kBaseStat, fTotalIncHPRate, kSocketOptionStat, uiHP_OnePoint,
+  level)`（`bLevelLinkedStat` 缺省 false、只吃非 level-linked SocketData）
+  → `kAddStat.AddStat`。setID 收集＝原 `:2293`（`m_SetID>0` 且過
+  skip 後 insert 到 **`m_kMapSetItemID`（MAP setID→件數，去重）**）。
+  level＝`GetSetItemMaxLevel(setID)<1 ? uiUnitLevel : setMax`；hpOnePoint
+  ＝`UPHP_INIT(100)+UPHP_INCREASE_ONE_POINT(15)*(level-1)`；HP-rate 封頂
+  ＝`XSLSocketItem.cpp:1421`（2008.11.20「HP옵션 50% 상한」）：累積
+  `fTotalIncHPRate + fInc > 0.5f → fInc = 0.5f - total`（**上限0.5、非下限**）。
+- **SetItem 真源**：公開 kom 源（kaze170 hk409 路徑、rage123450、
+  176696990/402204328 全 tree）皆無 SetItem.lua → 真源＝
+  `ScriptData/ItemTemplet.xlsx` `SetItem` sheet：362 門檻 / 139 sets，
+  KStat＋OptionID1..3/4..6/7..9 展開。`gen_phase15.py` →
+  `server/phase15_data.h`（`SetTier{setId,need,kStat,opts[9]}`、
+  `FindSetTier` walk-down、`SetMaxLevel`）。
+- **實作**：`session.cpp GetEquippedStat` §9（9-1 null→continue、
+  9-2 re-count E_EQUIP rows、9-3 walk-down、9-4
+  `SocketOptionStatP12(opts, bIsDungeon, fTotalIncHPRate, level, false)`
+  ＝7 參同形）。**關鍵**：setIds 用 `std::set`——原 `m_kMapSetItemID`
+  是 MAP，tier 每 set 只能套一次；vector 會每件重複（5 件全開＝×5，
+  首跑實證：tier5 atk +500 而非 +100、HP rate 經0.5 封頂後 +7250
+  而非 +2900）。
+- **fixture（ARME mirror）**：Villager1 `unit_class=2`＝
+  UC_ARME_VIOLET_MAGE → ELSWORD set150/220 被 `AbleToEquipP10`
+  （USECOND_ONE_UNIT→`UnitClassToUnitType==UT_ELSWORD`）正確拒＝原語意
+  （勿改 handler）。改用 **set151**（130235..39：tiers 2/4/5
+  ＝2802 / +5640 / +314,414,520,620；socket 2302,2302,4601,2702+2902,
+  2402；無 flat）與 **set221**（130560..64：tiers 2/4/5 ＝4504 /
+  +5640 / +4504,5640,2320；socket 全1401；flat 5/5/30/30 ×2、
+  25/25 ×2、10/10/10/10）；**set2689**（30247/30248 有 m_SetID 但
+  SetItem 無 row → GetSetItem null path）。fashion 配件 slot0/2/4/6/8
+  （NESI HAIR_FASHION/BODY_FASHION/LEG_FASHION/HAND_FASHION/FOOT_FASHION）。
+- **首跑修二 bug（非 handler）**：① gen9 `SuitableCategory` 缺
+  `m_bFashion→ST_AVARTA(7)`／`m_bIsPcBang→ST_PC_BANG(12)` 分支（原
+  `:11696` 真值）→ fashion piece 插 cat1、unequip 回程被 `SuitSlotP10`
+  ST_EQUIP `!fashion` 拒 → 無 NOT → roomStat timeout 連環；② setIds
+  重複 → tier ×件數（見上）。
+- **testclient `Test_P15_SetBonus`**：debug BUY 12 id（set151 五件＋
+  set221 五件＋30247/48）→ sql 比對 cat/slot → CREATE_TUTORIAL →
+  逐步 changeSlot＋roomStat delta。golden：baseline＝單件 socket
+  +290 HP（0.02×2×145，unit lv4／exp3900）；set151 count2/+0、
+  count5 tier5 +100×4、卸回 −100×4；set221 flat 逐件
+  (0,5,5,30,30)/(0,5,5,30,30)/(0,25,25,0,0)/(0,25,25,0,0)、
+  count5 +2900 HP（rate0.2→20×145，封頂0.5 內）+10×4；全卸回 base。
+  isD 失敗時印 (got,want) 五元組。
+- **結果**：build 綠；testclient 全套 **549/0**（P15 ＝ 上列子測）；
+  a1 **53/0**；client tsc/golden/art/e2e×3/build 全綠。
+- **defer**：
+  - **D15-1** set exp/ED rate（原 `Inventory.cpp:3001`
+    `GetEquippedItemBonusRate`，包 `GetEquippedSetItemBonusRate`）——
+    我方無對應 rate 套用（roomStat 不含 EXP/ED rate 欄）。
+  - **D15-2** `GetSetItemMaxLevel>1` 路徑未驗（fixture 全 max0 →
+    恆走 uiUnitLevel 分支）。

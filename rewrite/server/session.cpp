@@ -18,6 +18,7 @@
 #include "phase12_data.h" // Phase 12: socket data + roll tables (gen_phase12)
 #include "phase13_data.h" // Phase 13: enchant tables (gen_phase13)
 #include "phase14_data.h" // Phase 14: identify/rsg/cube tables (gen_phase14)
+#include "phase15_data.h" // Phase 15: set bonus tiers (gen_phase15)
 #include "party.h"
 #include "trade.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
@@ -837,7 +838,7 @@ bool Session::TryA1StubAck( const KEvent& ev )
         for( const auto& b : buys )
         {
             const Phase9::ItemTemplet* t = Phase9::FindItem( b.first );
-            const int category = Phase9::SuitableCategory( t->itemType );
+            const int category = Phase9::SuitableCategory( *t );
             const int units = ( t->periodType == 2 ) ? 1 : b.second;
             const int quantity =
                 ( t->periodType == 2 ) ? t->quantity * b.second : 1;
@@ -5133,7 +5134,7 @@ void Session::HandleGetItem( KEvent& ev )
     // item insert (skip IT_OUTLAY: DungeonRoom:8095 never stores them)
     if( templet->itemType != 9 /* IT_OUTLAY */ )
     {
-        const int category = Phase9::SuitableCategory( templet->itemType );
+        const int category = Phase9::SuitableCategory( *templet );
         const int slot = m_unitDB ? m_unitDB->NextFreeSlot( m_charUID,
                                                             category ) : -1;
         if( slot < 0 )
@@ -5478,7 +5479,7 @@ bool TryMoveSlotP10( std::vector<UnitDB::ItemRow>& rows,
         {
             // GetEmptyCategorySlotForItem (single-category overload):
             // first suitable category, first empty slot there.
-            const int rc = Phase9::SuitableCategory( td->itemType );
+            const int rc = Phase9::SuitableCategory( *td );
             if ( rc <= 0 )
                 return false;
             int empty = -1;
@@ -5968,8 +5969,8 @@ bool CalcInsertSocketCostP12( int itemId, int stoneId, int assignedCount,
 // (enchant always 0 in the rewrite), then the Phase 12 socket segments:
 // step 5 socket rel + common path, step-NEW templet level-linked options
 // into the pre-rate base, step 7 instance sockets, 8a random sockets
-// (empty -- appraisal deferred), 8b templet non-linked options.
-// Set bonus (step 9) stays deferred (D11-2).
+// (empty -- appraisal deferred), 8b templet non-linked options,
+// step 9 set bonuses (Phase 15 -- closes D11-2/D12-1).
 bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
 {
     add = UnitDB::StatRow{};
@@ -5981,6 +5982,12 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
     const int unitType = Phase9::UnitClassToUnitType( m_charClass );
     // GSUserFunction.cpp:12177/:12230 -- one accumulator per fill.
     float fTotalIncHPRate = 0.0f;
+    // Set ids collected from equipped items that clear every skip rule
+    // (Inventory.cpp:2293 -- m_SetID > 0 insert after the level gate).
+    // A std::set: the original m_kMapSetItemID is a MAP (one entry per
+    // set id), so step 9 must run once per set -- a vector would apply
+    // the tier once per equipped piece (x5 at full count).
+    std::set<int> setIds;
     for ( const UnitDB::ItemRow& row : rows )
     {
         if ( row.slotCategory != Phase9::ST_E_EQUIP )
@@ -5999,6 +6006,8 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
             continue;
         if ( m_charLevel < t->useLevel )   // level gate (:2266)
             continue;
+        if ( t->setId > 0 )
+            setIds.insert( t->setId );
         // item level for every socket segment: UseLevel<1 -> unit level
         const int itemLevel =
             ( t->useLevel < 1 ) ? m_charLevel : t->useLevel;
@@ -6065,6 +6074,36 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
             add.hp += s.hp;   add.atkP += s.atkP; add.atkM += s.atkM;
             add.defP += s.defP; add.defM += s.defM;
         }
+    }
+
+    // step 9: set bonuses (Inventory.cpp:2455, SERV_SET_ITEM_OPTION_ADD).
+    // 9-1 GetSetItem null -> continue; 9-2 count = ALL E_EQUIP rows with
+    // the set id (GetEquippedSetItemCount has no skip rules); 9-3 tier =
+    // highest exact needPartsNum <= count; 9-4 stat via GetSocketOptionStat
+    // with bLevelLinkedStat=false (default) and level =
+    // GetSetItemMaxLevel < 1 ? unit level : set max UseLevel.
+    for ( int setId : setIds )
+    {
+        int count = 0;
+        for ( const UnitDB::ItemRow& r : rows )
+        {
+            if ( r.slotCategory != Phase9::ST_E_EQUIP )
+                continue;
+            const Phase9::ItemTemplet* it = Phase9::FindItem( r.itemId );
+            if ( it != nullptr && it->setId == setId )
+                ++count;
+        }
+        const Phase15::SetTier* tier = Phase15::FindSetTier( setId, count );
+        if ( tier == nullptr )
+            continue;
+        int level = Phase15::SetMaxLevel( setId );
+        if ( level < 1 )
+            level = m_charLevel;
+        const std::vector<int> opts( tier->opts, tier->opts + 9 );
+        const UnitDB::StatRow s = SocketOptionStatP12(
+            opts, bIsDungeon, fTotalIncHPRate, level, false );
+        add.hp += s.hp;   add.atkP += s.atkP; add.atkM += s.atkM;
+        add.defP += s.defP; add.defM += s.defM;
     }
     return true;
 }
@@ -7209,7 +7248,7 @@ bool HaveSpace14( int itemId, int qty,
     const Phase9::ItemTemplet* t = Phase9::FindItem( itemId );
     if( t == nullptr )
         return false;
-    int cat = Phase9::SuitableCategory( t->itemType );
+    int cat = Phase9::SuitableCategory( *t );
     if( t->pcBang )
         cat = Phase9::ST_PC_BANG;
     else if( t->fashion )
@@ -7702,7 +7741,7 @@ void Session::HandleIdentifyItem( KEvent& ev )
             return false;
         const int cat = rt->pcBang ? Phase9::ST_PC_BANG
                        : rt->fashion ? Phase9::ST_AVARTA
-                                     : Phase9::SuitableCategory( rt->itemType );
+                                     : Phase9::SuitableCategory( *rt );
         if( cat <= 0 )
             return false;
         if( rt->periodType == 2 /* PT_QUANTITY */ )

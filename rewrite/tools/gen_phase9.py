@@ -352,6 +352,9 @@ def parse_item_templets(item_lua, wanted):
             "coolTime": gi("m_CoolTime", 0),
             "canUseInv": gb("m_bCanUseInventory"),
             "rsg": rsg,
+            # Phase 15: m_SetID (set bonus collection in GetEquippedStat
+            # step 9 -- XSLItemManager UpdateSetIDAndMaxLevelMap:345).
+            "setId": gi("m_SetID", 0),
         }
     return out
 
@@ -461,6 +464,17 @@ def main():
         78020,             # m_bCanUseInventory=True consumable
         # socket-expand materials 117434/117435 absent from Item.lua
         # (FieldBossData-only ids) -> SQL fixture rows, no templet.
+    ))
+    # Phase 15 fixtures: set bonus -- ARME twins of the ELSWORD sets
+    # (Villager1 is UC_ARME_VIOLET_MAGE): set 151 (fashion defence,
+    # 5 pieces, tiers 2/4/5 -> tier5 = +100 atk/def via options
+    # 314/414/520/620), set 221 (fashion defence with flat stats,
+    # tier5 = option 2320 HP-rate 0.2), set 2689 (accessories absent
+    # from SetItem data -> GetSetItem null path).
+    wanted.update((
+        130235, 130236, 130237, 130238, 130239,  # set151 five pieces
+        130560, 130561, 130562, 130563, 130564,  # set221 five pieces
+        30247, 30248,                            # set2689 no-data pair
     ))
     templets = parse_item_templets(args.item_lua, wanted)
 
@@ -580,6 +594,7 @@ def main():
     L.append("    bool canUseInv;     // m_bCanUseInventory (UseItemInInventory)")
     L.append("    int32_t rsgOff;     // offset into kRsgPool (-1 = none)")
     L.append("    int8_t nRsg;        // length of RANDOM_SOCKET_GROUP_ID list")
+    L.append("    int32_t setId;      // m_SetID (Phase 15 set bonus)")
     L.append("};")
     L.append("")
 
@@ -834,7 +849,8 @@ def main():
             f" {r['defM']}, {fl(t['isCommon'])},"
             f" {ig}, {soff}, {sn}, {fl(t['canEnchant'])}, {spt},"
             f" {t['repairED']:g}, {t['maxSealCount']}, {fl(t['vested'])},"
-            f" {t['coolTime']}, {fl(t['canUseInv'])}, {roff}, {rn} }},")
+            f" {t['coolTime']}, {fl(t['canUseInv'])}, {roff}, {rn},"
+            f" {t['setId']} }},")
     L.append("};")
     L.append("")
 
@@ -863,13 +879,15 @@ def main():
     L.append("}")
     L.append("")
     # KInventory::GetSuitableCategory single-int overload (Inventory.cpp:
-    # 11696): ITEM_TYPE -> CXSLInventory SORT_TYPE bucket. Real IT values:
-    # NONE0 WEAPON1 DEFENCE2 ACCESSORY3 SKILL4 QICK5 MATERIAL6 SPECIAL7
-    # QUEST8 OUTLAY9 ETC10 SKILL_MEMO11 PET12 RIDING13 (XSLItem.h:17).
-    # SKILL_NOTE is #defined (ServerDefine.h:222) -> MEMO goes SPECIAL;
-    # fashion/pcbang flags are not parsed (deferred, PORTING Phase 9).
-    L.append("inline int SuitableCategory(int itemType) {")
-    L.append("    switch (itemType) {")
+    # 11696): pcBang/fashion branch FIRST, then ITEM_TYPE -> SORT bucket.
+    # Real IT values: NONE0 WEAPON1 DEFENCE2 ACCESSORY3 SKILL4 QICK5
+    # MATERIAL6 SPECIAL7 QUEST8 OUTLAY9 ETC10 SKILL_MEMO11 PET12 RIDING13
+    # (XSLItem.h:17). SKILL_NOTE is #defined -> MEMO goes SPECIAL.
+    # Takes the templet now that gen parses m_bIsPcBang/m_bFashion (P10).
+    L.append("inline int SuitableCategory(const ItemTemplet& t) {")
+    L.append("    if (t.pcBang) return 12;    // ST_PC_BANG (SERV_PC_BANG_PRE)")
+    L.append("    if (t.fashion) return 7;    // ST_AVARTA")
+    L.append("    switch (t.itemType) {")
     L.append("    case 1: case 2: return 1;   // WEAPON/DEFENCE -> ST_EQUIP")
     L.append("    case 3:          return 2;   // ACCESSORY       -> ST_ACCESSORY")
     L.append("    case 5:          return 6;   // QICK_SLOT       -> ST_QUICK_SLOT")

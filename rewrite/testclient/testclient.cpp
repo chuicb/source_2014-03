@@ -31,6 +31,7 @@
 #include "wire5.h"
 #include "wire7.h"    // Phase 7: ChannelServer ECH_* types
 #include "phase12_data.h"   // Phase 12: SocketData for socket goldens
+#include "phase15_data.h"   // Phase 15: set bonus tiers
 #include "third_party/sqlite/sqlite3.h"
 
 using namespace KncSecurity;
@@ -4020,7 +4021,7 @@ static void Test_P13_Lifecycle()
     }
 
     ::close( fd );
-    printf( "[P13] done\\n" );
+    printf( "[P13] done\n" );
 }
 
 // ---------------------------------------------------------------------------
@@ -4575,7 +4576,234 @@ static void Test_P14_Lifecycle()
     }
 
     ::close( fd );
-    printf( "[P14] done\\n" );
+    printf( "[P14] done\n" );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 15: set bonus (GetEquippedStat step 9 -- closes D11-2 / D12-1).
+// Fixtures (Item.lua m_SetID + tools/data/SetItem.src.tsv); Villager1 is
+// UC_ARME_VIOLET_MAGE (unit_class=2) so the ARME twin sets equip:
+//   set 151: five FASHION defence pieces 130235..130239, tiers 2/4/5 --
+//     tier2 [2802] and tier4 [2802,5640] are KStat no-ops, tier5 adds
+//     options 314/414/520/620 = +100 atkP/atkM/defP/defM.  Piece socket
+//     2302 (130235/36) = HP rate 0.02 -> +2*145 HP at unit level 4
+//     (exp 3900, hpOnePoint = 100+15*(4-1) = 145).
+//   set 221: five FASHION defence pieces 130560..130564 (socket 1401
+//     all-zero; flat stats 5/5/30/30 on BODY+LEG, 10/10/10/10 on HAIR),
+//     tier5 = option 2320 HP rate 0.2 -> +20*145 = +2900 HP.
+//   set 2689: 30247/30248 carry m_SetID but SetItem ships no row ->
+//     GetSetItem null path (no bonus, no crash): 30247 flat/socket 0,
+//     30248 flat atk 10/10 + socket 40103 zero.
+// Tier pick = highest exact needPartsNum <= count (Inventory.cpp:2477
+// walk-down); unknown set ids skip at 9-1 before any count.
+static void Test_P15_SetBonus()
+{
+    printf( "\n[P15] set bonus (step 9: tiers 2/4/5 + null-set path)\n" );
+    // fresh inventory so P14 leftovers cannot skew the deltas
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid = "
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    P5_SqlExec( "UPDATE units SET exp=3900 WHERE nick='Villager1';" );
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P15 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P15 field + unit uid" );
+
+    // inventory slots of the twelve bought pieces (item id -> cat/slot)
+    std::map<int, std::pair<int, int>> inv;
+    {
+        KEGS_BUY_ED_ITEM_REQ req;
+        req.m_bDebug = true;
+        req.m_sPeriod = 0;
+        req.m_mapItem[130235] = 1;   // set151 BODY (fashion)
+        req.m_mapItem[130236] = 1;   // set151 LEG
+        req.m_mapItem[130237] = 1;   // set151 HAND
+        req.m_mapItem[130238] = 1;   // set151 FOOT
+        req.m_mapItem[130239] = 1;   // set151 HAIR
+        req.m_mapItem[130560] = 1;   // set221 BODY
+        req.m_mapItem[130561] = 1;   // set221 LEG
+        req.m_mapItem[130562] = 1;   // set221 HAND
+        req.m_mapItem[130563] = 1;   // set221 FOOT
+        req.m_mapItem[130564] = 1;   // set221 HAIR
+        req.m_mapItem[30247] = 1;    // set2689 FACE3 (no SetItem row)
+        req.m_mapItem[30248] = 1;    // set2689 LEG
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, req );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P15 debug BUY ACK" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_BUY_ED_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0 && ack.m_vecInventorySlotInfo.size() == 12,
+                   "P15 BUY vec==12 (debug)" );
+            for( const auto& it : ack.m_vecInventorySlotInfo )
+                inv[it.m_kItemInfo.m_iItemID] =
+                    std::make_pair( (int)it.m_cSlotCategory,
+                                    (int)it.m_sSlotID );
+            CHECK( (int)inv.size() == 12, "P15 BUY slots assigned" );
+        }
+    }
+    if( !ok ) { ::close( fd ); return; }
+
+    auto changeSlot = [&]( int fc, int fs, int tc, int ts ) -> bool {
+        KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ req;
+        req.m_cFromSlotType = (char)fc;
+        req.m_iFromSlotID = fs;
+        req.m_cToSlotType = (char)tc;
+        req.m_iToSlotID = ts;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, req );
+        return SendEvent( fd, spi, q ) &&
+               RecvEvent( fd, spi, ev ) &&
+               ev.m_usEventID == EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK;
+    };
+    auto roomStat = [&]( KStat& out ) -> bool {
+        if( !RecvEvent( fd, spi, ev ) ||
+            ev.m_usEventID != EGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT )
+            return false;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_CHANGE_EQUIPPED_ITEM_IN_ROOM_NOT n;
+        ks.Get( n );
+        ks.EndReading();
+        out = n.m_kGameStat;
+        return true;
+    };
+    struct P15Delta { long hp, atkP, atkM, defP, defM; };
+    auto delta = []( const KStat& a, const KStat& b ) -> P15Delta {
+        return P15Delta{ (long)a.m_iBaseHP - (long)b.m_iBaseHP,
+                         (long)a.m_iAtkPhysic - (long)b.m_iAtkPhysic,
+                         (long)a.m_iAtkMagic - (long)b.m_iAtkMagic,
+                         (long)a.m_iDefPhysic - (long)b.m_iDefPhysic,
+                         (long)a.m_iDefMagic - (long)b.m_iDefMagic };
+    };
+    auto isD = []( const P15Delta& d, long hp, long ap, long am,
+                   long dp, long dm ) {
+        bool r = d.hp == hp && d.atkP == ap && d.atkM == am &&
+                 d.defP == dp && d.defM == dm;
+        if( !r )
+            fprintf( stderr, "[P15] delta got (%ld,%ld,%ld,%ld,%ld) "
+                     "want (%ld,%ld,%ld,%ld,%ld)\n",
+                     d.hp, d.atkP, d.atkM, d.defP, d.defM,
+                     hp, ap, am, dp, dm );
+        return r;
+    };
+    auto equip = [&]( int iid, int nesi, KStat& out ) -> bool {
+        const auto s = inv.at( iid );
+        return changeSlot( s.first, s.second, 9, nesi ) && roomStat( out );
+    };
+    auto unequip = [&]( int iid, int nesi, KStat& out ) -> bool {
+        const auto s = inv.at( iid );
+        return changeSlot( 9, nesi, s.first, s.second ) && roomStat( out );
+    };
+
+    // ---- tutorial room (RT_DUNGEON, bIsDungeon = true) ----
+    {
+        KEGS_CREATE_TUTORIAL_ROOM_REQ creq{};
+        creq.m_RoomInfo.m_RoomType = 1;
+        creq.m_RoomInfo.m_iDungeonID = 30040;
+        creq.m_RoomInfo.m_DifficultyLevel = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, creq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_CREATE_TUTORIAL_ROOM_ACK, &ev );
+        CHECK( ok, "P15 CREATE_TUTORIAL ACK" );
+    }
+    if( !ok ) { ::close( fd ); return; }
+
+    // NESI E_EQUIP slot ids (phase9_data.h NOW_EQIP_SLOT_ID)
+    const int kHair = 0, kBody = 2, kLeg = 4, kHand = 6, kFoot = 8;
+    const int kFace3 = 13, kAcLeg = 15;
+
+    // ---- baseline: one set151 piece alone (count 1 -> no tier) ----
+    KStat sA, sBase;
+    ok = equip( 130235, kBody, sA ) && unequip( 130235, kBody, sBase );
+    CHECK( ok && isD( delta( sA, sBase ), 290, 0, 0, 0, 0 ),
+           "P15 piece socket 2302: +290 HP (2*145), no atk/def" );
+
+    // ---- set 150: count 1..5, tier5 (+100 x4) only at the fifth ----
+    KStat s1, s2, s3, s4, s5, s4b;
+    ok = equip( 130235, kBody, s1 );
+    CHECK( ok && isD( delta( s1, sBase ), 290, 0, 0, 0, 0 ),
+           "P15 set151 count1: piece sockets only, no tier" );
+    ok = equip( 130236, kLeg, s2 );
+    CHECK( ok && isD( delta( s2, s1 ), 290, 0, 0, 0, 0 ),
+           "P15 set151 count2: tier2 = KStat no-op" );
+    ok = equip( 130237, kHand, s3 );
+    CHECK( ok && isD( delta( s3, s2 ), 0, 0, 0, 0, 0 ),
+           "P15 set151 count3: walk-down picks tier2 (no-op)" );
+    ok = equip( 130238, kFoot, s4 );
+    CHECK( ok && isD( delta( s4, s3 ), 0, 0, 0, 0, 0 ),
+           "P15 set151 count4: tier4 = KStat no-op" );
+    ok = equip( 130239, kHair, s5 );
+    CHECK( ok && isD( delta( s5, s4 ), 0, 100, 100, 100, 100 ),
+           "P15 set151 count5: tier5 options 314/414/520/620 = +100 x4" );
+    ok = unequip( 130239, kHair, s4b );
+    CHECK( ok && isD( delta( s4b, s5 ), 0, -100, -100, -100, -100 ),
+           "P15 set151 unequip: back to tier4 (-100 x4)" );
+    KStat sBack;
+    ok = unequip( 130238, kFoot, sBack ) &&
+         unequip( 130237, kHand, sBack ) &&
+         unequip( 130236, kLeg, sBack ) &&
+         unequip( 130235, kBody, sBack );
+    CHECK( ok && isD( delta( sBack, sBase ), 0, 0, 0, 0, 0 ),
+           "P15 set151 full unequip restores base" );
+
+    // ---- set 220: tiers 2/4 no-op, tier5 = HP-rate 0.2 -> +2900 ----
+    KStat t1, t2, t3, t4, t5, tBack;
+    ok = equip( 130560, kBody, t1 );
+    CHECK( ok && isD( delta( t1, sBase ), 0, 5, 5, 30, 30 ),
+           "P15 set221 count1: flat 5/5/30/30, no tier" );
+    ok = equip( 130561, kLeg, t2 );
+    CHECK( ok && isD( delta( t2, t1 ), 0, 5, 5, 30, 30 ),
+           "P15 set221 count2: tier2 = KStat no-op + flat 5/5/30/30" );
+    ok = equip( 130562, kHand, t3 );
+    CHECK( ok && isD( delta( t3, t2 ), 0, 25, 25, 0, 0 ),
+           "P15 set221 count3: flat atk 25/25 (HAND), tier2 no-op" );
+    ok = equip( 130563, kFoot, t4 );
+    CHECK( ok && isD( delta( t4, t3 ), 0, 25, 25, 0, 0 ),
+           "P15 set221 count4: flat atk 25/25 (FOOT), tier4 no-op" );
+    ok = equip( 130564, kHair, t5 );
+    CHECK( ok && isD( delta( t5, t4 ), 2900, 10, 10, 10, 10 ),
+           "P15 set221 count5: tier5 2320 -> +2900 HP + flat 10x4" );
+    ok = unequip( 130564, kHair, tBack ) &&
+         unequip( 130563, kFoot, tBack ) &&
+         unequip( 130562, kHand, tBack ) &&
+         unequip( 130561, kLeg, tBack ) &&
+         unequip( 130560, kBody, tBack );
+    CHECK( ok && isD( delta( tBack, sBase ), 0, 0, 0, 0, 0 ),
+           "P15 set221 full unequip restores base" );
+
+    // ---- set 2689: m_SetID set, no SetItem row -> GetSetItem null ----
+    KStat n1, n2, nBack;
+    ok = equip( 30247, kFace3, n1 );
+    CHECK( ok && isD( delta( n1, sBase ), 0, 0, 0, 0, 0 ),
+           "P15 null set2689 piece1: no bonus, no crash (9-1 skip)" );
+    ok = equip( 30248, kAcLeg, n2 );
+    CHECK( ok && isD( delta( n2, n1 ), 0, 10, 10, 0, 0 ),
+           "P15 null set2689 piece2: flat atk 10/10 only" );
+    ok = unequip( 30248, kAcLeg, nBack ) &&
+         unequip( 30247, kFace3, nBack );
+    CHECK( ok && isD( delta( nBack, sBase ), 0, 0, 0, 0, 0 ),
+           "P15 null set2689 unequip restores base" );
+
+    KEGS_LEAVE_ROOM_REQ lreq{};
+    KEvent q2;
+    q2.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+    ok = SendEvent( fd, spi, q2 ) &&
+         RecvUntil( fd, spi, EGS_LEAVE_ROOM_ACK, &ev );
+    CHECK( ok, "P15 LEAVE_ROOM ACK" );
+
+    ::close( fd );
+    printf( "[P15] done\n" );
 }
 
 // ---------------------------------------------------------------------------
@@ -4781,6 +5009,7 @@ int main( int argc, char** argv )
 
     // Phase 14 (seal / identify / evaluate / restore / socket / quick / use)
     Test_P14_Lifecycle();
+    Test_P15_SetBonus();
 
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
@@ -4788,7 +5017,7 @@ int main( int argc, char** argv )
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );
