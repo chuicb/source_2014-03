@@ -2835,6 +2835,7 @@ void Session::HandleSelectUnit( KEvent& ev )
     // GET_MY_INVENTORY gate starts fresh per selected unit.
     m_invSentCats.clear();
     m_charLevel = UnitDB::CheckLevelUp( row.exp );   // Phase 4 (room slot)
+    m_notifiedLevel = m_charLevel;          // D11-6: m_ucLevel snapshot
     m_charExp   = row.exp;
     RegisterCharUID();                               // Phase 5 (invite target)
 
@@ -3571,6 +3572,14 @@ void Session::HandleCreateTutorialRoom( KEvent& ev )
     // Phase 11: GetRoomUserInfo stat fill -- single-open dungeon passes
     // RT_DUNGEON explicitly (GSUserFunction.cpp:2184).
     FillRoomUserStat( ui.m_kGameStat, 1 /* RT_DUNGEON */, 0 );
+    // D15-1: AddBonusRate(BT_SOCKET_OPT_EXP/ED_RATE) rides the room
+    // user info (GSUserFunction:11724-11731).
+    if( m_bonusExpRate > 0.0f )
+        ui.m_mapBonusRate[(char)KRoomUserInfo::BT_SOCKET_OPT_EXP_RATE] =
+            m_bonusExpRate;
+    if( m_bonusEdRate > 0.0f )
+        ui.m_mapBonusRate[(char)KRoomUserInfo::BT_SOCKET_OPT_ED_RATE] =
+            m_bonusEdRate;
 
     const int slot = room->Enter( m_id, m_charUID, ui );
     if( slot < 0 )
@@ -3659,6 +3668,16 @@ void Session::HandleJoinRoom( KEvent& ev )
     // Phase 11: GetRoomUserInfo stat fill by the joined room's type.
     FillRoomUserStat( ui.m_kGameStat, room->Info().m_RoomType,
                       room->Info().m_iPVPChannelClass );
+    // D15-1: dungeon joins carry the socket/set bonus rates (PVP = 0).
+    if( room->Info().m_RoomType == 1 /* RT_DUNGEON */ )
+    {
+        if( m_bonusExpRate > 0.0f )
+            ui.m_mapBonusRate[(char)KRoomUserInfo::BT_SOCKET_OPT_EXP_RATE] =
+                m_bonusExpRate;
+        if( m_bonusEdRate > 0.0f )
+            ui.m_mapBonusRate[(char)KRoomUserInfo::BT_SOCKET_OPT_ED_RATE] =
+                m_bonusEdRate;
+    }
 
     const int slot = room->Enter( m_id, m_charUID, ui );
     if( slot < 0 )
@@ -4168,6 +4187,37 @@ void Session::RunSettlement( Room* room )
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_UPDATE_UNIT_INFO_NOT, up );
         u->SendEvent( out );
+
+        // D11-6: CheckCharLevelUp (GSUserDungeon.cpp:841) runs after the
+        // result EXP apply -- here that is the per-user UPDATE_UNIT_INFO
+        // step above -- and fires EGS_CHAR_LEVEL_UP_NOT whenever the
+        // derived level rose past the last notified one (catches
+        // kill-time rises too: m_ucLevel only advances at this call / at
+        // the level-up item, which stays a D14-1 island). In-room branch
+        // (GSUserFunction:8386-8397 -> room relay -> EGS to every
+        // member): base stat + game stat.
+        if( u->m_charLevel > u->m_notifiedLevel )
+        {
+            KEGS_CHAR_LEVEL_UP_NOT notLv{};
+            notLv.m_iUnitUID = u->m_charUID;
+            notLv.m_ucLevel = (unsigned char)u->m_charLevel;
+            UnitDB::StatRow st{};
+            if( u->m_unitDB )
+                u->m_unitDB->GetUnitStat( u->m_charClass, u->m_charLevel,
+                                          st );
+            notLv.m_kBaseStat.m_iBaseHP    = st.hp;
+            notLv.m_kBaseStat.m_iAtkPhysic = st.atkP;
+            notLv.m_kBaseStat.m_iAtkMagic  = st.atkM;
+            notLv.m_kBaseStat.m_iDefPhysic = st.defP;
+            notLv.m_kBaseStat.m_iDefMagic  = st.defM;
+            u->FillRoomUserStat( notLv.m_kGameStat, 1 /* RT_DUNGEON */, 0 );
+            BroadcastToRoom( room, EGS_CHAR_LEVEL_UP_NOT, notLv );
+            u->m_notifiedLevel = u->m_charLevel;
+            fprintf( stderr,
+                     "[sess %llu] CHAR_LEVEL_UP_NOT uid=%lld lv=%d\n",
+                     (unsigned long long)m_id,
+                     (long long)u->m_charUID, u->m_charLevel );
+        }
     }
 
     fprintf( stderr,
@@ -4819,16 +4869,40 @@ void Session::HandleNpcUnitDie( KEvent& ev )
         room->AddMonsterWeight( tf );
 
         // EXP to every LIVE member (DungeonRoom.cpp:6569 loop):
-        //   base = NpcExpTable[level] * 1 (normal-dungeon path has no
-        //   contribution/factor multiply at drop level),
-        //   party bonus = base * partyRate(live) * difficultyRate.
-        const int iEXP = Settle::NpcExp( sp->level );
+        //   drop-level scale (KDropTable NpcDropItem:1232, unconditional):
+        //     iEXP = (int)(NpcExpTable[level] x fContribution x
+        //                  fDungeonFactor x fLevelFactor)
+        //   party bonus (RoomUserManager AddDungeonRewardEXP:4344):
+        //     bonus = (int)(iEXP x partyRate(live) x difficultyRate)
+        // fContribution = clamp(sum damage / npcMaxHP, 1, 1.5) / live
+        // (DungeonRoom:6272-6291); fDungeonFactor = GetMonsterTypeFactor
+        // (the same Settle::TypeFactor `tf` above); fLevelFactor =
+        // GetMonsterLevelBalanceRate per member (Settle::LevelBalance).
+        // SERV_DUNGEON_NPC_DATA_EXP_RATE (TW flag ON) would then multiply
+        // by CXSLDungeon::GetNPCExpRate -- the per-substage NPC_EXP_RATE
+        // table exists in no data file in this tree (TW ServerResource
+        // has no DungeonData.lua at all; our DungeonData.src.lua has no
+        // NPC_EXP_RATE key), so GetNPCExpRate always returns 1.f and the
+        // extra step is a verified no-op (data-dead).
         int live = 0;
         for( int64_t sid : room->SessionIDs() )
         {
             Session* s = Session::FindById( (uint64_t)sid );
             if( s != nullptr && !s->m_die ) ++live;
         }
+        float totalDmg = 0.0f;
+        for( const auto& kv : req.m_mapDamageByUser )
+            totalDmg += kv.second;
+        float contrib = 1.0f;
+        if( req.m_iNpcMaxHP > 0 )
+        {
+            contrib = totalDmg / static_cast<float>( req.m_iNpcMaxHP );
+            if( contrib < 1.0f ) contrib = 1.0f;
+            if( contrib > 1.5f ) contrib = 1.5f;
+        }
+        if( live > 0 )
+            contrib /= static_cast<float>( live );
+        const float dungeonFactor = static_cast<float>( tf );
         const float partyRate = Settle::PartyBonusRate( live );
         const float diffRate =
             Settle::DifficultyBonusRate( room->Info().m_DifficultyLevel );
@@ -4837,6 +4911,8 @@ void Session::HandleNpcUnitDie( KEvent& ev )
             Session* s = Session::FindById( (uint64_t)sid );
             if( s == nullptr || s->m_die ) continue;
             const float lb = Settle::LevelBalance( s->m_charLevel, sp->level );
+            const int iEXP = static_cast<int>(
+                Settle::NpcExp( sp->level ) * contrib * dungeonFactor * lb );
             if( iEXP <= 0 && lb <= 0.0f )
             {
                 KEXPData z{};
@@ -4845,12 +4921,28 @@ void Session::HandleNpcUnitDie( KEvent& ev )
             }
             if( iEXP <= 0 ) continue;
             const int bonus = (int)( iEXP * partyRate * diffRate );
-            s->m_rewardEXP += iEXP;
-            s->m_rewardPartyEXP += bonus;
             if( lb > 0.0f ) s->m_earnedExp = true;
             KEXPData d{};
             d.m_iEXP = iEXP;
             d.m_iPartyEXP = bonus;
+            // D15-1: socket-option EXP rate (AddDungeonRewardEXP:4409-4445):
+            // the rate multiplies the base and party parts separately; a
+            // positive rate that rounds to 0 floors the socket part at 1
+            // when the level factor is alive. Guild rates are a locked
+            // island (and the original needs a >=2 all-guild party).
+            int sockExp = 0;
+            int sockParty = 0;
+            const bool optBonus = s->m_bonusExpRate > 0.0f;
+            if( optBonus )
+            {
+                sockExp = static_cast<int>( iEXP * s->m_bonusExpRate );
+                sockParty = static_cast<int>( bonus * s->m_bonusExpRate );
+            }
+            d.m_iSocketOptEXP = sockExp + sockParty;
+            if( optBonus && d.m_iSocketOptEXP == 0 && lb > 0.0f )
+                d.m_iSocketOptEXP = sockExp = 1;   // min-1 bonus
+            s->m_rewardEXP += iEXP + sockExp;
+            s->m_rewardPartyEXP += bonus + sockParty;
             notPkt.m_EXPList[s->m_charUID] = d;
 
             // GSUserRoomCommon.cpp:2014 realtime apply: unit gains
@@ -4969,7 +5061,17 @@ void Session::HandleNpcUnitDie( KEvent& ev )
                 // capped by AddMultiProbRate) ---------------------------
                 if( md != nullptr && contrib > 0.0f )
                 {
+                    // D16-4 closed: the original marks each lottery case
+                    // with DCP_UNARY_ITEM / DCP_ITEM_GROUP because
+                    // AddMonsterDropInfo_LUA reads TWO separate lua
+                    // lists (DropItemList -> unary, DropGroupList ->
+                    // group; KDropTable.cpp:515/:557). The gen already
+                    // preserves that split (md->items vs md->groups), so
+                    // record the group cases explicitly instead of the
+                    // old id<1000000 guess (which misread 5-digit item
+                    // ids as group refs and silently dropped them).
                     Lot lot;
+                    std::set<int> groupIds;
                     for( int i = 0; i < md->nItems; ++i )
                         LotAdd( lot, md->items[i].id, md->items[i].weight );
                     for( int i = 0; i < md->nGroups; ++i )
@@ -4977,14 +5079,17 @@ void Session::HandleNpcUnitDie( KEvent& ev )
                         const Phase9::Group* g =
                             Phase9::FindGroup( md->groups[i].id );
                         if( g != nullptr )
+                        {
                             LotAdd( lot, g->id, md->groups[i].weight );
+                            groupIds.insert( g->id );
+                        }
                     }
                     LotRate( lot, contrib * static_cast<double>( live ) );
                     const int cid = LotDecide( lot );
                     if( cid >= 0 )
                     {
                         int itemID = cid;
-                        if( Phase9::IsGroupID( cid ) )
+                        if( groupIds.count( cid ) != 0 )
                         {
                             const Phase9::Group* g = Phase9::FindGroup( cid );
                             Lot g2;
@@ -5224,12 +5329,20 @@ void Session::HandleGetItem( KEvent& ev )
                 if( u != nullptr && !u->m_die ) ++live;
             }
             // AddDungeonRewardED party bonus = ED * GetPartyBonusRate(live)
-            // * difficultyRate -- solo rate is 0, so bonus is 0 (the +1
-            // factor belongs to the drop-ROLL fPartyFactor, not here).
+            // * difficultyRate -- solo rate is 0, so the party part is 0
+            // (the +1 factor belongs to the drop-ROLL fPartyFactor, not
+            // here). D15-1: the socket ED rate comes first
+            // (RoomUserManager:4855-4878 -- positive rate rounding to 0
+            // floors the socket part at 1), party/difficulty on top.
             const float party = Settle::PartyBonusRate( live );
             const float diff =
                 Settle::DifficultyBonusRate( room->Info().m_DifficultyLevel );
-            bonus = static_cast<int>( d->ed * party * diff );
+            int sock = static_cast<int>( d->ed * m_bonusEdRate );
+            if( m_bonusEdRate > 0.0f && sock == 0 )
+                sock = 1;
+            bonus = sock;
+            if( party > 0.0f )
+                bonus += static_cast<int>( d->ed * party * diff );
         }
         KDungeonRewardED red{};
         red.m_iED = d->ed;
@@ -5252,14 +5365,15 @@ void Session::HandleGetItem( KEvent& ev )
     // item insert (skip IT_OUTLAY: DungeonRoom:8095 never stores them)
     if( templet->itemType != 9 /* IT_OUTLAY */ )
     {
-        // Phase 16: PrepareInsert fill (merge into existing stacks, then
-        // rows of min(rem, templet.quantity)). Pickup quantity stays the
-        // Phase 9 convention: PT_QUANTITY -> templet.quantity, endurance
-        // -> 1 (original PrepareInsert skips qty <= 0, so the client's
-        // KItemInfo must carry >= 1 there too).
-        const int quantity =
-            templet->periodType == 2 /* PT_QUANTITY */ ? templet->quantity
-                                                       : 1;
+        // D16-3 closed: BOTH original GET_ITEM builds hardcode
+        // kItemInfo.m_iQuantity = 1 (GSUserRoomCommon:2693 in the
+        // non-event branch and :4500 in the EGB_TIME_ENCHANT_EVENT_
+        // DROP_NOT continuation -- SERV_TIME_ENCHANT_EVENT is TW-ON so
+        // the continuation is the live path). PrepareInsert then
+        // merges/inserts that single unit; the templet's max stack
+        // only bounds the merge. PT_QUANTITY drops therefore land as
+        // 1 unit, not templet.quantity.
+        const int quantity = 1;
         std::vector<UnitDB::ItemRow> rows;
         InsertPlanP16 plan;
         const bool planned =
@@ -6525,9 +6639,11 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
         if ( t->isCommon )
         {
             // step 5: socket rel from instance + random + templet vectors
+            // (Inventory.cpp:2305-2307 -- all three, incl. m_vecRandomSocket)
             float sockRel[5] = { 0.f, 0.f, 0.f, 0.f, 0.f };
             AddSocketRelP12( row.sockets, sockRel );
-            AddSocketRelP12( templetSockets, sockRel );   // random empty
+            AddSocketRelP12( row.randomSockets, sockRel );
+            AddSocketRelP12( templetSockets, sockRel );
             if ( !CalcCommonItemStatP11( *t, unitType, m_charClass, item,
                                          sockRel ) )
                 continue;
@@ -6571,12 +6687,20 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
             add.hp += s.hp;   add.atkP += s.atkP; add.atkM += s.atkM;
             add.defP += s.defP; add.defM += s.defM;
         }
-        // step 8a: random sockets -- m_vecRandomSocket stays empty until
-        // the item-evaluation (appraisal) flow ships (D-note).
+        // step 8a: random sockets (SERV_NEW_ITEM_SYSTEM_2013_05 --
+        // flag TW ON:476). The original GetEquippedStat block adds
+        // m_vecRandomSocket through GetSocketOptionStat right after the
+        // instance sockets (Inventory.cpp:2403-2421, same UseLevel<1 ->
+        // uiUnitLevel / else uiItemLevel dispatch and the same default
+        // bLevelLinkedStat=false as the instance segment). P14's
+        // evaluate flow stores the rolled OPTION ids in
+        // unit_items.random_socket (EvaluateItemRandomSocket ->
+        // RsgCase.optionID), which is exactly what GetSocketData
+        // expects here.
         {
-            static const std::vector<int> kNoRandom;
             const UnitDB::StatRow s = SocketOptionStatP12(
-                kNoRandom, bIsDungeon, fTotalIncHPRate, itemLevel, false );
+                row.randomSockets, bIsDungeon, fTotalIncHPRate, itemLevel,
+                false );
             add.hp += s.hp;   add.atkP += s.atkP; add.atkM += s.atkM;
             add.defP += s.defP; add.defM += s.defM;
         }
@@ -6622,6 +6746,82 @@ bool Session::GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon )
     return true;
 }
 
+// D15-1 -- KInventory::GetEquippedItemBonusRate (Inventory.cpp:2852-2990):
+// sum m_fIncreaseExpPer / m_fIncreaseEDPer over the equipped items'
+// baked (templet slot-4) + filled socket options and the active set
+// tier, with the same PT_ENDURANCE / enchant<0 / UseLevel gates and
+// dungeonOnly/pvpOnly filters. Title rates (GetEquippedTitleBonusRate)
+// stay 0 -- the title manager is a locked island (D11-4) -- and so do
+// guild rates (BT_GUILD_BONUS_EXP_RATE; guild island, and the original
+// additionally requires a >=2 all-same-guild party).
+void Session::EquippedBonusRates( bool bIsDungeon, float& expRate,
+                                  float& edRate )
+{
+    expRate = 0.0f;
+    edRate = 0.0f;
+    if( m_unitDB == nullptr )
+        return;
+    std::vector<UnitDB::ItemRow> rows;
+    if( !m_unitDB->GetUnitItems( m_charUID, rows ) )
+        return;
+    auto addOpts = [&]( const std::vector<int>& opts ) {
+        for( int id : opts )
+        {
+            if( id <= 0 )
+                continue;
+            const Phase12::SocketDataRow* sd = Phase12::FindSocketData( id );
+            if( sd == nullptr )
+                continue;   // original: logs + continue
+            if( sd->dungeonOnly && !bIsDungeon )
+                continue;
+            if( sd->pvpOnly && bIsDungeon )
+                continue;
+            if( sd->expPer > 0.0f )
+                expRate += sd->expPer;
+            if( sd->edPer > 0.0f )
+                edRate += sd->edPer;
+        }
+    };
+    std::set<int> setIds;
+    for( const UnitDB::ItemRow& r : rows )
+    {
+        if( r.slotCategory != Phase9::ST_E_EQUIP )
+            continue;
+        if( r.slotId < 0 ||
+            r.slotId >= Phase9::BaseSlotSize( Phase9::ST_E_EQUIP ) )
+            continue;
+        const Phase9::ItemTemplet* t = Phase9::FindItem( r.itemId );
+        if( t == nullptr )
+            continue;
+        if( t->periodType == 1 && r.endurance <= 0 )
+            continue;                      // broken item: no rate
+        if( r.enchant < 0 )
+            continue;                      // LIF'd item: no rate
+        if( m_charLevel < t->useLevel )
+            continue;                      // under-leveled: no rate
+        addOpts( TempletSocketsP12( *t ) ); // step 4: baked slot-4
+        addOpts( r.sockets );              // step 5: filled sockets
+        if( t->setId > 0 )
+            setIds.insert( t->setId );      // step 9: set tiers
+    }
+    for( int setId : setIds )
+    {
+        int count = 0;
+        for( const UnitDB::ItemRow& r : rows )
+        {
+            if( r.slotCategory != Phase9::ST_E_EQUIP )
+                continue;
+            const Phase9::ItemTemplet* it = Phase9::FindItem( r.itemId );
+            if( it != nullptr && it->setId == setId )
+                ++count;
+        }
+        const Phase15::SetTier* tier = Phase15::FindSetTier( setId, count );
+        if( tier == nullptr )
+            continue;
+        addOpts( std::vector<int>( tier->opts, tier->opts + 9 ) );
+    }
+}
+
 // GetRoomUserInfo stat fill (GSUserFunction.cpp:11547 dispatch):
 //  - RT_PVP: CalculatePvpUnitStat (:12033) -- PCC_PLAY/default resizes the
 //    level gap x0.1 + equips x0.1 (HP NOT resized, final 2.7/0.6 formula);
@@ -6636,6 +6836,18 @@ void Session::FillRoomUserStat( KStat& out, int roomType,
         return;
     UnitDB::StatRow base{};
     m_unitDB->GetUnitStat( m_charClass, m_charLevel, base );
+
+    // D15-1: the dungeon GetRoomUserInfo path computes the socket/set
+    // bonus rates alongside the stat (GSUserFunction:11713-11730 ->
+    // AddBonusRate); PVP never touches them, so zero here to avoid a
+    // stale snapshot from a previous dungeon room.
+    if ( roomType == 1 /* RT_DUNGEON */ )
+        EquippedBonusRates( true, m_bonusExpRate, m_bonusEdRate );
+    else
+    {
+        m_bonusExpRate = 0.0f;
+        m_bonusEdRate = 0.0f;
+    }
 
     if ( roomType == 0 /* RT_PVP */ )
     {
@@ -7261,8 +7473,11 @@ void Session::HandleRepairItem( KEvent& ev )
             r->endurance = t->endurance;
             persist = m_unitDB->SetItemEndurance( m_charUID, r->itemUid,
                                                   r->endurance ) && persist;
+            // original IncreaseEndurance loop (Inventory.cpp:8454-8457)
+            // `if( iEndurance <= 0 ) continue;` -- only the rows that
+            // actually gained endurance land in vecUpdated.
+            updated.push_back( InvSlotFromRow( *r ) );
         }
-        updated.push_back( InvSlotFromRow( *r ) );
     }
     const int64_t newED = urow.ed - totalED;    // m_iED -= iED (monitor OFF)
     persist = m_unitDB->SetUnitED( m_charUID, m_loggedInUid, newED ) &&
@@ -9925,6 +10140,13 @@ void Session::HandlePartyOpinionReply( KEvent& ev )
         ui.m_ucLevel         = (unsigned char)s->m_charLevel;
         // Phase 11: party-open dungeon room stat fill (RT_DUNGEON).
         s->FillRoomUserStat( ui.m_kGameStat, 1 /* RT_DUNGEON */, 0 );
+        // D15-1: dungeon room user info carries the bonus rates.
+        if( s->m_bonusExpRate > 0.0f )
+            ui.m_mapBonusRate[(char)KRoomUserInfo::BT_SOCKET_OPT_EXP_RATE] =
+                s->m_bonusExpRate;
+        if( s->m_bonusEdRate > 0.0f )
+            ui.m_mapBonusRate[(char)KRoomUserInfo::BT_SOCKET_OPT_ED_RATE] =
+                s->m_bonusEdRate;
         const int slot = room->Enter( s->m_id, s->m_charUID, ui );
         if( slot < 0 )
         {

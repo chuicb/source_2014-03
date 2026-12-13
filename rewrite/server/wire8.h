@@ -206,6 +206,26 @@ struct KEGS_UPDATE_UNIT_INFO_NOT
 };
 SERIALIZE_DEFINE_TAG( KEGS_UPDATE_UNIT_INFO_NOT, eTAG_USERCLASS );
 
+// EGS_CHAR_LEVEL_UP_NOT (ClientPacket.h:5390, ClientPacket.cpp:7896) --
+// CheckCharLevelUp's level-rise notification (D11-6). SERV_ELESIS_
+// UPDATE_EVENT is TW-OFF, so the m_iNoteViewCount tail is absent. The
+// in-room branch carries base + game stat; the out-of-room branch sends
+// only the base stat (m_kGameStat stays zero-initialized).
+struct KEGS_CHAR_LEVEL_UP_NOT
+{
+    UidType      m_iUnitUID;
+    unsigned char m_ucLevel;
+    KStat        m_kBaseStat;
+    KStat        m_kGameStat;
+
+    KEGS_CHAR_LEVEL_UP_NOT()
+    {
+        m_iUnitUID = 0;
+        m_ucLevel  = 0;
+    }
+};
+SERIALIZE_DEFINE_TAG( KEGS_CHAR_LEVEL_UP_NOT, eTAG_USERCLASS );
+
 // exe PutInto: [iOK][KCompleteQuestInfo][KUpdateUnitInfo] -- the
 // SERV_DAILY_QUEST branch (KCompleteQuestInfo, not bare iQuestID) is on.
 struct KEGS_QUEST_COMPLETE_ACK

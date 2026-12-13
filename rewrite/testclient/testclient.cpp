@@ -882,6 +882,12 @@ static void Test_P4_DungeonRun()
     CHECK( ok, "CONNECT + VERIFY" );
     if( !ok ) { ::close( fd ); return; }
 
+    // Phase 21 (D11-6): park the unit just below the lv2 threshold
+    // (march_exptable: lv2 = 600) BEFORE SELECT caches the level, so the
+    // run's kill/result EXP crosses it and the settlement must fire
+    // EGS_CHAR_LEVEL_UP_NOT. Later phases re-seed exp themselves.
+    P5_SqlExec( "UPDATE units SET exp=590 WHERE nick='Villager1';" );
+
     KEvent ev;
 
     // --- preamble: same entry chain as the P3 village test ---
@@ -1692,6 +1698,26 @@ static void Test_P4_DungeonRun()
                    "UPDATE_UNIT_INFO (gameEnd, unit uid)" );
         }
         else CHECK( false, "UPDATE_UNIT_INFO NOT" );
+
+        // Phase 21 (D11-6): the level rise through the result fires
+        // EGS_CHAR_LEVEL_UP_NOT right after the unit update
+        // (CheckCharLevelUp -> room broadcast; payload = the leveler's
+        // uid/level + base stat + dungeon game stat).
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_CHAR_LEVEL_UP_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_CHAR_LEVEL_UP_NOT lv;
+            ks.Get( lv );
+            ks.EndReading();
+            CHECK( lv.m_iUnitUID == unitUid && lv.m_ucLevel >= 2 &&
+                   lv.m_kBaseStat.m_iBaseHP > 0 &&
+                   lv.m_kGameStat.m_iBaseHP >= lv.m_kBaseStat.m_iBaseHP,
+                   "CHAR_LEVEL_UP_NOT uid/level/base+game stat" );
+        }
+        else CHECK( false, "CHAR_LEVEL_UP_NOT after result" );
     }
 
     // --- result state + success -> room WAIT ---
@@ -1926,6 +1952,25 @@ static long long P5_SqlED( const char* nick )
     }
     sqlite3_close( db );
     return ed;
+}
+
+// Phase 21 (D16-3): scalar COUNT probe -- one prepared statement, first
+// column of the first row (open/prepare/step/close like P5_SqlED).
+static long long P5_SqlCount( const char* sql )
+{
+    sqlite3* db = nullptr;
+    if( sqlite3_open( "elsword.db", &db ) != SQLITE_OK )
+        return -1;
+    long long n = -1;
+    sqlite3_stmt* st = nullptr;
+    if( sqlite3_prepare_v2( db, sql, -1, &st, nullptr ) == SQLITE_OK )
+    {
+        if( sqlite3_step( st ) == SQLITE_ROW )
+            n = sqlite3_column_int64( st, 0 );
+        sqlite3_finalize( st );
+    }
+    sqlite3_close( db );
+    return n;
 }
 
 // Full village-entry preamble (connect -> FIELD_MAP).  Returns fd, or -1.
@@ -2383,6 +2428,30 @@ static void Test_P5_PartyTradePvp()
                 bool okI2 = RecvUntil( fdB, spiB, EGS_TRADE_USER_INFO_NOT, &ev );
                 CHECK( okC1 && okC2 && okI1 && okI2 && tradeUID > 0,
                        "P5b CREATE_TRADE + USER_INFO both sides" );
+            }
+
+            // Phase 21 (D13-3): a LIVE trade session must gate the
+            // enchant path with ERR_ITEM_14 = 652 (Inventory.cpp:3121
+            // trade / personal-shop gate; personal shop is not modelled,
+            // so the m_tradeUID check is the whole gate). The gate fires
+            // before any item lookup -> a zeroed req still hits it.
+            {
+                KEGS_ENCHANT_ITEM_REQ ereq{};
+                bool sent = P5_Send( fdA, spiA, EGS_ENCHANT_ITEM_REQ, ereq );
+                bool got = sent &&
+                           RecvUntil( fdA, spiA, EGS_ENCHANT_ITEM_ACK, &ev );
+                int code = -1;
+                if( got )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_ENCHANT_ITEM_ACK ack;
+                    ks.Get( ack );
+                    ks.EndReading();
+                    code = ack.m_iOK;
+                }
+                CHECK( got && code == 652,
+                       "P5b live trade gates enchant -> ERR_ITEM_14 (652)" );
             }
 
             // --- ED offers (A: 1000->offer100, B: 500->offer50) ---
@@ -4014,11 +4083,22 @@ static void Test_P13_Lifecycle()
                row.m_kItemInfo.m_sEndurance == 10000,
                "P13 repair ACK row endurance" );
         CHECK( edNow() == ed0 - 14400, "P13 repair ED persisted" );
-        // multi-uid: the already-full weapon restores 0 points (no extra
-        // cost) and still comes back in the ACK vec
+        // multi-uid: only rows that actually gain endurance land in the
+        // ACK vec -- the original IncreaseEndurance loop
+        // `if( iEndurance <= 0 ) continue;` (Inventory.cpp:8454) skips
+        // already-full rows, so re-damage W2 and repair {W2, W1(full)}
+        // -> exactly one row back, W2 only, cost charged once.
+        snprintf( b, sizeof( b ),
+                  "UPDATE unit_items SET endurance=4000 WHERE item_uid=%lld;",
+                  (long long)uidW2 );
+        P5_SqlExec( b );
+        const long long ed1 = edNow();
         ok = rep( { uidW2, uidW1 }, a );
-        CHECK( ok && a.m_iOK == 0 && a.m_vecInventorySlotInfo.size() == 2,
-               "P13 repair multi-uid vec==2" );
+        CHECK( ok && a.m_iOK == 0 &&
+               a.m_vecInventorySlotInfo.size() == 1 &&
+               vecFind( a.m_vecInventorySlotInfo, uidW2, row ) &&
+               a.m_iED == ed1 - 14400,
+               "P13 repair multi-uid vec==1 (full row skipped)" );
         // missing uid -> ERR_ITEM_07 (100)
         ok = rep( { 999999999 }, a );
         CHECK( ok && a.m_iOK == 100, "P13 repair missing uid -> 100" );
@@ -5776,6 +5856,21 @@ static void Test_P17_RoomTally()
                "P17 tally counts direct + claim (sum >= 2)" );
     }
 
+    // Phase 21 (D16-3): ground pickup inserts quantity=1 -- BOTH original
+    // GET_ITEM builds hardcode kItemInfo.m_iQuantity = 1
+    // (GSUserRoomCommon.cpp:2693 / :4500), so a PT_QUANTITY templet with
+    // stack cap 100 (e.g. 109945) must land as a single unit. The
+    // inventory was wiped at P17 start, so every surviving row is either
+    // a qty1 30247 fill or one of the two pickups -- none may carry
+    // templet-quantity inflation.
+    {
+        long long bad = P5_SqlCount(
+            "SELECT COUNT(*) FROM unit_items WHERE unit_uid ="
+            " (SELECT unit_uid FROM units WHERE nick='Villager1')"
+            " AND quantity != 1;" );
+        CHECK( bad == 0, "P17 every inventory row is quantity==1 (D16-3)" );
+    }
+
     {
         KEGS_LEAVE_ROOM_REQ lreq{};
         KEvent q;
@@ -6097,6 +6192,469 @@ static void Test_P20_EnchantFidelity()
 }
 
 // ---------------------------------------------------------------------------
+// Phase 21 audit closes:
+//   D16-4 -- DropTable rows whose DropItemList carries ids < 1e6 (small
+//            unary weights) were misclassified as GROUP ids by the old
+//            IsGroupID(id<1000000) test (FindGroup miss -> itemID=-1 ->
+//            never dropped). npc25's d0-fallback row is
+//            DropItemList={90070,60} with no groups: pre-fix it can
+//            never drop, post-fix it drops whenever the [0,100] roulette
+//            lands <=60.
+//   D15-1 -- equipped socket EXP/ED rate pipe. The rate options (54
+//            SocketData rows with expPer/edPer > 0) are data-unreachable
+//            through normal play (kSockOptPool 0/586, kSocketGroup 0
+//            rows, set tiers 0, Items baked 0), so the fixture injects
+//            [60901,13361] (expPer 0.01 neutral / edPer 1.0 dungeonOnly)
+//            into the equipped row's item_socket -- the exact column the
+//            stone-insert flow persists to (SetItemSocket) and the rate
+//            walk reads (r.sockets) -- standing in for a DB-era socketed
+//            item. Exact asserts: EXP socket == (int)(base*0.01f)
+//            (min-1 floor), ED bonus == base (edPer 1.0).
+//   D10-8 -- UC_ONE_CLASS lv48 second-job weapon (2148000, uclass104):
+//            level48 >= useLevel48 passes the level gate, so the reject
+//            isolates CompareUnitClass's ONE_CLASS arm. The positive arm
+//            needs a third-job unit (class-change island) -- unreachable.
+// ---------------------------------------------------------------------------
+static void Test_P21_AuditCloses()
+{
+    printf( "\n[P21] audit closes: D16-4 unary drops, D15-1 rate pipe, "
+            "D10-8 lv48 ONE_CLASS\n" );
+
+    // lv48 seed: kTotalExpByLevel[47] = 21337100 (TotalExpForLevel uses
+    // index level-1). Must precede the SELECT inside P5_EnterField; the
+    // CHAR_LEVEL_UP_NOT only fires on a post-SELECT rise, so no NOT is
+    // pending here (P4 covers the NOT itself).
+    P5_SqlExec( "UPDATE units SET exp=21337100 WHERE nick='Villager1';" );
+
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P21 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P21 field + unit uid" );
+    if( !ok ) { ::close( fd ); return; }
+
+    // ---- D10-8: ONE_CLASS lv48 weapon must NOT equip ------------------
+    {
+        int c = -1, s = -1;
+        KEGS_BUY_ED_ITEM_REQ breq;
+        breq.m_bDebug = true;
+        breq.m_sPeriod = 0;
+        breq.m_mapItem[2148000] = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, breq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P21 D10-8 debug BUY 2148000" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_BUY_ED_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0, "P21 D10-8 BUY ok" );
+            for( const auto& it : ack.m_vecInventorySlotInfo )
+                if( it.m_kItemInfo.m_iItemID == 2148000 )
+                {
+                    c = it.m_cSlotCategory;
+                    s = it.m_sSlotID;
+                }
+        }
+        CHECK( c >= 0 && s >= 0, "P21 D10-8 bought row located" );
+        if( c >= 0 )
+        {
+            KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ mreq;
+            mreq.m_cFromSlotType = (char)c;
+            mreq.m_iFromSlotID = s;
+            mreq.m_cToSlotType = 9;
+            mreq.m_iToSlotID = 9;   // NESI_WEAPON_HAND
+            KEvent q2;
+            q2.SetData( PI_GS_USER, nullptr,
+                        EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, mreq );
+            ok = SendEvent( fd, spi, q2 ) &&
+                 RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK;
+            bool rejected = false;
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK ack;
+                ks.Get( ack );
+                ks.EndReading();
+                // gate failure = reply({}) (empty vec, no NOT follows)
+                rejected = ack.m_vecInventorySlotInfo.empty();
+            }
+            CHECK( ok && rejected,
+                   "P21 D10-8 ONE_CLASS lv48 weapon rejected (empty ACK)" );
+        }
+    }
+
+    // ---- shared dungeon-room entry (P17 pattern: field -> PLAY) -------
+    auto enterRoom = []( int f, SpiType sp ) -> bool {
+        KEvent e2;
+        KEGS_CREATE_TUTORIAL_ROOM_REQ creq{};
+        creq.m_RoomInfo.m_RoomType = 1;
+        creq.m_RoomInfo.m_iDungeonID = 30040;
+        creq.m_RoomInfo.m_DifficultyLevel = 0;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, creq );
+        bool o = SendEvent( f, sp, q ) &&
+                 RecvUntil( f, sp, EGS_CREATE_TUTORIAL_ROOM_ACK, &e2 );
+        if( !o ) return false;
+        KEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ r1{};
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ, r1 );
+        o = SendEvent( f, sp, q ) &&
+            RecvUntil( f, sp, EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK, &e2 );
+        if( !o ) return false;
+        int diff = 0;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_CHANGE_DUNGEON_DIFFICULTY_REQ, diff );
+        o = SendEvent( f, sp, q ) &&
+            RecvUntil( f, sp, EGS_CHANGE_DUNGEON_DIFFICULTY_ACK, &e2 ) &&
+            RecvEvent( f, sp, e2 ) &&
+            e2.m_usEventID == EGS_CHANGE_DUNGEON_DIFFICULTY_NOT;
+        if( !o ) return false;
+        KEGS_CHANGE_READY_REQ r2;
+        r2.m_bReady = true;
+        q.SetData( PI_GS_USER, nullptr, EGS_CHANGE_READY_REQ, r2 );
+        o = SendEvent( f, sp, q ) &&
+            RecvUntil( f, sp, EGS_CHANGE_READY_ACK, &e2 ) &&
+            RecvEvent( f, sp, e2 ) &&
+            e2.m_usEventID == EGS_CHANGE_READY_NOT;
+        if( !o ) return false;
+        KEGS_STATE_CHANGE_GAME_START_REQ g{};
+        g.m_sWorldID = 63;
+        g.m_iDungeonID = 30040;
+        q.SetData( PI_GS_USER, nullptr,
+                   EGS_STATE_CHANGE_GAME_START_REQ, g );
+        o = SendEvent( f, sp, q ) &&
+            RecvUntil( f, sp, EGS_STATE_CHANGE_GAME_START_ACK, &e2 ) &&
+            RecvEvent( f, sp, e2 ) &&
+            e2.m_usEventID == EGS_STATE_CHANGE_GAME_START_NOT;
+        if( !o ) return false;
+        KEGS_GAME_LOADING_REQ lg;
+        lg.m_iLoadingProgress = 100;
+        lg.m_iUnitLevel = 48;
+        q.SetData( PI_GS_USER, nullptr, EGS_GAME_LOADING_REQ, lg );
+        o = SendEvent( f, sp, q ) &&
+            RecvUntil( f, sp, EGS_GAME_LOADING_ACK, &e2 ) &&
+            RecvUntil( f, sp, EGS_PLAY_START_NOT, &e2 );
+        return o;
+    };
+
+    // spawn + die one npc; returns the DIE_NOT event (EXP list inside)
+    auto spawnDie = []( int f, SpiType sp, int npcId, int level,
+                        KEvent& dieNot, bool* got ) -> bool {
+        *got = false;
+        KEvent e2;
+        KEGS_NPC_UNIT_CREATE_REQ nreq{};
+        KNPCUnitReq one{};
+        one.m_NPCID = npcId;
+        one.m_Level = level;
+        one.m_bActive = true;
+        nreq.m_vecNPCUnitReq.push_back( one );
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_CREATE_REQ, nreq );
+        if( !( SendEvent( f, sp, q ) &&
+               RecvUntil( f, sp, EGS_NPC_UNIT_CREATE_ACK, &e2 ) &&
+               RecvEvent( f, sp, e2 ) &&
+               e2.m_usEventID == EGS_NPC_UNIT_CREATE_NOT ) )
+            return false;
+        KSerializer ks;
+        ks.BeginReading( &e2.m_kbuff );
+        KEGS_NPC_UNIT_CREATE_NOT np;
+        ks.Get( np );
+        ks.EndReading();
+        if( np.m_vecNPCUnitAck.empty() ||
+            np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID <= 0 )
+            return false;
+        KEGS_NPC_UNIT_DIE_REQ dreq{};
+        dreq.m_nDieNPCUID =
+            (int)np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID;
+        q.SetData( PI_GS_USER, nullptr, EGS_NPC_UNIT_DIE_REQ, dreq );
+        if( !( SendEvent( f, sp, q ) &&
+               RecvUntil( f, sp, EGS_NPC_UNIT_DIE_ACK, &e2 ) &&
+               RecvEvent( f, sp, e2 ) &&
+               e2.m_usEventID == EGS_NPC_UNIT_DIE_NOT ) )
+            return false;
+        dieNot = e2;
+        *got = true;
+        return true;
+    };
+
+    auto leaveRoom = []( int f, SpiType sp ) -> bool {
+        KEvent e2;
+        KEGS_LEAVE_ROOM_REQ lreq{};
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_LEAVE_ROOM_REQ, lreq );
+        return SendEvent( f, sp, q ) &&
+               RecvUntil( f, sp, EGS_LEAVE_ROOM_ACK, &e2 );
+    };
+
+    // ---- session 1: rate-pipe dormant (baseline) ----------------------
+    ok = enterRoom( fd, spi );
+    CHECK( ok, "P21 session1 room PLAY" );
+    if( ok )
+    {
+        // D16-4: drop the [0,100] roulette shortens blanks; use a 1s
+        // recv timeout for the bounded DROP wait (restore to 5s after).
+        {
+            struct timeval tv1{ 1, 0 };
+            ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv1,
+                          sizeof( tv1 ) );
+        }
+        bool found = false;
+        for( int i = 0; i < 16 && !found; ++i )
+        {
+            KEvent dn;
+            bool got = false;
+            if( !spawnDie( fd, spi, 25, 1, dn, &got ) || !got )
+            {
+                CHECK( false, "P21 D16-4 npc25 create/die" );
+                break;
+            }
+            // blank rolls emit no DROP_ITEM_NOT at all -> bounded wait
+            KEvent de;
+            if( RecvUntil( fd, spi, EGS_DROP_ITEM_NOT, &de ) )
+            {
+                KSerializer ks;
+                ks.BeginReading( &de.m_kbuff );
+                KEGS_DROP_ITEM_NOT dp;
+                ks.Get( dp );
+                ks.EndReading();
+                for( const auto& d : dp.m_DropItemDataList )
+                    if( d.m_iItemID == 90070 )
+                        found = true;
+            }
+        }
+        {
+            struct timeval tv5{ 5, 0 };
+            ::setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &tv5,
+                          sizeof( tv5 ) );
+        }
+        CHECK( found,
+               "P21 D16-4 small-unary item dropped (npc25 -> 90070)" );
+
+        // D15-1 baseline: no rate option equipped -> socket EXP == 0
+        // (npc21 at level 47 keeps the level gap <= 3, lb=1; base EXP
+        // > 0 proves the grant ran at all).
+        {
+            KEvent dn;
+            bool got = false;
+            if( spawnDie( fd, spi, 21, 47, dn, &got ) && got )
+            {
+                KSerializer ks;
+                ks.BeginReading( &dn.m_kbuff );
+                KEGS_NPC_UNIT_DIE_NOT n;
+                ks.Get( n );
+                ks.EndReading();
+                auto it = n.m_EXPList.find( (UidType)uid );
+                CHECK( it != n.m_EXPList.end() &&
+                       it->second.m_iEXP > 0 &&
+                       it->second.m_iSocketOptEXP == 0,
+                       "P21 D15-1 baseline socket EXP == 0" );
+            }
+            else
+                CHECK( false, "P21 D15-1 baseline kill" );
+        }
+        // the baseline kill's DROP_ITEM_NOT (if any) is still queued --
+        // LEAVE_ROOM's RecvUntil skips it.
+        ok = leaveRoom( fd, spi );
+        CHECK( ok, "P21 LEAVE_ROOM after baseline" );
+    }
+
+    // ---- D15-1 fixture: fresh weapon + injected rate options ----------
+    {
+        P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid ="
+                    " (SELECT unit_uid FROM units WHERE nick='Villager1');" );
+        int c = -1, s = -1;
+        KEGS_BUY_ED_ITEM_REQ breq;
+        breq.m_bDebug = true;
+        breq.m_sPeriod = 0;
+        breq.m_mapItem[10040201] = 1;
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, breq );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P21 D15-1 debug BUY 10040201" );
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_BUY_ED_ITEM_ACK ack;
+            ks.Get( ack );
+            ks.EndReading();
+            CHECK( ack.m_iOK == 0, "P21 D15-1 BUY ok" );
+            for( const auto& it : ack.m_vecInventorySlotInfo )
+                if( it.m_kItemInfo.m_iItemID == 10040201 )
+                {
+                    c = it.m_cSlotCategory;
+                    s = it.m_sSlotID;
+                }
+        }
+        CHECK( c >= 0 && s >= 0, "P21 D15-1 bought row located" );
+        if( c >= 0 )
+        {
+            KEGS_CHANGE_INVENTORY_SLOT_ITEM_REQ mreq;
+            mreq.m_cFromSlotType = (char)c;
+            mreq.m_iFromSlotID = s;
+            mreq.m_cToSlotType = 9;
+            mreq.m_iToSlotID = 9;   // NESI_WEAPON_HAND
+            KEvent q2;
+            q2.SetData( PI_GS_USER, nullptr,
+                        EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ, mreq );
+            ok = SendEvent( fd, spi, q2 ) &&
+                 RecvEvent( fd, spi, ev ) &&
+                 ev.m_usEventID == EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK;
+            bool moved = false;
+            if( ok )
+            {
+                KSerializer ks;
+                ks.BeginReading( &ev.m_kbuff );
+                KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK ack;
+                ks.Get( ack );
+                ks.EndReading();
+                moved = ack.m_vecInventorySlotInfo.size() == 2;
+            }
+            CHECK( moved, "P21 D15-1 weapon equipped to (9,9)" );
+        }
+        // inject the two rate options into the EQUIPPED row's item_socket
+        // BEFORE the session-2 join (FillRoomUserStat caches
+        // m_bonusExpRate/m_bonusEdRate at join time).
+        {
+            char sql[512];
+            snprintf( sql, sizeof( sql ),
+                      "UPDATE unit_items SET item_socket='[60901,13361]'"
+                      " WHERE unit_uid=%lld AND item_id=10040201"
+                      " AND slot_category=9;",
+                      (long long)uid );
+            ok = P5_SqlExec( sql );
+            long long n = P5_SqlCount(
+                "SELECT COUNT(*) FROM unit_items WHERE unit_uid ="
+                " (SELECT unit_uid FROM units WHERE nick='Villager1')"
+                " AND item_id=10040201 AND slot_category=9"
+                " AND item_socket='[60901,13361]';" );
+            CHECK( ok && n == 1, "P21 D15-1 rate options injected" );
+        }
+        ::close( fd );
+        fd = -1;
+    }
+
+    // ---- session 2: rate pipe active ----------------------------------
+    {
+        SpiType spi2 = 0;
+        int64_t uid2 = 0;
+        fd = P5_EnterField( "phase2user", "s3cret!", "Villager1",
+                            spi2, uid2 );
+        if( fd < 0 ) { CHECK( false, "P21 session2 enter field" ); return; }
+        ok = uid2 > 0 && enterRoom( fd, spi2 );
+        CHECK( ok, "P21 session2 room PLAY" );
+        if( ok )
+        {
+            bool expOk = false, edOk = false;
+            for( int i = 0; i < 4 && !( expOk && edOk ); ++i )
+            {
+                KEvent dn;
+                bool got = false;
+                if( !spawnDie( fd, spi2, 21, 47, dn, &got ) || !got )
+                {
+                    CHECK( false, "P21 D15-1 rate kill" );
+                    break;
+                }
+                if( !expOk )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &dn.m_kbuff );
+                    KEGS_NPC_UNIT_DIE_NOT n;
+                    ks.Get( n );
+                    ks.EndReading();
+                    auto it = n.m_EXPList.find( (UidType)uid2 );
+                    if( it != n.m_EXPList.end() && it->second.m_iEXP > 0 )
+                    {
+                        // sockExp = (int)(iEXP * 0.01f), min-1 floor when
+                        // the product rounds to 0 (lb=1 at gap<=3)
+                        int want = (int)( it->second.m_iEXP * 0.01f );
+                        if( want == 0 ) want = 1;
+                        if( it->second.m_iSocketOptEXP == want )
+                            expOk = true;
+                    }
+                }
+                if( !edOk )
+                {
+                    KEvent de;
+                    if( RecvUntil( fd, spi2, EGS_DROP_ITEM_NOT, &de ) )
+                    {
+                        KSerializer ks;
+                        ks.BeginReading( &de.m_kbuff );
+                        KEGS_DROP_ITEM_NOT dp;
+                        ks.Get( dp );
+                        ks.EndReading();
+                        for( const auto& d : dp.m_DropItemDataList )
+                        {
+                            if( d.m_iItemID != 127000 &&
+                                d.m_iItemID != 127010 &&
+                                d.m_iItemID != 127020 )
+                                continue;
+                            KEGS_GET_ITEM_REQ greq{};
+                            greq.m_iDropItemUID = d.m_iDropItemUID;
+                            greq.m_kItemInfo.m_iItemID = d.m_iItemID;
+                            KEvent q;
+                            q.SetData( PI_GS_USER, nullptr,
+                                       EGS_GET_ITEM_REQ, greq );
+                            if( !( SendEvent( fd, spi2, q ) &&
+                                   RecvUntil( fd, spi2,
+                                              EGS_GET_ITEM_ACK, &de ) ) )
+                                continue;
+                            {
+                                KSerializer k2;
+                                k2.BeginReading( &de.m_kbuff );
+                                KPacketOK ack;
+                                k2.Get( ack );
+                                k2.EndReading();
+                                if( ack.m_iOK != 0 ) continue;
+                            }
+                            if( !( RecvUntil( fd, spi2,
+                                              EGS_GET_ITEM_NOT, &de ) ) )
+                                continue;
+                            KSerializer k3;
+                            k3.BeginReading( &de.m_kbuff );
+                            KEGS_GET_ITEM_NOT np;
+                            k3.Get( np );
+                            k3.EndReading();
+                            auto e = np.m_mapGetED.find( (UidType)uid2 );
+                            if( e != np.m_mapGetED.end() &&
+                                e->second.m_iED > 0 &&
+                                e->second.m_iBonusED == e->second.m_iED )
+                                edOk = true;
+                            break;   // one coin per drop list is enough
+                        }
+                    }
+                }
+            }
+            CHECK( expOk,
+                   "P21 D15-1 socket EXP rate applied "
+                   "(m_iSocketOptEXP == (int)(base*0.01f))" );
+            CHECK( edOk,
+                   "P21 D15-1 socket ED rate applied "
+                   "(bonus == base, edPer 1.0)" );
+            ok = leaveRoom( fd, spi2 );
+            CHECK( ok, "P21 LEAVE_ROOM after rate kills" );
+        }
+        ::close( fd );
+    }
+
+    // cleanup the injected fixture row (later runs re-seed from scratch)
+    P5_SqlExec( "UPDATE unit_items SET item_socket='[]' WHERE unit_uid ="
+                " (SELECT unit_uid FROM units WHERE nick='Villager1')"
+                " AND item_id=10040201;" );
+    printf( "[P21] done\n" );
+}
+
+// ---------------------------------------------------------------------------
 // Phase 7: ChannelServer (ECH_*) -- separate listen port, same handshake.
 // ChannelUser flow: VERIFY (S_INIT) -> GET_CHANNEL_LIST ACK+NOT ->
 // GET_SERVERGROUP_LIST ACK+NOT -> DISCONNECT id-only ACK, plus the S_INIT
@@ -6314,13 +6872,17 @@ int main( int argc, char** argv )
     // Test_P11_Stat)
     Test_P20_EnchantFidelity();
 
+    // Phase 21 audit closes (D13-3 trade gate652 in P5b, D16-3 qty==1 in
+    // P17, D16-4/D15-1/D10-8 here)
+    Test_P21_AuditCloses();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17+18+20 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17+18+20+21 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

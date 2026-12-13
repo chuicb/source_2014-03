@@ -69,6 +69,8 @@ A1_STRUCTS = [
     'KEGS_GET_ITEM_TEMP_INVENTORY_NOT',
     'KEGS_GET_TEMP_ITEM_REQ', 'KEGS_GET_TEMP_ITEM_ACK',
     'KEGS_DELETE_TEMP_ITEM_REQ', 'KEGS_DELETE_TEMP_ITEM_ACK',
+    # Phase 21: level-up stat refresh NOT (ClientPacket.h:5390, cpp:7896)
+    'KEGS_CHAR_LEVEL_UP_NOT',
 ]
 
 # Manually triaged mismatches (2026-12-11 full-surface run). Every entry

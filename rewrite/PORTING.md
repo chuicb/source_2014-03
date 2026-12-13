@@ -2155,3 +2155,114 @@ e2e / e2e:p5 / e2e:field / build 全綠。
 
 **驗收**：testclient×2 皆0 FAIL、PASS `…+18+20`；a1 **59/0**；
 tsc / golden / art / e2e / e2e:p5 / e2e:field / build 全 exit0。
+
+## Phase 21（audit 終局：D5/D11-6/D15-1/D16-3/D16-4/D10-8/D13-3＋RepairItem 尾隙），2026-12-11
+
+背景：四類盤點（未知／疑慮／硬編碼／缺失未實作）交叉確認後，把所有仍開放的
+D-item 收斂成終局分類（**實作＋測試／有據關閉／鎖定孤島／文件化不可驗**），
+補上 Phase 20 遺留的實作與測試，並全讀此前未讀的原版 `RepairItem` 門序。
+
+### 本 phase 實作（server）
+
+- **D5 EXP 三因子**：NPC_DIE grant 改 `iEXP=(int)(NpcExp×contrib×tf×lb)`，
+  contrib=clamp(Σdmg/maxHP,1,1.5)/live；`NPC_EXP_RATE` data-dead 註記（gen
+  未產該欄→恆0，慣例同 `NPC_DROP_RATE`）。取代 Phase9「維持 Phase4b 近似」
+  的舊分歧（P4b 場景 tf=1/lb=1/contrib=1 → 期望值不變）。
+- **D11-6 `KEGS_CHAR_LEVEL_UP_NOT`**：wire8 struct＋PUT/GET（序＝
+  ClientPacket.cpp:7896：unitUID,level,base5,gameStat；wire headers 無
+  `UCHAR` → `unsigned char`，同 wire4.h:217）。SELECT init
+  `m_notifiedLevel=m_charLevel`；**fire＝`BroadcastToRoom(RESULT_DATA)` 之後、
+  per-user `UPDATE_UNIT_INFO` 迴圈內 `u->SendEvent(out)` 之後**（原版
+  GSUserDungeon:841 於結果套用後）：`m_charLevel > m_notifiedLevel` →
+  uid/level/`GetUnitStat`→base5 欄/`FillRoomUserStat(1,0)`→gameStat →
+  `BroadcastToRoom` → 推進 `m_notifiedLevel`＋stderr log。out-of-room 上升
+  ＝D14-1 孤島不可達（已註）；a1 `A1_STRUCTS` 手動收錄新 struct。
+- **D15-1 socket rate**：session.h `m_bonusExpRate/m_bonusEdRate`；
+  `EquippedBonusRates(bIsDungeon,…)`＝ST_E_EQUIP 行（periodType1 且
+  endurance≤0／enchant<0／`m_charLevel<useLevel` skip）→
+  `TempletSocketsP12`＋`row.sockets`（＝**item_socket col10**，stone-insert
+  `SetItemSocket` 持久化同一欄）→ `FindSocketData`（dungeonOnly/pvpOnly
+  filter、`expPer/edPer>0` 才加）＋set 段 `FindSetTier` 同法；
+  `FillRoomUserStat` roomType==1 填否則清零（ui 三點 >0 才寫
+  `m_mapBonusRate[BT_SOCKET_OPT_EXP_RATE|ED_RATE]`，wire4 KRoomUserInfo 無
+  AddBonusRate 欄→直接寫 map）。EXP grant：`sockExp=(int)(iEXP×r)`、
+  `sockParty=(int)(bonus×r)`、min-1（`optBonus&&sum==0&&lb>0`）、
+  `m_rewardEXP+=iEXP+sockExp`；ED pickup：socket 先
+  （`sock=(int)(ed×rate)`、`rate>0&&sock==0→1`）party/diff 後，寫
+  `mapGetED{m_iED=ground, m_iBonusED=bonus}`。
+  - **data-dead 實證（正常玩法不可達）**：rate SocketData 共 **54 筆**
+    （expPer/edPer>0；中性 exp 系列 60901..、dungeonOnly ed 系列
+    20201..13361）——取得管道全滅：`kSockOptPool` 0/586、`kSocketGroup`
+    0 列、phase15 set tiers 0、`Items` baked 0（1390 列掃）。stone→option
+    彩池（`kSocketRandom`/`kSocketGroup`，enchant0 可達段）零 rate。
+    → 玩家恆 rate=0；測試以 SQL fixture 注入 `[60901,13361]` 進
+    equipped `item_socket`（＝stone-insert 同欄）模擬 DB 期帶洞裝備。
+- **D16-3 pickup quantity**：全讀原版 → **兩條 GET_ITEM 建列路徑硬編
+  `kItemInfo.m_iQuantity = 1`**（GSUserRoomCommon.cpp:2693 非 event／:4500
+  EGB_TIME_ENCHANT 分支；`InsertItem` 只驗 `0<qty≤templet.m_Quantity`）→
+  我方 `quantity=1` **忠實**（PORTING 舊註「硬編碼 QUANTITY →
+  templet.quantity」前提為誤，本章修正）。`GetEnduranceToRestore`
+  （InventoryItem.cpp:611）＝delta 佐證。
+- **D16-4 unary drop**：舊 `IsGroupID(id<1000000)` 把5位 item id 誤判成
+  group → `FindGroup` miss → `itemID=-1` 恆不掉；改 row 內 **groupIds
+  set**（行內解析 `DropItemList`/`DropGroupList`，2128 rows 中 **1053**
+  列含 <1e6 unary）。phase9 生成的 `IsGroupID` 保留但 session 不再引用。
+- **D10-8 / D13-3**：無碼差（P10 `CompareUnitClassP10` ONE_CLASS 閘、
+  session 多點 `m_tradeUID→652` 已在）——補測試（見下）。
+- **RepairItem（Inventory.cpp:8347）門序全讀**：per-uid templet NULL→false、
+  `_JIF(PT_ENDURANCE)`、cost=Σ`(int)(m_RepairED×GetEnduranceToRestore)`
+  → `GetRepairItemDiscount`+title+buffs（title/global-buff＝孤島 D13-6 恆0）
+  clamp≤1 → `cost×(1−discount)` floor0 → ED 檢查→false → APoint/VP 恆0
+  （iRequiredVP 從未累積）→ IncreaseEndurance loop。我方序一致；**尾隙修正**
+  ＝`vecUpdated` 只收實際回復列（原 `if(iEndurance<=0) continue;`
+  :8454）——P13 舊期望「full row 仍回 vec」係照我方舊行為寫錯，改為
+  vec==1（重傷 W2 再修 {W2,W1} → 只回 W2、只扣一次費）。
+
+### 測試（testclient，PASS 尾行 `+21`）
+
+- **D11-6**：`Test_P4_DungeonRun` VERIFY 後播 `exp=590`（lv2=600 下方、
+  SELECT 前播→notified=1）→ run 跨級 → UPDATE_UNIT_INFO 斷言塊後
+  `RecvEvent → EGS_CHAR_LEVEL_UP_NOT`（uid==unitUid、level≥2、baseHP>0、
+  gameStat≥base）；server log `CHAR_LEVEL_UP_NOT uid=1 lv=2`。
+- **D13-3**：P5b `CREATE_TRADE` 成立後 live trade 中送 `EGS_ENCHANT_ITEM_REQ`
+  （zeroed req，gate 在 item lookup 前）→ ACK **652**（ERR_ITEM_14，
+  NetError:657 line−5）。
+- **D16-3**：P17 claim 後全背包 `SELECT COUNT(*) … quantity!=1` ==0
+  （inventory 於 P17 起點已 wipe，殘列全是 qty1 fill＋兩次 pickup）。
+- **D16-4**：P21 npc25（d0 fallback 列 `DropItemList={90070,60}`、無
+  groups；30040 無 exact 列→`FindMonsterDrop` fallback d0）最多 **16 殺**
+  （blank roll 無 DROP_ITEM_NOT → 1s SO_RCVTIMEO 界等待，跑完還原 5s）
+  → 至少一次 DROP 含 **90070**（修前 0%、修後單殺60% → P(fail)=0.4^16）。
+- **D15-1**（P21 集段）：**baseline 段**（rate=0）殺 npc21 lv47 →
+  `m_iEXP>0 && m_iSocketOptEXP==0`；SQL 注入 `[60901,13361]` 進
+  equipped item_socket（**注入在 join 前**——`FillRoomUserStat` 於 join
+  快取 rate）→ **rate 段**新連線入房殺 npc21 lv47：
+  `m_iSocketOptEXP == (int)(m_iEXP×0.01f)`（min-1 floor）＋ coin
+  `GET_ITEM_NOT.mapGetED[uid].m_iBonusED == m_iED`（edPer=1.0 精確，
+  solo party=0）。收尾還原 `item_socket='[]'`。
+- **D10-8**：seed `exp=21337100`（`kTotalExpByLevel[47]`，TotalExpForLevel
+  ＝index level−1）→ P5_EnterField 內 SELECT 過48（RecvUntil 跳過任何 NOT）
+  → debug BUY **2148000**（useLevel48、uclass104、cond=ONE_CLASS）→
+  equip (9,9) → **空 ACK 拒絕**（level48==useLevel 過級閘 → 唯一剩
+  `CompareUnitClass` ONE_CLASS：`{unitClass2,down,base}={2}` vs 104）。
+  **正臂**需三轉單位（104/105/113）＝class-change 孤島 → 不可達（文件化）。
+
+### D-item 終局分類（master，盤點基線全覆蓋）
+
+| 終局 | D-items |
+|---|---|
+| **實作＋測試（本 phase 收）** | **D5**（EXP 三因子）、**D11-6**（CHAR_LEVEL_UP_NOT）、**D15-1**（socket rate，＋data-dead 註記）、**D16-3**（quantity=1 忠實）、**D16-4**（groupIds 修復）、**D10-8**（ONE_CLASS reject 測試；positive=孤島）、**D13-3**（trade gate 652 測試） |
+| **先前 phase 已實作＋測試（勿重開）** | D6（fashion/PC 分類→P15）、D7（buy space 閘→P16；PricePvPPoint 未抽欄維持）、D8（tally→P17）、D9/D9a/D9b（→P19）、D10-1（裝備 stat→P11）、D11-2/D12-1（set→P15）、**D11-3**（enchant rate→P20）、**D13-7**（seal 596→P20）、**D13-2**（IsEnchantEvent verified-dead→P20）、D13-9（restore scroll→P14）、D14-6（item_state→P18）、D15-2（SetMaxLevel data-dead→P17）、D16-1/D16-2（claim/買斷原子性→P16 我方較嚴）、D3-temp（slot-full→P16） |
+| **有據關閉（等價/data-dead/flag 缺席）** | D1-StartSpirit（SpiritTable 行不在源 repo）、D1-quest drops／D2-event drops（無 QuestData.lua；quest drops 不做已註）、D2-SP（無 NewSkillTempletVer2）、D3-spirit 經濟（tutorial 免 spirit）、D4-RNG（rand vs minstd 分佈同序列異）、D4-class5–9 起始 skill、D5-GET_SKILL197、D6-passive/unseal/resStone、Phase4 skills D1–D6（無 SkillTemplet）、D10-3/4/5/6（等價/未用路徑）、D10-7（exe:1296782 m_RoomType=1）、D11-5b（Multiply 全空）、D11-7（auth-gated＋無 Valentine 條目）、D11-8（base＝TW/StatTable 同源 4198 條；A/B/C=HK 假設留註）、D11-9（LIF 缺列→log-free continue）、D12-2（appraise 恆空）、D12-4（pet aura 孤島）、D12-5（enchant0→rate1、lock pass）、D12-6（level-linked 無 fixture）、D12-7/D13-8（GM cheat 恆拒16）、D13-1（zeroed≡預設）、D13-4（abuser flag OFF）、D13-5（時序分歧狀態等價）、D13-6（折扣孤島：title/buff 恆0）、D14-4/5、D16-1/2 之外的 D16 已列上、D2/AttribNpc（無30040）、D4-stat（統計等價） |
+| **鎖定孤島（僅文件化，不實作）** | guild/cash/post/wedding/square/battlefield/messenger/pet/riding/pshop/admin/second-PW＝鎖定不實作；D10-2（SQUARE NOT/titleID0）、D11-4（title/pet/skill/guild stat=0）、D12-3（EXPAND material 未讀）、D14-1/2（out-of-room CHAR_LEVEL_UP、event kill 等）、D14-3（battlefield/henir 正測不可達）、D13-6 折扣 title/buff 段、D13-9 之外的 restore event |
+| **文件化不可驗（測試面）** | D10-8 positive arm（三轉單位）、D12-7/D13-8 GM 正測、D11-7 Valentine 正測、quest13 drop 源（無 QuestData）、RNG 序列（rand vs minstd42）、`PricePvPPoint` 閘（templet 未抽欄）、A1 dispatch-gap ~90 孤島 stub（Tier A–F 分類已鎖） |
+
+（各 D-item 的原版行號與推理見其歸屬 phase 章；本表為終局狀態。）
+
+### 驗收
+
+testclient ×4（run3–7 交替）全 **0 FAIL**、PASS 尾行
+`…+18+20+21`（run 683/675/671/679/673——差值＝P9 per-coin 條件斷言數）；
+a1 **60/0**（含 `KEGS_CHAR_LEVEL_UP_NOT`）；`tsc / golden / art / e2e /
+e2e:p5 / e2e:field / build` 全 exit0；server repo-root 重起後
+`CHAR_LEVEL_UP_NOT uid=1 lv=2` log 實證。

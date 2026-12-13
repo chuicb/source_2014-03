@@ -142,6 +142,8 @@ private:
     // (GetEquippedStat -> CalculateDungeon/PvpUnitStat dispatch).
     bool GetEquippedAddStat( UnitDB::StatRow& add, bool bIsDungeon );
     void FillRoomUserStat( KStat& out, int roomType, int pvpChannelClass );
+    // D15-1: socket/set option EXP% + ED% sums (GetEquippedItemBonusRate)
+    void EquippedBonusRates( bool bIsDungeon, float& expRate, float& edRate );
     void HandleStateChangeField( KEvent& ev );          // GSUserField.cpp:42
     void HandleFieldLoadingComplete( KEvent& ev );      // GSUserField.cpp:395
 
@@ -286,6 +288,15 @@ private:
     int             m_roomSlot = -1;
     int             m_lastLoadingState = 0;   // room FSM echo bookkeeping
     int             m_charLevel = 1;          // SELECT_UNIT (KRoomUserInfo)
+    // D15-1: GetEquippedItemBonusRate snapshot (BT_SOCKET_OPT_EXP/ED_RATE)
+    // filled by FillRoomUserStat's dungeon path, applied at the EXP/ED
+    // grants (AddDungeonRewardEXP/ED).
+    float           m_bonusExpRate = 0.0f;
+    float           m_bonusEdRate = 0.0f;
+    // D11-6: last level announced via EGS_CHAR_LEVEL_UP_NOT -- mirrors
+    // KGSUser::m_ucLevel, which CheckCharLevelUp only advances when the
+    // NOT fires (dungeon result / level-up item).
+    int             m_notifiedLevel = 0;
 
     // ---- Phase 4b dungeon-settlement state (per room-user) ---------------
     // Final client report (EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ replaces the

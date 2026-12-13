@@ -201,6 +201,25 @@ SERIALIZE_DEFINE_GET( KEGS_UPDATE_UNIT_INFO_NOT, obj, ks )
     ;
 }
 
+// ClientPacket.cpp:7896 -- [unitUID][level][baseStat][gameStat]
+// (SERV_ELESIS_UPDATE_EVENT off -> no m_iNoteViewCount tail).
+SERIALIZE_DEFINE_PUT( KEGS_CHAR_LEVEL_UP_NOT, obj, ks )
+{
+    return ks.Put( obj. m_iUnitUID )
+        && ks.Put( obj. m_ucLevel )
+        && ks.Put( obj. m_kBaseStat )
+        && ks.Put( obj. m_kGameStat )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_CHAR_LEVEL_UP_NOT, obj, ks )
+{
+    return ks.Get( obj. m_iUnitUID )
+        && ks.Get( obj. m_ucLevel )
+        && ks.Get( obj. m_kBaseStat )
+        && ks.Get( obj. m_kGameStat )
+    ;
+}
+
 SERIALIZE_DEFINE_PUT( KEGS_QUEST_COMPLETE_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )
