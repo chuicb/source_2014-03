@@ -19,6 +19,7 @@
 #include "phase13_data.h" // Phase 13: enchant tables (gen_phase13)
 #include "phase14_data.h" // Phase 14: identify/rsg/cube tables (gen_phase14)
 #include "phase15_data.h" // Phase 15: set bonus tiers (gen_phase15)
+#include "lottery_rng.h"  // Phase 22: boost minstd42 + uniform_real(0,100)
 #include "party.h"
 #include "trade.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
@@ -786,8 +787,9 @@ bool Session::TryA1StubAck( const KEvent& ev )
         // PrepareBuy: templet gate (ERR_BUY_ED_ITEM_05=151), npc-sell gate
         // (IsNpcSellEDItem -> 06=895, seller=0 skips it), price<0 -> 05,
         // total=price*qty, ED short -> 05, insert each (flat unit_items),
-        // ED -= total. Deviations: no debug-ED cheat, no slot caps,
-        // DBE_BUY_ED_ITEM_REQ is synchronous (PORTING Phase 9).
+        // ED -= total. Deviations: no debug-ED cheat, DBE_BUY_ED_ITEM_REQ
+        // is synchronous (PORTING Phase 9); slot caps + space gate landed
+        // Phase 16 (IsEnoughSpaceP16 spends BaseSlotSize - occupied).
         KSerializer ks;
         ks.BeginReading( &ev.m_kbuff );
         KEGS_BUY_ED_ITEM_REQ req{};
@@ -4759,8 +4761,11 @@ void Session::HandleNpcUnitCreate( KEvent& ev )
 // ≤100, roulette uniform[0,100] walking cases in ascending-id order
 // (std::map iteration), a roll past the total -> CASE_BLANK;
 // AddMultiProbRate scales every case but caps the scaled total at 100
-// (Lottery.cpp:281). RNG = rand() instead of boost minstd(seed 42) --
-// distribution identical, sequence differs (PORTING Phase 9 deviation).
+// (Lottery.cpp:281). AddCase merges duplicate ids into the first case and
+// still adds the probability to the total (Lottery.cpp:64-78) -- LotAdd
+// matches. RNG upgraded in Phase 22: the roulette is now the boost-1.55.0
+// minstd_rand(42) + uniform_real(0,100) sequence (lottery_rng.h), i.e. the
+// original generator() draw-for-draw -- tools/lottery_golden.cpp pins it.
 namespace {
 struct Lot
 {
@@ -4785,8 +4790,10 @@ inline void LotRate( Lot& l, double rate )
 }
 inline int LotDecide( const Lot& l )
 {
-    if( l.total <= 0.0 ) return -1;
-    const double r = (double)rand() / (double)RAND_MAX * 100.0;
+    // Original Decision() has no empty/zero guard: the walk itself yields
+    // CASE_BLANK (and a zero-total lot with roulette == 0.0 returns its
+    // first case, edge kept).
+    const double r = LotteryRng::Uniform0to100();
     double acc = 0.0;
     for( const auto& cs : l.c )
     {
@@ -5426,7 +5433,9 @@ void Session::HandleGetItem( KEvent& ev )
                      (unsigned long long)m_id, d->itemID );
         }
     }
-    // KERM_GET_ITEM_COMPLETE_NOT (result-screen line) deferred -- PORTING.
+    // KERM_GET_ITEM_COMPLETE_NOT (GS->CnRoom internal, PORTING D8a): the
+    // single-process port collapses it into TallyPickedP17 (Phase 17) --
+    // no packet exists between our GS and room layers.
 }
 
 // ---------------------------------------------------------------------------
@@ -5630,8 +5639,9 @@ bool Session::AddTempItemP16( int itemID, char enchant,
 // original size-0 check (no share inventory), personal-shop block skipped
 // (empty list), quickslot cooltime bookkeeping skipped (that branch has no
 // fail path), broken/sealed checks reduce to enchant<0 / seal=0 (our rows
-// never carry those states), SQUARE NOT + equipped-title id0 + equip-stat
-// bonuses (GetEquippedStat) deferred -- PORTING Phase 10.
+// never carry those states), SQUARE NOT + equipped-title id0 remain the
+// D10-2 locked island; equip-stat bonuses are applied at room fill via
+// EquippedBonusRates since Phase 11.
 namespace {
 
 KInventoryItemInfo InvSlotFromRow( const UnitDB::ItemRow& r )

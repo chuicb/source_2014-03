@@ -1450,7 +1450,9 @@ GSUserInventory.cpp:3523 gate 鏈 → Inventory.cpp:13743 `SocketItem`
   `ScriptData/ItemTemplet.xlsx` `SetItem` sheet，公開 kom 源皆無）。
 - **D12-2** appraise/identify 鏈 → `m_vecRandomSocket` 恆空、§8a no-op；
   cash-avatar `ItemTypeSocketList`。
-- **D12-3** EXPAND（EGS_SOCKET_EXPAND_ITEM；material 段 11050+ 未讀）。
+- **D12-3** EXPAND（EGS_SOCKET_EXPAND_ITEM；material 段 11050+ 未讀）
+  → **Phase 14 done**（HandleSocketExpand 全門鏈 BOSS_08..19、material
+  id gate＝FieldBossData 117434/117435、max expanded=1；P14 測試覆蓋）。
 - **D12-4** pet aura／KStatIncreaseRate（`GetSocketOptionIncreaseRate`
   僅 UserPet.cpp:205 呼叫；rate 欄原版只在 pet 路被消費）。
 - **D12-5** enchant-rate（enchant 恆 0 → rate=1）、PCBang 檢查、
@@ -2251,11 +2253,11 @@ D-item 收斂成終局分類（**實作＋測試／有據關閉／鎖定孤島�
 
 | 終局 | D-items |
 |---|---|
-| **實作＋測試（本 phase 收）** | **D5**（EXP 三因子）、**D11-6**（CHAR_LEVEL_UP_NOT）、**D15-1**（socket rate，＋data-dead 註記）、**D16-3**（quantity=1 忠實）、**D16-4**（groupIds 修復）、**D10-8**（ONE_CLASS reject 測試；positive=孤島）、**D13-3**（trade gate 652 測試） |
-| **先前 phase 已實作＋測試（勿重開）** | D6（fashion/PC 分類→P15）、D7（buy space 閘→P16；PricePvPPoint 未抽欄維持）、D8（tally→P17）、D9/D9a/D9b（→P19）、D10-1（裝備 stat→P11）、D11-2/D12-1（set→P15）、**D11-3**（enchant rate→P20）、**D13-7**（seal 596→P20）、**D13-2**（IsEnchantEvent verified-dead→P20）、D13-9（restore scroll→P14）、D14-6（item_state→P18）、D15-2（SetMaxLevel data-dead→P17）、D16-1/D16-2（claim/買斷原子性→P16 我方較嚴）、D3-temp（slot-full→P16） |
-| **有據關閉（等價/data-dead/flag 缺席）** | D1-StartSpirit（SpiritTable 行不在源 repo）、D1-quest drops／D2-event drops（無 QuestData.lua；quest drops 不做已註）、D2-SP（無 NewSkillTempletVer2）、D3-spirit 經濟（tutorial 免 spirit）、D4-RNG（rand vs minstd 分佈同序列異）、D4-class5–9 起始 skill、D5-GET_SKILL197、D6-passive/unseal/resStone、Phase4 skills D1–D6（無 SkillTemplet）、D10-3/4/5/6（等價/未用路徑）、D10-7（exe:1296782 m_RoomType=1）、D11-5b（Multiply 全空）、D11-7（auth-gated＋無 Valentine 條目）、D11-8（base＝TW/StatTable 同源 4198 條；A/B/C=HK 假設留註）、D11-9（LIF 缺列→log-free continue）、D12-2（appraise 恆空）、D12-4（pet aura 孤島）、D12-5（enchant0→rate1、lock pass）、D12-6（level-linked 無 fixture）、D12-7/D13-8（GM cheat 恆拒16）、D13-1（zeroed≡預設）、D13-4（abuser flag OFF）、D13-5（時序分歧狀態等價）、D13-6（折扣孤島：title/buff 恆0）、D14-4/5、D16-1/2 之外的 D16 已列上、D2/AttribNpc（無30040）、D4-stat（統計等價） |
-| **鎖定孤島（僅文件化，不實作）** | guild/cash/post/wedding/square/battlefield/messenger/pet/riding/pshop/admin/second-PW＝鎖定不實作；D10-2（SQUARE NOT/titleID0）、D11-4（title/pet/skill/guild stat=0）、D12-3（EXPAND material 未讀）、D14-1/2（out-of-room CHAR_LEVEL_UP、event kill 等）、D14-3（battlefield/henir 正測不可達）、D13-6 折扣 title/buff 段、D13-9 之外的 restore event |
-| **文件化不可驗（測試面）** | D10-8 positive arm（三轉單位）、D12-7/D13-8 GM 正測、D11-7 Valentine 正測、quest13 drop 源（無 QuestData）、RNG 序列（rand vs minstd42）、`PricePvPPoint` 閘（templet 未抽欄）、A1 dispatch-gap ~90 孤島 stub（Tier A–F 分類已鎖） |
+| **實作＋測試（本 phase 收）** | **D5**（EXP 三因子）、**D11-6**（CHAR_LEVEL_UP_NOT）、**D15-1**（socket rate，＋data-dead 註記）、**D16-3**（quantity=1 忠實）、**D16-4**（groupIds 修復）、**D10-8**（ONE_CLASS reject 測試；positive=孤島）、**D13-3**（trade gate 652 測試）、**D4-RNG**（minstd42 序列 parity→P22 golden） |
+| **先前 phase 已實作＋測試（勿重開）** | D6（fashion/PC 分類→P15）、D7（buy space 閘→P16；PricePvPPoint 未抽欄維持）、D8（tally→P17）、D9/D9a/D9b（→P19）、D10-1（裝備 stat→P11）、D11-2/D12-1（set→P15）、**D11-3**（enchant rate→P20）、**D13-7**（seal 596→P20）、**D13-2**（IsEnchantEvent verified-dead→P20）、D13-9（restore scroll→P14）、D14-6（item_state→P18）、D15-2（SetMaxLevel data-dead→P17）、D16-1/D16-2（claim/買斷原子性→P16 我方較嚴）、D3-temp（slot-full→P16）、D11-1（sockets 全套→P12，rate→P21）、D11-5（PVP resize→P11）、D12-3（EXPAND 全鏈→P14） |
+| **有據關閉（等價/data-dead/flag 缺席）** | D1-StartSpirit（SpiritTable 行不在源 repo）、D1-quest drops／D2-event drops（無 QuestData.lua；quest drops 不做已註）、D2-SP（無 NewSkillTempletVer2）、D3-spirit 經濟（tutorial 免 spirit）、D4-class5–9 起始 skill、D5-GET_SKILL197、D6-passive/unseal/resStone、Phase4 skills D1–D6（無 SkillTemplet）、D10-3/4/5/6（等價/未用路徑）、D10-7（exe:1296782 m_RoomType=1）、D11-5b（Multiply 全空）、D11-7（auth-gated＋無 Valentine 條目）、D11-8（base＝TW/StatTable 同源 4198 條；A/B/C=HK 假設留註）、D11-9（LIF 缺列→log-free continue）、D12-2（appraise 恆空）、D12-4（pet aura 孤島）、D12-5（enchant0→rate1、lock pass）、D12-6（level-linked 無 fixture）、D12-7/D13-8（GM cheat 恆拒16）、D13-1（zeroed≡預設）、D13-4（abuser flag OFF）、D13-5（時序分歧狀態等價）、D13-6（折扣孤島：title/buff 恆0）、D14-4/5、D16-1/2 之外的 D16 已列上、D2/AttribNpc（無30040）、D4-stat（統計等價） |
+| **鎖定孤島（僅文件化，不實作）** | guild/cash/post/wedding/square/battlefield/messenger/pet/riding/pshop/admin/second-PW＝鎖定不實作；D10-2（SQUARE NOT/titleID0）、D11-4（title/pet/skill/guild stat=0）、D14-1/2（out-of-room CHAR_LEVEL_UP、event kill 等）、D14-3（battlefield/henir 正測不可達）、D13-6 折扣 title/buff 段、D13-9 之外的 restore event |
+| **文件化不可驗（測試面）** | D10-8 positive arm（三轉單位）、D12-7/D13-8 GM 正測、D11-7 Valentine 正測、quest13 drop 源（無 QuestData）、`PricePvPPoint` 閘（templet 未抽欄）、A1 dispatch-gap ~90 孤島 stub（Tier A–F 分類已鎖） |
 
 （各 D-item 的原版行號與推理見其歸屬 phase 章；本表為終局狀態。）
 
@@ -2266,3 +2268,87 @@ testclient ×4（run3–7 交替）全 **0 FAIL**、PASS 尾行
 a1 **60/0**（含 `KEGS_CHAR_LEVEL_UP_NOT`）；`tsc / golden / art / e2e /
 e2e:p5 / e2e:field / build` 全 exit0；server repo-root 重起後
 `CHAR_LEVEL_UP_NOT uid=1 lv=2` log 實證。
+
+## Phase 22 — KLottery RNG 序列 parity（boost minstd42），2026-12-13
+
+關閉 Phase 9 遺留的 **D4-RNG** deviation（「分佈同、序列異」）：roulette RNG
+從 `rand()/RAND_MAX*100` 換成原版 `Common/Lottery.cpp:118-124` 的
+**boost::minstd_rand(42) + uniform_real<>(0,100)** 逐步對拍。另收三筆
+stale note，並修正 Phase21 master 表三處分類錯置。
+
+### 原版 RNG（讀源）
+
+- `Lottery.cpp:119 static boost::minstd_rand generator(42u)`——**全 KLottery
+  共用一個 process-wide generator**；`:154 KLottery::Seed` 重設（原 repo
+  **零呼叫**，純 API parity，我方保留給 golden 用）。
+- `Decision`/`DuplicateDecision`：`variate_generator<minstd_rand&,
+  uniform_real<>>(generator, uniform_real<>(0,100))` → dRoulette ∈ [0,100)，
+  walk `m_mapCase`（std::map 升冪）`dRoulette <= dAccumulate` 首中者勝，未中
+  → CASE_BLANK；`AddCase`（:64-78）重複 id **併入首案**（prob 相加、參數覆
+  寫）且 total 無條件累加——我方 `LotAdd` 同構。`AddMultiProbRate`（:281）
+  rate≤0 no-op、total*rate>100 → rate=100/total、逐案縮放後重加總——
+  `LotRate` 同構。
+- **原版就用 rand() 的點（維持 rand() 不動）**：XSLDungeon:316/364 NPC
+  rate/startpos、KDropTable:1250-1265 ED 幣（edProperty gate、boss
+  `rand()%11+10`、normal `rand()%2+2`）、DungeonRoom:1418-1423 coin
+  physics、Lottery.h:147 KLotterySameProb `rand()%n`、KDropTable:253 PVP
+  group 選擇。
+- Enchant（XSLEnchantItemManager:246 `KLottery::Decision`）、掉落、socket
+  roll 全走同一 generator → 我方 `EnchantRollP13`/`LotDecide` 換一點全覆蓋。
+
+### boost-1.55.0 精確語義（golden 的依據）
+
+- `minstd_rand = linear_congruential_engine<uint32_t, 48271, 0, 2147483647>`：
+  `operator()` 走 `const_mod::mult_add` → 非2冪、`m > (const_max-c)/a`、
+  unsigned → `mult_general` = **`(uintmax_t(a)*x) % m`**（uintmax 可容 m²）
+  再 `add(…,0)` no-op；`seed(x0)`：`x0 % m`、0→1；`min()=1`（c==0）、
+  `max()=m-1=2147483646`。
+- `uniform_real<>`（1.55 deprecated alias → `uniform_real_distribution`）：
+  `generate_uniform_real` 依 `is_integral<result_type>`（uint32 → true）選
+  **integral 分支**：`numerator=eng()-min`、`divisor=(max-min)+1=2147483646`、
+  `result=numerator/divisor*(max_value-min_value)+min_value`，`result<max`
+  才回（[0,100) 恆成立、**零 rejection**）。
+- 每次 draw = 一次 LCG step → 同 seed 第 n draw 與 boost 第 n draw 相同。
+
+### 實作
+
+- **`server/lottery_rng.h`**（新）：`LotteryRng::{State,Seed,Next,
+  Uniform0to100}`——上列語義逐行 port；檔頭註明 boost 檔案/分支推導與
+  rand()-faithful 保留點清單。
+- **`session.cpp` LotDecide**：r 改 `LotteryRng::Uniform0to100()`；**移除我方
+  自加的 `total<=0` 早退**（原版 Decision 無 guard；zero-total 且
+  roulette==0.0 的邊際行為對齊原版＝回第一案）；Phase9 註解升級（RNG
+  parity＋AddCase/LotRate 語義補註）。
+- **stale note 三筆**：BUY「no slot caps」→ Phase16 已上
+  `IsEnoughSpaceP16`（BaseSlotSize 預算）；GET_ITEM「KERM deferred」→
+  D8a＝Phase17 `TallyPickedP17` in-process（單進程無 GS↔CnRoom 內部包）；
+  「GetEquippedStat deferred」→ Phase11 `EquippedBonusRates` 已收（SQUARE
+  NOT/titleID0 仍 D10-2 孤島）。
+- **Phase21 master 表修正**：D11-1（sockets 全套→P12＋rate→P21）、D11-5
+  （PVP resize→P11）、D12-3（EXPAND 全鏈→P14）三筆移入「先前已實作＋測
+  試」（原錯置鎖定孤島/漏列）；D12-3 另於 Phase12 defer 清單補 done 指向；
+  D4-RNG 從「有據關閉」移入「實作＋測試」；「文件化不可驗」列移除 RNG
+  序列一項。
+
+### 測試（golden＝新驗收類）
+
+- **`tools/lottery_golden.cpp` + `make lottery_golden`**：100 個
+  `Uniform0to100()` vs **真 boost-1.55.0 參考序列**（exact double 相等）。
+  參考生成＝真實 `boostorg/random@boost-1.55.0` headers 編出
+  Lottery.cpp:119-124 同式（依賴 config/static_assert/integer/mpl/
+  type_traits/utility/preprocessor@boost-1.55.0、assert@boost-1.56.0、
+  detail@boost-1.55.0——`boost/pending/integer_log2.hpp` 屬 detail repo；
+  只引三支 random 頭文件、不拉 umbrella 的 boost/math）→ **PASS 100/100**。
+- testclient：run1 **679/0**、run2 **675/0**（RNG 換底後掉落/enchant/socket
+  分佈不變、全綠）；a1 **60/0**；client `tsc`=0、`test:golden`=0、
+  `test:art`7/7、`e2e`/`e2e:p5`/`e2e:field`=0、`build`=0。
+- 驗收：`cd rewrite && make build/lottery_golden && ./build/lottery_golden`。
+
+### Deviation 狀態更新
+
+- **D4-RNG：closed**——序列 parity（同 headers、同 seed、同 draw 數即同
+  值）；跨 process 的全域序列仍取決於呼叫順序（原/我方程式路徑不同、本就
+  無法對齊）→ 屬架構註記，不再記 RNG deviation。
+- 原版**確切** boost 版本無法從 repo 證實（VS2003-era sln、無 boost
+  vendored）→ 取 2014-03 時點最近的 **1.55.0**（2013-10 發行）為準並如此
+  註明。
