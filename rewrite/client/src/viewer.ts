@@ -300,7 +300,7 @@ async function loadModel(
   scene: THREE.Scene,
   entry: ManifestEntry,
   info: HTMLElement,
-): Promise<{ center: THREE.Vector3; dist: number; anims: number } | null> {
+): Promise<{ center: THREE.Vector3; dist: number; clips: THREE.AnimationClip[] } | null> {
   currentEntry = entry;
   info.textContent = `loading ${entry.model} …`;
   const buf = await (await fetch(entry.model)).arrayBuffer();
@@ -311,21 +311,16 @@ async function loadModel(
   await Promise.all(pendingBuilds);
   scene.add(root);
 
-  // AnimationSet playback: bind channels to frame holders by bone name
+  // AnimationSet playback: bind channels to frame holders by bone name.
+  // Only ONE set plays at a time (multiple sets share bones — playing them
+  // together would blend half-poses); the caller picks via playSet().
   mixer?.stopAllAction();
   mixer = null;
   playActions = [];
   animPaused = false;
   const tps = file.animTicksPerSecond ?? DEFAULT_TICKS_PER_SECOND;
   const { clips, bound, skipped } = buildClips(file, byName, tps);
-  if (clips.length > 0) {
-    mixer = new THREE.AnimationMixer(root);
-    for (const clip of clips) {
-      const action = mixer.clipAction(clip);
-      action.play();
-      playActions.push(action);
-    }
-  }
+  if (clips.length > 0) mixer = new THREE.AnimationMixer(root);
 
   const box = new THREE.Box3().setFromObject(root);
   const center = box.getCenter(new THREE.Vector3());
@@ -333,14 +328,14 @@ async function loadModel(
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
 
   const animPart = clips.length > 0
-    ? `, anim ${clips.length} clip(s) ${bound} bone(s)` +
+    ? `, anim ${clips.length} set(s) ${bound} bone(s)` +
       (skipped > 0 ? ` (${skipped} unbound)` : '') +
       (file.animTicksPerSecond == null ? `, ${tps} tps (default)` : '')
     : '';
   info.textContent =
     `${entry.entry} — ${meshes.length} meshes${animPart}, ` +
     `${entry.bytes}→${entry.uncompressed}B, ${entry.why}`;
-  return { center, dist: maxDim * 2.0, anims: clips.length };
+  return { center, dist: maxDim * 2.0, clips };
 }
 
 export async function openModelViewer(
@@ -372,13 +367,17 @@ export async function openModelViewer(
   select.style.cssText =
     'background:#0b0e13;color:#d7e0ea;border:1px solid #35475e;border-radius:4px;' +
     'padding:6px;font:inherit;font-size:12px;';
+  const setSelect = document.createElement('select');
+  setSelect.disabled = true;
+  setSelect.title = 'AnimationSet to play (one at a time — sets share bones)';
+  setSelect.style.cssText = select.style.cssText;
   const playBtn = document.createElement('button');
   playBtn.textContent = '⏸ anim';
   playBtn.disabled = true;
   playBtn.title = 'pause/resume AnimationSet playback';
   const closeBtn = document.createElement('button');
   closeBtn.textContent = 'Close';
-  bar.append(title, select, playBtn, closeBtn);
+  bar.append(title, select, setSelect, playBtn, closeBtn);
 
   const canvas = document.createElement('canvas');
   canvas.width = 760;
@@ -442,19 +441,49 @@ export async function openModelViewer(
         camera.updateProjectionMatrix();
         controls!.target.copy(center);
         controls!.update();
+
+        modelClips = target.clips;
+        setSelect.textContent = '';
+        for (const clip of modelClips) {
+          const opt = document.createElement('option');
+          opt.textContent = clip.name;
+          setSelect.appendChild(opt);
+        }
+        setSelect.disabled = modelClips.length === 0;
+        playBtn.disabled = modelClips.length === 0;
+        if (modelClips.length > 0) playSet(0);
       }
-      playBtn.disabled = !target || target.anims === 0;
-      playBtn.textContent = '⏸ anim';
       log?.('sys', `[model] ${entry.entry} — ${entry.why}` +
-        (target && target.anims > 0 ? ` (${target.anims} clip(s) playing)` : ''));
+        (modelClips.length > 0
+          ? ` (anim set "${modelClips[0].name}" of ${modelClips.length})`
+          : ''));
     } catch (e) {
       info.textContent = `error: ${e instanceof Error ? e.message : String(e)}`;
       log?.('err', `[model] ${String(e)}`);
       playBtn.disabled = true;
+      setSelect.disabled = true;
     }
   };
 
+  // one AnimationSet at a time — the sets of a file share bones, so
+  // simultaneous playback would blend them into half-poses
+  let modelClips: THREE.AnimationClip[] = [];
+  const playSet = (idx: number): void => {
+    if (!mixer) return;
+    mixer.stopAllAction();
+    playActions = [];
+    animPaused = false;
+    const clip = modelClips[idx];
+    if (clip) {
+      const action = mixer.clipAction(clip);
+      action.play();
+      playActions.push(action);
+    }
+    playBtn.textContent = '⏸ anim';
+  };
+
   select.addEventListener('change', () => void show());
+  setSelect.addEventListener('change', () => playSet(setSelect.selectedIndex));
   closeBtn.addEventListener('click', closeModelViewer);
   playBtn.addEventListener('click', () => {
     if (!mixer || playActions.length === 0) return;

@@ -51,6 +51,8 @@ let totalAnimSets = 0;
 let totalAnimKeys = 0;
 let totalChannels = 0;
 let totalBoundChannels = 0;
+let totalClips = 0;
+let multiSetFiles = 0;
 
 for (const item of manifest) {
   const rel = path.basename(item.model);
@@ -204,6 +206,12 @@ for (const item of manifest) {
     const tps = file.animTicksPerSecond ?? 3000;
     const { clips } = buildClips(file, byName, tps);
     ok(clips.length > 0, `buildClips produces clips (${clips.length})`);
+    // one clip per AnimationSet (viewer plays exactly one at a time);
+    // a set whose channels are ALL unbound may yield none
+    ok(clips.length <= file.animations.length,
+      `clips <= sets (${clips.length}/${file.animations.length})`);
+    if (clips.length > 1) multiSetFiles += 1;
+    totalClips += clips.length;
     let tracksOk = true;
     let strictlyIncreasing = true;
     for (const clip of clips) {
@@ -245,6 +253,9 @@ ok(totalAnimKeys > 100, `animation keys parsed (${totalAnimKeys})`);
 const unbound = totalChannels - totalBoundChannels;
 ok(totalBoundChannels > 0 && unbound <= 4,
   `anim channels bind to frames (${totalBoundChannels}/${totalChannels}, ${unbound} missing-node)`);
+ok(totalClips >= 16, `clip per file at least (${totalClips} clips)`);
+ok(multiSetFiles >= 1,
+  `multi-set file builds multiple clips (${multiSetFiles} file(s), e.g. stone Broken/Wait)`);
 
 console.log(`\n${fail === 0 ? 'PASS' : 'FAIL'} ${pass}/${pass + fail} model checks — ` +
   `${manifest.length} meshes, ${totalVertices} verts, ${totalFaces} faces`);
