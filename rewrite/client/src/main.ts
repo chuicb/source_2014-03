@@ -7,6 +7,7 @@ import { ID } from "./proto/ids.js";
 import { Reader, Writer } from "./proto/serializer.js";
 import { runEntryChain } from "./proto/entry.js";
 import { art, preloadArt } from "./art.js";
+import { openModelViewer } from "./viewer.js";
 import { levelForExp } from "./data/exp_table.js";
 import type {
   KDungeonUnitResultInfo,
@@ -99,6 +100,7 @@ const statusEl = document.getElementById("status")!;
 const btnRun = document.getElementById("btnRun") as HTMLButtonElement;
 const btnClear = document.getElementById("btnClear") as HTMLButtonElement;
 const btnDungeon = document.getElementById("btnDungeon") as HTMLButtonElement;
+const btnModel = document.getElementById("btnModel") as HTMLButtonElement;
 const canvas = document.getElementById("scene") as HTMLCanvasElement;
 const g = canvas.getContext("2d")!;
 
@@ -441,6 +443,11 @@ function payloadOf(build: (w: Writer) => void): { data: Uint8Array; compressed: 
 
 btnClear.addEventListener("click", () => {
   logEl.textContent = "";
+});
+
+// C5 — three.js viewer overlay for the baked KOM .x meshes (canvas2D untouched)
+btnModel.addEventListener("click", () => {
+  void openModelViewer(append).catch((e) => append("err", `[model] ${String(e)}`));
 });
 
 // ---------------------------------------------------------------------------

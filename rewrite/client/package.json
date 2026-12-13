@@ -14,17 +14,20 @@
     "e2e:p5": "esbuild src/e2e_p5.ts --bundle --platform=node --format=esm --outfile=dist/e2e_p5.mjs --log-level=warning && node dist/e2e_p5.mjs",
     "e2e:field": "esbuild src/e2e_field.ts --bundle --platform=node --format=esm --outfile=dist/e2e_field.mjs --log-level=warning && node dist/e2e_field.mjs",
     "e2e:fresh": "esbuild src/e2e_fresh.ts --bundle --platform=node --format=esm --outfile=dist/e2e_fresh.mjs --log-level=warning && node dist/e2e_fresh.mjs",
-    "bridge": "node bridge.mjs"
+    "bridge": "node bridge.mjs",
+    "test:model": "esbuild tests/model.ts --bundle --platform=node --format=cjs --outfile=dist/model.cjs --log-level=warning && node dist/model.cjs"
   },
   "dependencies": {
     "crypto-js": "^4.2.0",
     "pako": "^2.1.0",
+    "three": "^0.187.0",
     "ws": "^8.18.0"
   },
   "devDependencies": {
     "@types/crypto-js": "^4.2.2",
     "@types/node": "^22.10.0",
     "@types/pako": "^2.0.3",
+    "@types/three": "^0.187.0",
     "@types/ws": "^8.5.13",
     "esbuild": "^0.24.0",
     "typescript": "^5.7.0",

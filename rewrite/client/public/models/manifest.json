@@ -1,0 +1,46 @@
+[
+  {
+    "model": "models/stone_earthbreaker.x",
+    "entry": "Stone_EarthBreaker.x",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/Stone_BM.dds"
+    ],
+    "bytes": 77515,
+    "uncompressed": 464645,
+    "why": "large textured prop/monster mesh -> Stone_BM.dds"
+  },
+  {
+    "model": "models/darkness_stone.x",
+    "entry": "darkness_attackB1_stone.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/darkness_attackB1_stone.dds"
+    ],
+    "bytes": 26865,
+    "uncompressed": 96359,
+    "why": "mid-size textured mesh -> darkness_attackB1_stone.dds"
+  },
+  {
+    "model": "models/karuso_lance.x",
+    "entry": "KARUSO_SUPPRESSION_BOSS_SA_A_Lance.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/Green_Lance.dds"
+    ],
+    "bytes": 6588,
+    "uncompressed": 57311,
+    "why": "boss weapon mesh -> Green_Lance.dds"
+  },
+  {
+    "model": "models/gliter_shield.x",
+    "entry": "monster_gliter_shield_M01.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/monster_gliter_shield_M01.dds"
+    ],
+    "bytes": 4000,
+    "uncompressed": 15202,
+    "why": "small shield mesh -> monster_gliter_shield_M01.dds"
+  }
+]
