@@ -1100,6 +1100,10 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 
 | 頻道列表 FIELD_MAP 變體（Phase-3 缺口關閉） | ✅ | 原客戶端村內小地圖刷新送 `EGS_GET_CHANNEL_LIST_REQ`（`S_FIELD_MAP` 閘）——此前僅記錄未應答；補 `KEGS_GET_CHANNEL_LIST_ACK`（SERV_CHANNEL_LIST_RENEWAL 三欄位）進 wire6、`HandleChannelList` 應答真 channel（SGI_SOLES=0 + ip/port）；`e2e:field` 加2項檢查（TCP+ws 各8 PASS）；A1 缺口再關一項 |
 
+### 已完成：C2b fresh-account CREATE_UNIT e2e（2026-12-13）
+
+- `rewrite/client/src/e2e_fresh.ts`（`npm run e2e:fresh`）：每 run 唯一 id/nick（`e2f<base36時間戳>`／`W<base36>`；units.nick UNIQUE、重複拒 iOK=26）→ VERIFY 自動建帳（`m_autoCreate=true`、注入防護 charset 內）→ 空 MY_UNIT 走 `runEntryChain` 的 **CREATE_UNIT 分支**（其餘 e2e 帳號已有角色，此分支從未在 CI 觸發過）→ Phase8 新角種子斷言（NOT_1 skill page==1／slot01 起始技／spirit=4800、NOT_2 quest13 ClearData0=1）→ STATE_CHANGE_FIELD→S_FIELD_MAP→GET_MY_INVENTORY；同帳號第二趟重進＝**skip 分支**正測（`createdUnit=false` 且同 uid），一個檔釘住 if 兩側。`EntryResult` 增 `accountUid`/`createdUnit` 兩欄（`proto/entry.ts`，僅加不改）；TCP 與 WS（bridge 9413）雙 transport 全綠。驗收：`tsc`/`test:golden`/`test:art`/`e2e`/`e2e:p5`/`e2e:field`/`e2e:fresh`/`build` 全 exit 0；testclient **691/0**、a1 **61/0**、golden PASS 100/100（server 零改動）。
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）

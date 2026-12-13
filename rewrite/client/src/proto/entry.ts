@@ -40,6 +40,10 @@ export interface EntryResult {
   /** unit exp/level as of entry (C5: fed to the real ExpTable.lua data) */
   exp: number;
   level: number;
+  /** account uid from the VERIFY ack (fresh-account runs assert > 0) */
+  accountUid: bigint;
+  /** true when MY_UNIT came back empty and this entry ran CREATE_UNIT */
+  createdUnit: boolean;
 }
 
 export interface EntryOptions {
@@ -69,6 +73,7 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
   const vacc = await client.verify(opts.id, opts.pw);
   check("VERIFY iOK==0", vacc.iOK === 0, `iOK=${vacc.iOK}`);
   check("VERIFY AccountInfo.id matches", vacc.account.id === opts.id);
+  const accountUid = vacc.account.userUID;
 
   // A1: right after the VERIFY ack the original GS sends ENX_USER_LOGIN_NOT
   // (ELG_REGISTER_USER_ACK path) -- it unlocks the shipped client's UDP
@@ -119,7 +124,9 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
   info(`slot=${units.m_nUnitSlot} units=${units.m_vecUnitInfo.length} firstUid=${unitUid}`);
 
   // ---- CREATE_UNIT when empty ----
+  let createdUnit = false;
   if (unitUid === 0n) {
+    createdUnit = true;
     const want = opts.nick ?? "WebVillager";
     client.sendEvent(ID.EGS_CREATE_UNIT_REQ,
       payloadOf((w) => writeKEGS_CREATE_UNIT_REQ(w, { m_wstrNickName: want, m_iClass: 2 })));
@@ -208,5 +215,5 @@ export async function runEntryChain(client: GameClient, opts: EntryOptions): Pro
   const invAck = readKEGS_GET_MY_INVENTORY_ACK(new Reader(inv.payload.data));
   check("GET_MY_INVENTORY iOK==0 in-field", invAck.m_iOK === 0, `iOK=${invAck.m_iOK}`);
 
-  return { nick, uid: unitUid, exp, level };
+  return { nick, uid: unitUid, exp, level, accountUid, createdUnit };
 }
