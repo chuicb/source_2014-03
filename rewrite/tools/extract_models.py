@@ -2,9 +2,12 @@
 """C5 remainder — extract real .x meshes + their DDS textures from the
 2014-03 KOMs for the three.js model viewer.
 
-The KOMs store most meshes as `xof 0303bzip0032` — DirectX binary .x behind
-Microsoft MSZIP compression (each block = WORD uncompLen, WORD compLen,
-`CK` magic, raw deflate). Layout proven against the 507 bzip entries:
+Two mesh flavours ship in the 2014-03 koms (census: 507 bzip + 1 bin +
+12 txt + ~170 KSM = locked):
+
+* `xof 0303bzip0032` — DirectX binary .x behind Microsoft MSZIP compression
+  (each block = WORD uncompLen, WORD compLen, `CK` magic, raw deflate),
+  decompressed here to plain `bin`. Layout proven against the 507 entries:
 
     [0:16]   b'xof 0303bzip0032'
     [16:20]  DWORD totalUncompressed (advisory; exporters disagree on
@@ -39,6 +42,36 @@ MANIFEST = [
      "boss weapon mesh -> Green_Lance.dds"),
     ("data002.kom", "monster_gliter_shield_M01.X", "gliter_shield",
      "small shield mesh -> monster_gliter_shield_M01.dds"),
+]
+
+# The 12 plain-text `xof 0303txt 0032` meshes (skill/effect meshes) — copied
+# verbatim, their .tga surfaces paired in. Full census of the 2014-03 koms:
+# 507 bzip + 1 bin (baked above) + 12 txt (here) + ~170 KSM (locked, RE).
+TEXT_MANIFEST = [
+    ("data002.kom", "Arme_Evasion.X", "arme_evasion",
+     "skill effect mesh -> Arme_Evasion.tga"),
+    ("data002.kom", "Catastrophe_Laser_MEMO.X", "catastrophe_laser_memo",
+     "boss laser effect -> Laser_Benders_MEMO.tga"),
+    ("data002.kom", "ChargeMPA.X", "chargempa",
+     "MP charge effect -> ChargeSoulA.tga"),
+    ("data002.kom", "ChargeMPB.X", "chargempb",
+     "MP charge effect -> ChargeSoulB.tga"),
+    ("data002.kom", "DiveKickBombing01.x", "divekickbombing01",
+     "Lire dive-kick effect -> Lire_03_DiveBombingKick01.tga"),
+    ("data002.kom", "Effect_ElSword_FlameGager.X", "flamegager",
+     "Elsword skill effect -> FlameGager.tga"),
+    ("data002.kom", "Effect_ElSword_FlameGagerLand.X", "flamegager_land",
+     "Elsword skill landing -> FlameGager.tga"),
+    ("data002.kom", "Effect_ElSword_MagnumBlade.X", "magnumblade",
+     "Elsword skill effect -> Effect_ElSword_MagnumBlade.tga"),
+    ("data002.kom", "Effect_ElSword_MagnumBladeFire.X", "magnumblade_fire",
+     "Elsword skill fire variant -> Effect_ElSword_MagnumBladeFire.tga"),
+    ("data002.kom", "Effect_ElSword_MegaSlash.X", "megaslash",
+     "Elsword skill effect -> MegaSlash.tga"),
+    ("data002.kom", "Effect_ElSword_MegaSlashBackDust.X", "megaslash_backdust",
+     "MegaSlash back dust -> MegaSlash.tga"),
+    ("data002.kom", "Effect_ElSword_dropdown.X", "dropdown",
+     "Elsword dropdown effect -> DropDown.tga"),
 ]
 
 
@@ -83,7 +116,8 @@ def mszip_decompress(raw: bytes) -> tuple[bytes, int]:
 
 def find_textures(body: bytes) -> list[str]:
     """texture filenames referenced by the mesh (Material TextureFilename)."""
-    names = re.findall(rb"[ -~]{3,80}\.(?:dds|tga|DDS|TGA)", body)
+    names = re.findall(rb"[\w\-][\w \-./\\]{0,76}\.(?:dds|tga)", body,
+                       re.IGNORECASE)
     seen, ordered = set(), []
     for n in names:
         s = n.decode("latin1")
@@ -103,26 +137,35 @@ def main() -> int:
     tex_dir.mkdir(parents=True, exist_ok=True)
 
     entries = []
-    for kom_name, entry, stem, why in MANIFEST:
-        k = Kom(str(kom_dir / kom_name))
-        raw = k.read(entry)
-        full, total = mszip_decompress(raw)
-        tex_refs = find_textures(full)
+    koms: dict[str, Kom] = {}
 
-        # resolve each reference against the kom's real entry (case-insensitive)
-        dds_by_lower = {n.lower(): n for n in k.names()
-                        if n.lower().endswith(".dds")}
-        textures = []
-        for ref in tex_refs:
-            actual = dds_by_lower.get(ref.lower())
+    def get_kom(name: str) -> Kom:
+        if name not in koms:
+            koms[name] = Kom(str(kom_dir / name))
+        return koms[name]
+
+    def pair_textures(k: Kom, full: bytes, wanted_ext: str) -> list[str]:
+        """resolve texture refs in the mesh against the kom (case-insensitive)"""
+        refs = find_textures(full)
+        by_lower = {n.lower(): n for n in k.names()
+                    if n.lower().endswith(wanted_ext)}
+        out = []
+        for ref in refs:
+            actual = by_lower.get(ref.lower())
             if actual is None:
                 continue
             data = k.read(actual)
-            if data[:4] != b"DDS ":
+            if wanted_ext == ".dds" and data[:4] != b"DDS ":
                 raise ValueError(f"{actual}: not a DDS surface")
             (tex_dir / actual).write_bytes(data)
-            textures.append(actual)
+            out.append(actual)
+        return out
 
+    for kom_name, entry, stem, why in MANIFEST:
+        k = get_kom(kom_name)
+        raw = k.read(entry)
+        full, total = mszip_decompress(raw)
+        textures = pair_textures(k, full, ".dds")
         if not textures:
             raise ValueError(f"{entry}: no DDS texture found in {kom_name}")
 
@@ -137,6 +180,29 @@ def main() -> int:
             "why": why,
         })
         print(f"  {stem}.x: {len(raw)} -> {len(full)}B, "
+              f"texture {textures[0]} ({(tex_dir / textures[0]).stat().st_size}B)"
+              f" — {why}")
+
+    for kom_name, entry, stem, why in TEXT_MANIFEST:
+        k = get_kom(kom_name)
+        raw = k.read(entry)
+        if raw[:16] != b"xof 0303txt 0032":
+            raise ValueError(f"{entry}: expected text .x, got {raw[:16]!r}")
+        textures = pair_textures(k, raw, ".tga")
+        if not textures:
+            raise ValueError(f"{entry}: no TGA texture found in {kom_name}")
+
+        (model_dir / f"{stem}.x").write_bytes(raw)
+        entries.append({
+            "model": f"models/{stem}.x",
+            "entry": entry,
+            "kom": kom_name,
+            "textures": [f"textures/{t}" for t in textures],
+            "bytes": len(raw),
+            "uncompressed": len(raw),
+            "why": why,
+        })
+        print(f"  {stem}.x: txt {len(raw)}B, "
               f"texture {textures[0]} ({(tex_dir / textures[0]).stat().st_size}B)"
               f" — {why}")
 

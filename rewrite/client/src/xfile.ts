@@ -29,6 +29,8 @@ export interface XMaterial {
   emissive: [number, number, number];
   /** texture filenames as written (basename, forward slashes) */
   textures: string[];
+  /** set on `{ name }` material-list references (resolved post-parse) */
+  isReference?: boolean;
 }
 
 export interface XMesh {
@@ -60,6 +62,8 @@ export interface XFile {
   frames: XFrame[];
   /** meshes declared outside any frame */
   globalMeshes: XMesh[];
+  /** top-level `Material name { … }` objects (texture sources for refs) */
+  globalMaterials: XMaterial[];
   animTicksPerSecond: number | null;
 }
 
@@ -78,6 +82,8 @@ class XReader {
   private numCount = 0;
   /** 4 or 8 — from header "0032"/"0064" */
   floatSize = 4;
+  /** false = text-format `xof 0303txt …` (assimp isBinaryFormat=false) */
+  binary = true;
 
   constructor(data: Uint8Array) {
     this.buf = data;
@@ -106,44 +112,199 @@ class XReader {
     return v;
   }
 
-  /** assimp ReadInt (binary branch) — shared numCount. */
-  readInt(): number {
-    if (this.numCount === 0) {
-      const tmp = this.readWord();
-      this.numCount = tmp === 0x06 ? this.readDword() : 1;
-    }
-    this.numCount -= 1;
-    return this.readDword() | 0;
+  private isSpace(b: number): boolean {
+    return b === 0x20 || b === 0x0d || b === 0x0a || b === 0x09;
   }
 
-  /** assimp ReadFloat (binary branch) — shares numCount with readInt. */
-  readFloat(): number {
-    if (this.numCount === 0) {
-      const tmp = this.readWord();
-      this.numCount = tmp === 0x07 ? this.readDword() : 1;
+  /** assimp FindNextNoneWhiteSpace (text): skip ws + `//`/`#` comments. */
+  private findNextNoneWhiteSpace(): void {
+    for (;;) {
+      while (this.pos < this.end && this.isSpace(this.buf[this.pos])) this.pos++;
+      if (this.pos >= this.end) return;
+      const c = this.buf[this.pos];
+      if (c === 0x23 /* # */ ||
+          (c === 0x2f && this.pos + 1 < this.end && this.buf[this.pos + 1] === 0x2f)) {
+        while (this.pos < this.end &&
+               this.buf[this.pos] !== 0x0a && this.buf[this.pos] !== 0x0d) {
+          this.pos++;
+        }
+      } else {
+        return;
+      }
     }
-    this.numCount -= 1;
-    this.need(this.floatSize);
-    const v = this.floatSize === 4
-      ? this.view.getFloat32(this.pos, true)
-      : this.view.getFloat64(this.pos, true);
-    this.pos += this.floatSize;
+  }
+
+  /** assimp ReadInt — binary (shared numCount) / text (digits + separator). */
+  readInt(): number {
+    if (this.binary) {
+      if (this.numCount === 0) {
+        const tmp = this.readWord();
+        this.numCount = tmp === 0x06 ? this.readDword() : 1;
+      }
+      this.numCount -= 1;
+      return this.readDword() | 0;
+    }
+    this.findNextNoneWhiteSpace();
+    let negative = false;
+    if (this.pos < this.end && this.buf[this.pos] === 0x2d) {
+      negative = true;
+      this.pos++;
+    }
+    if (this.pos >= this.end || this.buf[this.pos] < 0x30 || this.buf[this.pos] > 0x39) {
+      throw new XParseError(`number expected @${this.pos}`);
+    }
+    let value = 0;
+    while (this.pos < this.end &&
+           this.buf[this.pos] >= 0x30 && this.buf[this.pos] <= 0x39) {
+      value = value * 10 + (this.buf[this.pos] - 0x30);
+      this.pos++;
+    }
+    this.checkForSeparator();
+    return negative ? -value : value;
+  }
+
+  /** assimp ReadFloat — shares numCount with readInt in binary mode. */
+  readFloat(): number {
+    if (this.binary) {
+      if (this.numCount === 0) {
+        const tmp = this.readWord();
+        this.numCount = tmp === 0x07 ? this.readDword() : 1;
+      }
+      this.numCount -= 1;
+      this.need(this.floatSize);
+      const v = this.floatSize === 4
+        ? this.view.getFloat32(this.pos, true)
+        : this.view.getFloat64(this.pos, true);
+      this.pos += this.floatSize;
+      return v;
+    }
+    this.findNextNoneWhiteSpace();
+    // MSVC NaN/IND literals written by exporters (assimp handles these)
+    const rest = this.buf.subarray(this.pos, this.pos + 10);
+    const text = String.fromCharCode(...rest);
+    for (const pat of ['-1.#IND00', '1.#IND00', '-1.#QNAN0', '1.#QNAN0', '-1.#SNAN0', '1.#SNAN0']) {
+      if (text.startsWith(pat)) {
+        this.pos += pat.length;
+        this.checkForSeparator();
+        return 0;
+      }
+    }
+    const start = this.pos;
+    while (this.pos < this.end) {
+      const c = this.buf[this.pos];
+      const digit = c >= 0x30 && c <= 0x39;
+      if (digit || c === 0x2d || c === 0x2b || c === 0x2e ||
+          c === 0x65 /* e */ || c === 0x45 /* E */) {
+        this.pos++;
+      } else {
+        break;
+      }
+    }
+    if (this.pos === start) throw new XParseError(`number expected @${this.pos}`);
+    const v = parseFloat(String.fromCharCode(...this.buf.subarray(start, this.pos)));
+    if (Number.isNaN(v)) throw new XParseError(`bad float @${start}`);
+    this.checkForSeparator();
     return v;
+  }
+
+  /** text: expect one `,` or `;` (binary: no-op — mirrors assimp). */
+  checkForSeparator(): void {
+    if (this.binary) return;
+    const t = this.getToken();
+    if (t !== ',' && t !== ';') {
+      throw new XParseError(`separator ',' or ';' expected, got "${t}" @${this.pos}`);
+    }
+  }
+
+  /** text: expect one `;` (binary: no-op). */
+  checkForSemicolon(): void {
+    if (this.binary) return;
+    const t = this.getToken();
+    if (t !== ';') {
+      throw new XParseError(`semicolon expected, got "${t}" @${this.pos}`);
+    }
+  }
+
+  /** text: consume one `,`/`;` if present, else no-op (binary: no-op). */
+  testForSeparator(): void {
+    if (this.binary) return;
+    const save = this.pos;
+    this.findNextNoneWhiteSpace();
+    if (this.pos < this.end &&
+        (this.buf[this.pos] === 0x2c || this.buf[this.pos] === 0x3b)) {
+      this.pos++;
+    } else {
+      this.pos = save;
+    }
+  }
+
+  /** text: raw-check for a second `;` right at the cursor (assimp quirk). */
+  skipRawSemicolon(): void {
+    if (this.binary) return;
+    if (this.pos < this.end && this.buf[this.pos] === 0x3b) this.pos++;
   }
 
   readVector3(): [number, number, number] {
     const x = this.readFloat();
     const y = this.readFloat();
     const z = this.readFloat();
+    this.testForSeparator();
     return [x, y, z];
   }
 
+  readVector2(): [number, number] {
+    const x = this.readFloat();
+    const y = this.readFloat();
+    this.testForSeparator();
+    return [x, y];
+  }
+
+  /** text: quoted `"name";` — binary: plain token (assimp GetNextTokenAsString). */
+  getTokAsString(): string {
+    if (this.binary) {
+      const t = this.getToken();
+      if (t === null) throw new XParseError('EOF reading string');
+      return t;
+    }
+    this.findNextNoneWhiteSpace();
+    if (this.pos >= this.end || this.buf[this.pos] !== 0x22 /* " */) {
+      throw new XParseError(`quotation mark expected @${this.pos}`);
+    }
+    this.pos++;
+    const start = this.pos;
+    while (this.pos < this.end && this.buf[this.pos] !== 0x22) this.pos++;
+    if (this.pos >= this.end) throw new XParseError('unterminated string');
+    const s = String.fromCharCode(...this.buf.subarray(start, this.pos));
+    this.pos++; // closing quote
+    // assimp then requires `;` immediately after the quote
+    if (this.pos < this.end && this.buf[this.pos] === 0x3b) this.pos++;
+    return s;
+  }
+
   /**
-   * assimp GetNextToken (binary branch): returns the next NAME/STRING or a
-   * single-char delimiter ('{', '}', …); skips scalar/list/guid payloads.
+   * assimp GetNextToken: binary → NAME/STRING/delimiter (lists skipped);
+   * text → whitespace-delimited word, single-char `; } { ,` kept whole.
    * Returns null at end of data.
    */
   getToken(): string | null {
+    if (!this.binary) {
+      this.findNextNoneWhiteSpace();
+      if (this.pos >= this.end) return null;
+      let s = '';
+      while (this.pos < this.end && !this.isSpace(this.buf[this.pos])) {
+        const c = this.buf[this.pos];
+        if (c === 0x3b || c === 0x7d || c === 0x7b || c === 0x2c /* ; } { , */) {
+          if (!s) {
+            s = String.fromCharCode(c);
+            this.pos++;
+          }
+          break;
+        }
+        s += String.fromCharCode(c);
+        this.pos++;
+      }
+      return s;
+    }
     if (this.end - this.pos < 2) return null;
     const tok = this.readWord();
     switch (tok) {
@@ -246,8 +407,7 @@ function skipUnknown(r: XReader): void {
 
 function parseTextureFilename(r: XReader): string {
   r.readHead();
-  const name = r.getToken();
-  if (name === null) throw new XParseError('EOF reading texture filename');
+  const name = r.getTokAsString();
   r.checkClosingBrace();
   // exporters sometimes write backslash paths
   return name.replace(/\\\\/g, '/');
@@ -255,14 +415,18 @@ function parseTextureFilename(r: XReader): string {
 
 function parseMaterial(r: XReader): XMaterial {
   const name = r.readHead() || 'material';
-  const mat: XMaterial = {
-    name,
-    diffuse: [r.readFloat(), r.readFloat(), r.readFloat(), r.readFloat()],
-    power: r.readFloat(),
-    specular: [r.readFloat(), r.readFloat(), r.readFloat()],
-    emissive: [r.readFloat(), r.readFloat(), r.readFloat()],
-    textures: [],
-  };
+  // text: `r,g,b,a;;` / `p;` / `r,g,b;;` groups (assimp ReadRGBA/ReadFloat/ReadRGB)
+  const diffuse: [number, number, number, number] = [
+    r.readFloat(), r.readFloat(), r.readFloat(), r.readFloat()];
+  r.testForSeparator();
+  const power = r.readFloat();
+  const specular: [number, number, number] = [
+    r.readFloat(), r.readFloat(), r.readFloat()];
+  r.testForSeparator();
+  const emissive: [number, number, number] = [
+    r.readFloat(), r.readFloat(), r.readFloat()];
+  r.testForSeparator();
+  const mat: XMaterial = { name, diffuse, power, specular, emissive, textures: [] };
   for (;;) {
     const t = r.getToken();
     if (t === null) throw new XParseError('EOF in material');
@@ -291,6 +455,7 @@ function parseMeshNormals(r: XReader, mesh: XMesh): void {
     const n = r.readInt();
     const face: number[] = [];
     for (let i = 0; i < n; i++) face.push(r.readInt());
+    r.testForSeparator();
     mesh.normalFaces.push(face);
   }
   r.checkClosingBrace();
@@ -304,7 +469,8 @@ function parseMeshTextureCoords(r: XReader, mesh: XMesh): void {
       `texcoord count ${numCoords} != vertex count ${mesh.positions.length / 3}`);
   }
   for (let i = 0; i < numCoords; i++) {
-    mesh.texCoords.push(r.readFloat(), r.readFloat());
+    const [u, v] = r.readVector2();
+    mesh.texCoords.push(u, v);
   }
   r.checkClosingBrace();
 }
@@ -318,6 +484,7 @@ function parseMeshMaterialList(r: XReader, mesh: XMesh): void {
       `per-face material index count ${numMatIndices} != face count ${mesh.faces.length}`);
   }
   for (let i = 0; i < numMatIndices; i++) mesh.faceMaterials.push(r.readInt());
+  r.skipRawSemicolon(); // text: optional second `;` after the index list
   while (mesh.faceMaterials.length < mesh.faces.length) {
     mesh.faceMaterials.push(mesh.faceMaterials[0] ?? 0);
   }
@@ -326,7 +493,8 @@ function parseMeshMaterialList(r: XReader, mesh: XMesh): void {
     if (t === null) throw new XParseError('EOF in material list');
     if (t === '}') break;
     if (t === '{') {
-      // material reference: { materialName }
+      // material reference: { materialName } — resolved against the
+      // file's global Material objects after parsing
       const refName = r.getToken();
       mesh.materials.push({
         name: refName ?? 'ref',
@@ -335,6 +503,7 @@ function parseMeshMaterialList(r: XReader, mesh: XMesh): void {
         specular: [0, 0, 0],
         emissive: [0, 0, 0],
         textures: [],
+        isReference: true,
       });
       r.checkClosingBrace();
     } else if (t === 'Material') {
@@ -349,11 +518,12 @@ function parseMeshMaterialList(r: XReader, mesh: XMesh): void {
 
 function parseSkinWeights(r: XReader): void {
   r.readHead();
-  r.getToken(); // transform node name
+  r.getTokAsString(); // transform node name (`"Bone01-0";` in text mode)
   const numWeights = r.readInt();
   for (let i = 0; i < numWeights; i++) r.readInt(); // vertex indices
   for (let i = 0; i < numWeights; i++) r.readFloat(); // weights
   for (let i = 0; i < 16; i++) r.readFloat(); // offset matrix
+  r.checkForSemicolon(); // text: `;;` after the matrix row
   r.checkClosingBrace();
 }
 
@@ -385,6 +555,7 @@ function parseMesh(r: XReader): XMesh {
     if (n < 3) throw new XParseError(`invalid index count ${n} for face ${f}`);
     const face: number[] = [];
     for (let i = 0; i < n; i++) face.push(r.readInt());
+    r.testForSeparator(); // text: trailing `,` / `;` after each face row
     mesh.faces.push(face);
   }
   for (;;) {
@@ -420,6 +591,7 @@ function parseFrame(r: XReader): XFrame {
       const m: number[] = [];
       for (let i = 0; i < 16; i++) m.push(r.readFloat());
       frame.matrix = m;
+      r.checkForSemicolon(); // text: `;;` after the matrix row
       r.checkClosingBrace();
     } else if (t === 'Mesh') frame.meshes.push(parseMesh(r));
     else skipUnknown(r);
@@ -437,15 +609,19 @@ function parseAnimationKey(r: XReader): void {
     if (keyType === 0) {
       r.readInt(); // must be 4
       for (let i = 0; i < 4; i++) r.readFloat();
+      r.checkForSemicolon(); // text: `;;` after quaternion (assimp)
     } else if (keyType === 1 || keyType === 2) {
       r.readInt(); // must be 3
       r.readFloat(); r.readFloat(); r.readFloat();
+      r.testForSeparator(); // text: ReadVector3 trailing separator
     } else if (keyType === 3 || keyType === 4) {
       r.readInt(); // must be 16
       for (let i = 0; i < 16; i++) r.readFloat();
+      r.checkForSemicolon(); // text: `;;` after matrix (assimp)
     } else {
       throw new XParseError(`unknown animation key type ${keyType}`);
     }
+    r.checkForSeparator(); // per-key `,` / `;` (assimp: after every key)
   }
   r.checkClosingBrace();
 }
@@ -465,22 +641,22 @@ function parseAnimation(r: XReader): void {
 }
 
 /**
- * Parse a binary DirectX `.x` file.
- * Throws on text-format files (v1 scope) or malformed data.
+ * Parse a DirectX `.x` file — binary (`xof 0303bin …`) or text
+ * (`xof 0303txt …`). bzip-compressed files must be MSZIP-decompressed
+ * first (tools/extract_models.py bakes them as `bin`).
  */
 export function parseXFile(data: Uint8Array): XFile {
   const header = new TextDecoder('latin1').decode(data.subarray(0, 16));
   const m = /^xof (\d{2})(\d{2})(bin|txt) (\d{2})(\d{2})$/.exec(header);
   if (!m) throw new XParseError(`bad header "${header}"`);
-  if (m[3] !== 'bin') {
-    throw new XParseError(
-      `text-format .x ("${header}") is out of scope for v1 — extract_models.py bakes binary meshes only`);
-  }
   const r = new XReader(data);
+  r.binary = m[3] === 'bin';
   r.pos = 16;
   r.floatSize = parseInt(m[5] + m[6], 10) === 64 ? 8 : 4;
 
-  const out: XFile = { frames: [], globalMeshes: [], animTicksPerSecond: null };
+  const out: XFile = {
+    frames: [], globalMeshes: [], globalMaterials: [], animTicksPerSecond: null,
+  };
   for (;;) {
     const t = r.getToken();
     if (t === null) break;
@@ -506,14 +682,35 @@ export function parseXFile(data: Uint8Array): XFile {
         else skipUnknown(r);
       }
     } else if (t === 'Material') {
-      // global material — parsed only to stay in sync; viewer uses mesh materials
-      parseMaterial(r);
+      out.globalMaterials.push(parseMaterial(r));
     } else if (t === '}') {
       // stray close at top level — assimp warns, we ignore
     } else {
       skipUnknown(r);
     }
   }
+
+  // resolve `{ name }` material references against global Material objects
+  // (text-format exporters define PDX materials top-level, meshes reference them)
+  const resolve = (meshes: XMesh[]): void => {
+    for (const mesh of meshes) {
+      for (let i = 0; i < mesh.materials.length; i++) {
+        const mat = mesh.materials[i];
+        if (!mat.isReference) continue;
+        const global = out.globalMaterials.find((g) => g.name === mat.name);
+        if (global) mesh.materials[i] = { ...global, name: mat.name };
+      }
+    }
+  };
+  for (const frame of out.frames) {
+    const walk = (f: XFrame): void => {
+      resolve(f.meshes);
+      for (const c of f.children) walk(c);
+    };
+    walk(frame);
+  }
+  resolve(out.globalMeshes);
+
   return out;
 }
 

@@ -39,9 +39,10 @@ for (const item of manifest) {
   const data = new Uint8Array(fs.readFileSync(path.join(root, item.model)));
   console.log(`\n-- ${rel} (${data.length}B) — ${item.entry}`);
 
-  // header: binary .x, float32
+  // header: binary or text .x, float32 (bzip is pre-decomposed by the tool)
   const header = Buffer.from(data.subarray(0, 16)).toString('latin1');
-  ok(header === 'xof 0303bin 0032', `header "${header}"`);
+  ok(header === 'xof 0303bin 0032' || header === 'xof 0303txt 0032',
+    `header "${header}"`);
 
   const file = parseXFile(data);
   const meshes = collectMeshes(file);
@@ -67,8 +68,18 @@ for (const item of manifest) {
         if (idx < 0 || idx >= nV) indexOk = false;
       }
     }
-    if (mesh.normals.length > 0 && mesh.normals.length !== mesh.positions.length) {
-      normalOk = false;
+    if (mesh.normals.length > 0) {
+      // .x normals are their own list indexed by normalFaces (may differ
+      // from vertex count) — only require a coherent index space
+      if (mesh.normals.length % 3 !== 0) normalOk = false;
+      if (mesh.normalFaces.length > 0 &&
+          mesh.normalFaces.length !== mesh.faces.length) normalOk = false;
+      const nN = mesh.normals.length / 3;
+      for (const face of mesh.normalFaces) {
+        for (const idx of face) {
+          if (idx < 0 || idx >= nN) normalOk = false;
+        }
+      }
     }
     if (mesh.texCoords.length > 0 && mesh.texCoords.length / 2 !== nV) {
       texCoordOk = false;
@@ -96,15 +107,26 @@ for (const item of manifest) {
     const texPath = path.join(root, tex);
     const exists = fs.existsSync(texPath);
     ok(exists, `texture file ${tex} exists`);
-    if (exists) {
-      const dds = fs.readFileSync(texPath);
-      ok(dds.subarray(0, 4).toString('latin1') === 'DDS ', `${tex} fourcc "DDS "`);
-      const fourcc = dds.subarray(84, 88).toString('latin1');
+    if (!exists) continue;
+    const raw = fs.readFileSync(texPath);
+    if (tex.toLowerCase().endsWith('.dds')) {
+      ok(raw.subarray(0, 4).toString('latin1') === 'DDS ', `${tex} fourcc "DDS "`);
+      const fourcc = raw.subarray(84, 88).toString('latin1');
       ok(fourcc === 'DXT1' || fourcc === 'DXT3' || fourcc === 'DXT5',
         `${tex} compression ${fourcc}`);
-      const w = dds.readUInt32LE(16);
-      const h = dds.readUInt32LE(12);
+      const w = raw.readUInt32LE(16);
+      const h = raw.readUInt32LE(12);
       ok(w > 0 && h > 0, `${tex} size ${w}x${h}`);
+    } else if (tex.toLowerCase().endsWith('.tga')) {
+      const imgType = raw[2]; // 2 = uncompressed truecolor, 10 = RLE
+      ok(imgType === 2 || imgType === 10, `${tex} TGA type ${imgType}`);
+      const w = raw.readUInt16LE(12);
+      const h = raw.readUInt16LE(14);
+      const bpp = raw[16];
+      ok(w > 0 && h > 0, `${tex} size ${w}x${h}`);
+      ok(bpp === 24 || bpp === 32, `${tex} bpp ${bpp}`);
+    } else {
+      ok(false, `${tex}: unknown texture extension`);
     }
   }
 
@@ -125,6 +147,13 @@ for (const item of manifest) {
 
 ok(totalVertices > 1000, `total vertices > 1000 (${totalVertices})`);
 ok(totalFaces > 1000, `total faces > 1000 (${totalFaces})`);
+
+const formats = new Set(manifest.map((m) => {
+  const d = fs.readFileSync(path.join(root, m.model));
+  return d.subarray(8, 11).toString('latin1');
+}));
+ok(formats.has('bin') && formats.has('txt'),
+  `both .x formats exercised (${[...formats].join(',')})`);
 
 console.log(`\n${fail === 0 ? 'PASS' : 'FAIL'} ${pass}/${pass + fail} model checks — ` +
   `${manifest.length} meshes, ${totalVertices} verts, ${totalFaces} faces`);

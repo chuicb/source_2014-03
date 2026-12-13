@@ -5971,6 +5971,21 @@ static void Test_P17_RoomTally()
     ok = killAndPick( false, directId, directTmp );
     CHECK( ok && directId > 0, "P17 direct pickup (RT NOT) after wipe" );
 
+    // Pin the temp-park path: drop ids roll off the live server RNG
+    // (shifted by every e2e/testclient run since server start), so the
+    // second drop can legally match directId -- PrepareInsert would then
+    // MERGE into that PT_QUANTITY stack (cap 100) and never reach the
+    // temp branch, cascading the four asserts below. The settlement
+    // tally is room-memory (TallyPickedP17), so removing the row does
+    // not affect it; D16-3 then validates the surviving fill rows.
+    {
+        char sql[256];
+        snprintf( sql, sizeof(sql),
+                  "DELETE FROM unit_items WHERE unit_uid=%lld AND item_id=%d;",
+                  (long long)uid, directId );
+        CHECK( P5_SqlExec( sql ), "P17 drop direct-pickup row (pin temp path)" );
+    }
+
     // fill every category to the cap so the next pickup cannot fit
     {
         static char sql[1 << 20];

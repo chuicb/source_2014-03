@@ -11,6 +11,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { DDSLoader } from 'three/addons/loaders/DDSLoader.js';
+import { TGALoader } from 'three/addons/loaders/TGALoader.js';
 import { collectMeshes, parseXFile, type XMaterial, type XMesh } from './xfile';
 
 interface ManifestEntry {
@@ -30,13 +31,19 @@ let raf = 0;
 let disposed = false;
 
 const ddsLoader = new DDSLoader();
+const tgaLoader = new TGALoader();
+const plainLoader = new THREE.TextureLoader();
 const texCache = new Map<string, Promise<THREE.Texture | null>>();
 
 function loadTexture(url: string): Promise<THREE.Texture | null> {
   let p = texCache.get(url);
   if (!p) {
+    const lower = url.toLowerCase();
+    const loader = lower.endsWith('.dds') ? ddsLoader
+      : lower.endsWith('.tga') ? tgaLoader
+      : plainLoader;
     p = new Promise<THREE.Texture | null>((resolve) => {
-      ddsLoader.load(
+      loader.load(
         url,
         (tex) => {
           tex.colorSpace = THREE.SRGBColorSpace;

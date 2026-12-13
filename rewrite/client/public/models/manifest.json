@@ -42,5 +42,137 @@
     "bytes": 4000,
     "uncompressed": 15202,
     "why": "small shield mesh -> monster_gliter_shield_M01.dds"
+  },
+  {
+    "model": "models/arme_evasion.x",
+    "entry": "Arme_Evasion.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/Arme_Evasion.tga"
+    ],
+    "bytes": 11677,
+    "uncompressed": 11677,
+    "why": "skill effect mesh -> Arme_Evasion.tga"
+  },
+  {
+    "model": "models/catastrophe_laser_memo.x",
+    "entry": "Catastrophe_Laser_MEMO.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/Laser_Benders_MEMO.tga"
+    ],
+    "bytes": 38561,
+    "uncompressed": 38561,
+    "why": "boss laser effect -> Laser_Benders_MEMO.tga"
+  },
+  {
+    "model": "models/chargempa.x",
+    "entry": "ChargeMPA.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/ChargeSoulA.tga"
+    ],
+    "bytes": 8445,
+    "uncompressed": 8445,
+    "why": "MP charge effect -> ChargeSoulA.tga"
+  },
+  {
+    "model": "models/chargempb.x",
+    "entry": "ChargeMPB.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/ChargeSoulB.tga"
+    ],
+    "bytes": 12179,
+    "uncompressed": 12179,
+    "why": "MP charge effect -> ChargeSoulB.tga"
+  },
+  {
+    "model": "models/divekickbombing01.x",
+    "entry": "DiveKickBombing01.x",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/Lire_03_DiveBombingKick01.tga"
+    ],
+    "bytes": 12320,
+    "uncompressed": 12320,
+    "why": "Lire dive-kick effect -> Lire_03_DiveBombingKick01.tga"
+  },
+  {
+    "model": "models/flamegager.x",
+    "entry": "Effect_ElSword_FlameGager.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/FlameGager.tga"
+    ],
+    "bytes": 31105,
+    "uncompressed": 31105,
+    "why": "Elsword skill effect -> FlameGager.tga"
+  },
+  {
+    "model": "models/flamegager_land.x",
+    "entry": "Effect_ElSword_FlameGagerLand.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/FlameGager.tga"
+    ],
+    "bytes": 32101,
+    "uncompressed": 32101,
+    "why": "Elsword skill landing -> FlameGager.tga"
+  },
+  {
+    "model": "models/magnumblade.x",
+    "entry": "Effect_ElSword_MagnumBlade.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/Effect_ElSword_MagnumBlade.tga"
+    ],
+    "bytes": 27361,
+    "uncompressed": 27361,
+    "why": "Elsword skill effect -> Effect_ElSword_MagnumBlade.tga"
+  },
+  {
+    "model": "models/magnumblade_fire.x",
+    "entry": "Effect_ElSword_MagnumBladeFire.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/Effect_ElSword_MagnumBladeFire.tga"
+    ],
+    "bytes": 56467,
+    "uncompressed": 56467,
+    "why": "Elsword skill fire variant -> Effect_ElSword_MagnumBladeFire.tga"
+  },
+  {
+    "model": "models/megaslash.x",
+    "entry": "Effect_ElSword_MegaSlash.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/MegaSlash.tga"
+    ],
+    "bytes": 18208,
+    "uncompressed": 18208,
+    "why": "Elsword skill effect -> MegaSlash.tga"
+  },
+  {
+    "model": "models/megaslash_backdust.x",
+    "entry": "Effect_ElSword_MegaSlashBackDust.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/MegaSlash.tga"
+    ],
+    "bytes": 15165,
+    "uncompressed": 15165,
+    "why": "MegaSlash back dust -> MegaSlash.tga"
+  },
+  {
+    "model": "models/dropdown.x",
+    "entry": "Effect_ElSword_dropdown.X",
+    "kom": "data002.kom",
+    "textures": [
+      "textures/DropDown.tga"
+    ],
+    "bytes": 132286,
+    "uncompressed": 132286,
+    "why": "Elsword dropdown effect -> DropDown.tga"
   }
 ]
