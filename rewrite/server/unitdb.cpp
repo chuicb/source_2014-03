@@ -197,7 +197,12 @@ bool UnitDB::Open( const std::string& path )
         "  period_type  INTEGER NOT NULL DEFAULT 2,"
         "  usage_type   INTEGER NOT NULL DEFAULT 10,"
         "  item_state   INTEGER NOT NULL DEFAULT 0,"
-        "  item_socket  TEXT NOT NULL DEFAULT '[]'"
+        "  item_socket  TEXT NOT NULL DEFAULT '[]',"
+        // Phase 14: seal byte (m_ucSealData), random-socket options
+        // (m_vecRandomSocket), expanded socket count (m_byteExpanded).
+        "  seal_data    INTEGER NOT NULL DEFAULT 0,"
+        "  random_socket TEXT NOT NULL DEFAULT '[]',"
+        "  expanded_socket INTEGER NOT NULL DEFAULT 0"
         ");"
         "CREATE INDEX IF NOT EXISTS idx_unit_items_unit"
         "  ON unit_items ( unit_uid, slot_category, slot_id );";
@@ -208,32 +213,50 @@ bool UnitDB::Open( const std::string& path )
     }
     // Phase 12: databases created before sockets lack the column --
     // PRAGMA table_info + ALTER (tolerated no-op when already present).
+    // Phase 14: same pattern for seal_data / random_socket /
+    // expanded_socket.
     {
-        sqlite3_stmt* stmt = nullptr;
-        bool haveCol = false;
-        if( sqlite3_prepare_v2( (sqlite3*)m_db,
-                                "PRAGMA table_info(unit_items);",
-                                -1, &stmt, nullptr ) == SQLITE_OK )
+        static const struct { const char* name; const char* ddl; }
+        kMigrate[] = {
+            { "item_socket",
+              "ALTER TABLE unit_items ADD COLUMN"
+              " item_socket TEXT NOT NULL DEFAULT '[]';" },
+            { "seal_data",
+              "ALTER TABLE unit_items ADD COLUMN"
+              " seal_data INTEGER NOT NULL DEFAULT 0;" },
+            { "random_socket",
+              "ALTER TABLE unit_items ADD COLUMN"
+              " random_socket TEXT NOT NULL DEFAULT '[]';" },
+            { "expanded_socket",
+              "ALTER TABLE unit_items ADD COLUMN"
+              " expanded_socket INTEGER NOT NULL DEFAULT 0;" },
+        };
+        for( const auto& mig : kMigrate )
         {
-            while( sqlite3_step( stmt ) == SQLITE_ROW )
+            sqlite3_stmt* stmt = nullptr;
+            bool haveCol = false;
+            if( sqlite3_prepare_v2( (sqlite3*)m_db,
+                                    "PRAGMA table_info(unit_items);",
+                                    -1, &stmt, nullptr ) == SQLITE_OK )
             {
-                const char* name =
-                    (const char*)sqlite3_column_text( stmt, 1 );
-                if( name != nullptr && std::string( name ) == "item_socket" )
+                while( sqlite3_step( stmt ) == SQLITE_ROW )
                 {
-                    haveCol = true;
-                    break;
+                    const char* name =
+                        (const char*)sqlite3_column_text( stmt, 1 );
+                    if( name != nullptr && std::string( name ) == mig.name )
+                    {
+                        haveCol = true;
+                        break;
+                    }
                 }
             }
-        }
-        if( stmt != nullptr )
-            sqlite3_finalize( stmt );
-        if( !haveCol )
-        {
-            sqlite3_exec( (sqlite3*)m_db,
-                          "ALTER TABLE unit_items ADD COLUMN"
-                          " item_socket TEXT NOT NULL DEFAULT '[]';",
-                          nullptr, nullptr, nullptr );
+            if( stmt != nullptr )
+                sqlite3_finalize( stmt );
+            if( !haveCol )
+            {
+                sqlite3_exec( (sqlite3*)m_db, mig.ddl,
+                              nullptr, nullptr, nullptr );
+            }
         }
     }
     BackfillUnitState();
@@ -446,7 +469,7 @@ bool UnitDB::GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out )
     const char* sql =
         "SELECT item_uid, item_id, slot_category, slot_id, quantity,"
         " endurance, enchant_level, period_type, usage_type, item_state,"
-        " item_socket"
+        " item_socket, seal_data, random_socket, expanded_socket"
         " FROM unit_items WHERE unit_uid = ?"
         " ORDER BY slot_category, slot_id, item_uid;";
     sqlite3_stmt* stmt = nullptr;
@@ -467,11 +490,11 @@ bool UnitDB::GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out )
         r.usageType    = sqlite3_column_int( stmt, 8 );
         r.itemState    = sqlite3_column_int( stmt, 9 );
         // Phase 12: '[1201,0]' socket list (0 = empty slot)
-        const unsigned char* sock =
-            sqlite3_column_text( stmt, 10 );
-        if( sock != nullptr )
-        {
-            const char* p = (const char*)sock;
+        // Phase 14: same shape for random_socket (col 12).
+        auto parseIntList = []( const unsigned char* txt,
+                                std::vector<int>& dst ) {
+            if( txt == nullptr ) return;
+            const char* p = (const char*)txt;
             for( ; *p; ++p )
             {
                 if( *p < '0' || *p > '9' )
@@ -482,11 +505,15 @@ bool UnitDB::GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out )
                     v = v * 10 + ( *p - '0' );
                     ++p;
                 }
-                r.sockets.push_back( v );
+                dst.push_back( v );
                 if( *p == '\0' )
                     break;
             }
-        }
+        };
+        parseIntList( sqlite3_column_text( stmt, 10 ), r.sockets );
+        r.sealData       = sqlite3_column_int( stmt, 11 );
+        parseIntList( sqlite3_column_text( stmt, 12 ), r.randomSockets );
+        r.expandedSocket = sqlite3_column_int( stmt, 13 );
         out.push_back( r );
     }
     sqlite3_finalize( stmt );
@@ -618,6 +645,66 @@ bool UnitDB::SetItemEndurance( int64_t unitUid, int64_t itemUid,
               "UPDATE unit_items SET endurance=%d"
               " WHERE unit_uid=%lld AND item_uid=%lld;",
               endurance, (long long)unitUid, (long long)itemUid );
+    return Exec( sql );
+}
+
+// Phase 14: seal byte / random sockets / expanded socket count.
+bool UnitDB::SetItemSealData( int64_t unitUid, int64_t itemUid,
+                              int sealData )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "UPDATE unit_items SET seal_data=%d"
+              " WHERE unit_uid=%lld AND item_uid=%lld;",
+              sealData, (long long)unitUid, (long long)itemUid );
+    return Exec( sql );
+}
+
+bool UnitDB::SetItemState( int64_t unitUid, int64_t itemUid, int state )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "UPDATE unit_items SET item_state=%d"
+              " WHERE unit_uid=%lld AND item_uid=%lld;",
+              state, (long long)unitUid, (long long)itemUid );
+    return Exec( sql );
+}
+
+bool UnitDB::SetItemRandomSocket( int64_t unitUid, int64_t itemUid,
+                                  const std::vector<int>& randomSockets )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    std::string json = "[";
+    for( size_t i = 0; i < randomSockets.size(); ++i )
+    {
+        if( i != 0 )
+            json += ",";
+        json += std::to_string( randomSockets[i] );
+    }
+    json += "]";
+    // values are digits/commas/brackets only -> safe to interpolate
+    std::string sql =
+        "UPDATE unit_items SET random_socket='" + json + "'"
+        " WHERE unit_uid=" + std::to_string( (long long)unitUid ) +
+        " AND item_uid=" + std::to_string( (long long)itemUid ) + ";";
+    return Exec( sql.c_str() );
+}
+
+bool UnitDB::SetItemExpandedSocket( int64_t unitUid, int64_t itemUid,
+                                    int expandedSocket )
+{
+    std::lock_guard<std::recursive_mutex> lock( m_mutex );
+    if( !m_open || unitUid <= 0 || itemUid <= 0 ) return false;
+    char sql[256];
+    snprintf( sql, sizeof( sql ),
+              "UPDATE unit_items SET expanded_socket=%d"
+              " WHERE unit_uid=%lld AND item_uid=%lld;",
+              expandedSocket, (long long)unitUid, (long long)itemUid );
     return Exec( sql );
 }
 

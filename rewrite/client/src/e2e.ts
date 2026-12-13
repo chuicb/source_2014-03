@@ -521,6 +521,76 @@ async function main(): Promise<void> {
   const repVec = repR.i32();
   check("ACK EGS_REPAIR_ITEM empty list -> iOK==0, empty vec",
     repOK === 0 && repVec === 0, `iOK=${repOK} vec=${repVec}`);
+  // Phase 14: the real handlers parse the requests -- uid 0 has no
+  // inventory row, so each gate replies with its NetError_def_TW.h
+  // ordinal (SEAL 579 / IDENTIFY 468 / EVALUATE 1266 / RESTORE 380 /
+  // RESTORE_EVAL 1266 / SOCKET_EXPAND 1384 / USE_ITEM 501).
+  client.sendEvent(ID.EGS_SEAL_ITEM_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iDestItemUID (no such row)
+    w.i64(0);   // m_iSealItemUID
+  }));
+  const sealOK = new Reader(
+    (await client.recvUntil(ID.EGS_SEAL_ITEM_ACK)).payload.data).i32();
+  check("ACK EGS_SEAL_ITEM uid0 -> iOK==579",
+    sealOK === 579, `iOK=${sealOK}`);
+  client.sendEvent(ID.EGS_UNSEAL_ITEM_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iDestItemUID
+  }));
+  const unsealOK = new Reader(
+    (await client.recvUntil(ID.EGS_UNSEAL_ITEM_ACK)).payload.data).i32();
+  check("ACK EGS_UNSEAL_ITEM uid0 -> iOK==579",
+    unsealOK === 579, `iOK=${unsealOK}`);
+  client.sendEvent(ID.EGS_IDENTIFY_ITEM_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iItemUID
+    w.i32(1);   // m_iQuantity
+  }));
+  const identOK = new Reader(
+    (await client.recvUntil(ID.EGS_IDENTIFY_ITEM_ACK)).payload.data).i32();
+  check("ACK EGS_IDENTIFY_ITEM uid0 -> iOK==468",
+    identOK === 468, `iOK=${identOK}`);
+  client.sendEvent(ID.EGS_ITEM_EVALUATE_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iItemUID
+  }));
+  const evalR = new Reader(
+    (await client.recvUntil(ID.EGS_ITEM_EVALUATE_ACK)).payload.data);
+  const evalOK = evalR.i32(); const evalED = evalR.i32();
+  check("ACK EGS_ITEM_EVALUATE uid0 -> iOK==1266",
+    evalOK === 1266 && evalED >= 0, `iOK=${evalOK} ed=${evalED}`);
+  client.sendEvent(ID.EGS_RESTORE_ITEM_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iItemUID
+  }));
+  const resOK = new Reader(
+    (await client.recvUntil(ID.EGS_RESTORE_ITEM_ACK)).payload.data).i32();
+  check("ACK EGS_RESTORE_ITEM uid0 -> iOK==380",
+    resOK === 380, `iOK=${resOK}`);
+  client.sendEvent(ID.EGS_RESTORE_ITEM_EVALUATE_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iSupportItemUID
+    w.i64(0);   // m_iTargetItemUID
+  }));
+  const resEvOK = new Reader(
+    (await client.recvUntil(ID.EGS_RESTORE_ITEM_EVALUATE_ACK)).payload.data
+  ).i32();
+  check("ACK EGS_RESTORE_ITEM_EVALUATE uid0 -> iOK==1266",
+    resEvOK === 1266, `iOK=${resEvOK}`);
+  client.sendEvent(ID.EGS_SOCKET_EXPAND_ITEM_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iMaterialItemUID
+    w.i64(0);   // m_iTargetItemUID (checked first -> FIELD_BOSS_08)
+  }));
+  const expOK = new Reader(
+    (await client.recvUntil(ID.EGS_SOCKET_EXPAND_ITEM_ACK)).payload.data
+  ).i32();
+  check("ACK EGS_SOCKET_EXPAND_ITEM uid0 -> iOK==1384",
+    expOK === 1384, `iOK=${expOK}`);
+  client.sendEvent(ID.EGS_USE_ITEM_IN_INVENTORY_REQ, payloadOf((w) => {
+    w.i64(0);   // m_iItemUID
+    w.i64(7);   // m_iTempCode (echoed back)
+  }));
+  const useR = new Reader(
+    (await client.recvUntil(ID.EGS_USE_ITEM_IN_INVENTORY_ACK)).payload.data);
+  const useOK = useR.i32(); useR.i32(); useR.i32(); useR.i32(); useR.i32();
+  const useTemp = useR.i64();
+  check("ACK EGS_USE_ITEM_IN_INVENTORY uid0 -> iOK==501, temp echo 7",
+    useOK === 501 && useTemp === 7n, `iOK=${useOK} temp=${useTemp}`);
   client.sendEvent(ID.EGS_ACCEPT_FRIEND_REQ);
   const frR = new Reader(
     (await client.recvUntil(ID.EGS_ACCEPT_FRIEND_ACK)).payload.data);

@@ -1609,3 +1609,186 @@ tutorial room 內 E_EQUIP end0 修復 → ACK＋**REPAIR_ITEM_NOT** 列還原
 x2.exe；REPAIR REQ 依 exe 單欄）。client：`tsc --noEmit` 0、golden、
 art 7/7、e2e（Tier E stub 測試改真語意：ENCHANT uid0→369、
 DELETE uid0→97、REPAIR 空列→0）、e2e:p5、e2e:field、build 全綠。
+
+## Phase 14 — item economy：SEAL/UNSEAL、IDENTIFY、EVALUATE、RESTORE、SOCKET_EXPAND、USE_ITEM（寫），2026-12-12
+
+原版八鏈分佈（GSUserInventory.cpp handler → Inventory.cpp core）：
+**SEAL**＝:7103→SealItem:16612；**UNSEAL**＝:7198→UnsealItem:17060；
+**IDENTIFY**＝:3932→IdentifyItem:14868；**ITEM_EVALUATE**＝:8639→
+ItemEvaluateCheck:20086＋ItemEvaluateResult:20265；**RESTORE_ITEM_EVAL**
+＝:8770→RestoreItemEvaluateCheck:20372＋RestoreItemEvaluateResult:20557；
+**RESTORE_ITEM**＝:6432→RestoreItem:13378（D13-9 併入）；
+**SOCKET_EXPAND**＝:10922→UpdateExpandedSocketNum（D12-3）；
+**USE_QUICK_SLOT**＝:1232→UseQuickSlotItem:5137（VERIFY_STATE 僅
+S_ROOM）；**USE_ITEM_IN_INVENTORY**＝:4055→OnUseItemInInventory
+（GSUserFunction.cpp:7279）→UseItemInInventory:15438。九支原為
+TryA1StubAck 空 ACK stub → Phase 14 起改 Dispatch 真 handler。
+
+### 真值（recon）
+
+- **SEAL gate 序**（SealItem＋handler:7103）：trade/pshop **652** →
+  lock **1030** → dest 存在 **579** → bank **570** → templet **580** →
+  type∈{weapon,defence,accessory,goldticket,fashion} **581** →
+  E_EQUIP **582** → 已 sealed **583** → endurance 滿（PT_ENDURANCE
+  且 end<10000）**584** → period>0 **585** → broken **586** →
+  `!m_bVested` **587** → count≥max（**255 例外**）**588** → grade→
+  scroll（CI_SEAL_ITEM_NORMAL214370/RARE214380/ELITE214390/
+  UNIQUE214400）不 match 且 event 變體（COBO160372/160373/160794、
+  RURIEL83000290-93、ARIEL82214370-80，三 flag ON）依序不中
+  **589** → scroll qty≥1 **591** → `Seal()` **590** → 扣捲 1 →
+  ACK vec＝[scroll,dest]。**Seal byte**：`Seal()`=+101（max==255→
+  +100）、`Unseal()`=−100、GetSealCount=`v≥100?v−100:v`、IsSealed=
+  `v≥100`；unseal gate＝E_EQUIP **592**／未 sealed **593**／
+  `Unseal()` **594**、ACK vec＝[dest]。
+- **IDENTIFY**（IdentifyItem 7 步）：qty 預檢（源不足→**468**）→
+  `GetIdentifyInfo(itemID)`（AttribEnchantTable 12 筆：ATI_UNKNOWN
+  130047＋require IDENTIFY_STONE130054→RED22/BLUE15/WIND22/
+  GREEN15/DARK13/LIGHT13；反向 ATI_*→UNKNOWN_STONE130055→
+  UNKNOWN100）無 info→**467** → require 缺→**468** → 逐 case
+  `IsEnoughSpaceExist` 無空間→**469** → lottery（KLottery Decision
+  升冪、總率 100 恆中）逐張：templet 缺→**470**、space 再查 →
+  `DeleteAndInsert(DR_IDENTIFY)` 源−qty、require−qty、結果+1×n →
+  ACK{iOK=0, mapInserted, vec}。空 vec 即時 ACK。
+- **EVALUATE 12 步**（ItemEvaluateCheck）：dest 存在 **1266** →
+  bank **570** → broken **1270** → pcBang **690** → templet **1266**
+  → noEquip **1270** → EqipPos∉{WEAPON_HAND,DEFENCE_BODY/LEG/
+  HAND/FOOT,AC_FACE1-3/BODY/LEG/ARM/RING/NECKLESS,WEAPON}→
+  **1270** → GroupID 空 **1270** → cost=`(int)(price×0.05f)` ED
+  不足 **1267** → 已 assigned>0 **1265** → 逐 group `Decision()`，
+  CASE_BLANK→`GetFirstCase`→push **1268** → DecreaseED → iCost。
+  handler：trade **652**＋lock→直接 persist→ItemEvaluateResult
+  （SetRandomSocketOption＋item_state→IS_NORMAL）。DBE 失敗路徑
+  `m_iED+=cost` 回滾（我方 persist fail→replyErr(1) 同義）。
+- **RESTORE_EVAL 10 步**：dest/support 存在 **579** → bank →
+  broken **386** → pcBang → support assigned≤0 **1266** →
+  `IsCanUseMiracleCube(cubeID, targetUseLevel)`（MiracleCubeTable
+  30 筆 id→[min,max]，如 270848=[1,20]）不中 **1270** → qty<1
+  **1269** → 扣 support 1（DR_SOCKET_MAGIC_STONE）→ clear target
+  random sockets（item_state→IS_NOT_EVALUATED if GroupID 非空）→
+  ACK vec。**NEW_ITEM_SYSTEM_2013_05_EVENT OFF → post 過滲跳過**。
+- **RESTORE_ITEM**（kRestore/kRestoreEvent 已在
+  phase13_data.h:204/223）：exist **380** → bank → templet **381**
+  → canEnchant **383** → type∈{weapon,defence} **382** → broken
+  （enchant≥0 或 ≤−MAX）**386** → DEFENCE：`GetRestoreItemID(lv,
+  IT_DEFENCE)`（kRestore itype2 精確 (type,lv) 首中）≤0→**381**、
+  庫存無→event 路徑；event MULTI ON：`kRestoreEvent` 向量按序查
+  庫存 → fallback `GetRestoreItemID(lv, IT_NONE)`（itype0 武器捲）
+  ≤0→**381**、庫存無 **384** → E_EQUIP **385** → work＝f(enchant)
+  → IncreaseEnchantLevel 回正 → push target → 扣捲 1（DR_RESTORE）
+  → push scroll → ACK{iOK=0, vec}。handler：lock→DBE 鏈
+  （m_iLevelAfterEnchant＋vecUpdated＋qty）＋ELOG before/after。
+- **SOCKET_EXPAND**（ERR_FIELD_BOSS，NetError TW 1365..1384 區段
+  碼值非序）：trade **652** → lock **1030** → target 存在 **1384**
+  → user-cat **1379** → broken **1376** → pcBang **1381** →
+  templet/noEquip **1380** → type∉{weapon,defence} 或 fashion
+  **1373**×2 → count≥`MaximumExpandedSocketCount`（FieldBossData
+  =1）**1383** → material 存在 **1378** → user-cat **1375** →
+  weapon≠IsSocketExpandItemForWeapon(**117434**) **1382**／
+  defence≠ForDefence(**117435**) **1377** → 扣 1 失敗 **1374** →
+  expanded+1 persist → ACK vec＝[material,target]。DBE_ACK 原
+  RollBack→UpdateExpandedSocketNum。
+- **USE_QUICK_SLOT**：VERIFY_STATE **僅 S_ROOM** → Henir/event
+  dungeon **102**（無 henir→pass）→ lock **1030** → battle-field
+  summon **1311**（RT_BATTLE_FIELD→pass）→ UseQuickSlotItem：
+  slot 範圍／非空／`GetItemID(ST_E_QUICK_SLOT)`／cooltime
+  （session `m_mapItemCoolTime` in-memory，`elapsed()<m_CoolTime`
+  秒→**101**）→ DecreaseQuantity(1, DR_USE_QUICK_SLOT) → restart
+  timer → ACK{iOK=0, slotInfo, itemID}。
+- **USE_ITEM_IN_INVENTORY**：state(FIELD_MAP|ROOM) → lock →
+  `switch(itemID)`（guild/express/tour/halloween/expand/warp/skill
+  note/level-up/skill-point/buff/pet/char-slot/inv-expand/title/
+  unseal-skill＝**孤島 D14-*，default 路徑走真語意**）→ default：
+  IsUnsealItemID→**561**、title→**1109** → OnUse →
+  UseItemInInventory 七步：row **501** → itemID≤0 **501** →
+  templet **501** → `!m_bCanUseInventory` **503** → useLevel>
+  level **502** → GetCategorySlot → PT_QUANTITY：qty≤0→**501**、
+  >持有→**501**、==持有→Delete 否則減量 → ACK{iOK=0, vec,
+  usedItemID, warp=0, ED, tempCode}。
+- **NetError（TW def 解析驗）**：ITEM_08=101、ITEM_09=102、
+  ITEM_14=652、INVENTORY_LOCK=1030、RESTORE 00..06=380..386、
+  IDENTIFY 00..04=467..471、USE_ITEM 01/02/03=501/502/503、
+  04=561、SEAL 00..16=579..595、EVALUATE 03/00/02/04/06/01=
+  1265/1266/1267/1268/1269/1270、BANK_02=570、PC_BANG=690、
+  FIELD_BOSS（TW def only）08=1384、09=1379、10=1376、11=1381、
+  12=1380、13=1373、14=1383、15=1378、16=1375、17=1382、18=1377、
+  19=1374。
+- **flags 終查（全 ON 除非註明）**：INVENTORY_LOCK、
+  EVENT_SEAL_ITEM_UNIQUE、REMOVE_SEAL_COUNT_DECREASE、
+  SEALED_CASH_PET_ITEM、PC_BANG_PRE、GOLD_TICKET(_SEAL_COUNT)、
+  RURIEL/ARIEL/COBO_SEAL、BATTLE_FIELD_BOSS、NEW_ITEM_SYSTEM_2013_05、
+  EXPAND_SLOT_ID_DATA_SIZE、COBO_RESTORE_SCROLL_EVENT、
+  EVENT_RESTORE_SCROLL_MULTI、USE_ITEM_DB_UPDATE_FIX；OFF＝
+  NEW_ITEM_SYSTEM_2013_05_EVENT、EVENT_RESTORE_ITEM_MULTI、
+  COUNTRY_JP（無）。
+- **數據 sidecar**：gen_phase9 +5 欄（m_ucMaxSealCount、m_bVested、
+  m_CoolTime、m_bCanUseInventory、RANDOM_SOCKET_GROUP_ID→pool 同
+  sockOpt）；`tools/gen_phase14.py → server/phase14_data.h`＝
+  kIdentify（12）、kRandomSocket（ItemRandomSocket TW 416 筆
+  group→lottery）、kMiracleCube（30）、kFieldBoss（max=1、
+  117434/117435）。restore 表沿用 phase13_data.h。
+
+### 實作（本 Phase）
+
+- **wire8**：九 REQ 補齊＋GET/PUT（SEAL{dest,seal}、UNSEAL{dest}、
+  IDENTIFY{uid,qty}、EVALUATE{uid}、RESTORE{uid}、RESTORE_EVAL{
+  support,target}、SOCKET_EXPAND{material,target}、QUICK{short
+  slotID}、USE_ITEM{uid,int64 tempCode}）；九 ACK 已在。
+- **unitdb**：+3 欄 `seal_data`/`random_socket`/`expanded_socket`
+  （PRAGMA+ALTER 模式）＋ItemRow＋read＋setter。
+- **session.cpp**：九 Dispatch case 改真 handler（＋session.h decl）
+  ＋刪 TryA1StubAck 九 stub；InvSlotFromRow 讀 seal_data/
+  random_socket/expanded_socket/item_state（前窗補欄後）；
+  session `m_mapItemCoolTime`（steady_clock 秒制）。
+- **persist**：Seal＝seal_data、Identify＝qty×3、Evaluate＝
+  random_socket＋ED、RestoreEval＝qty＋clear sockets、Restore＝
+  enchant＋qty、SocketExpand＝expanded_socket＋qty、QuickSlot＝
+  qty＋cooltime、UseItem＝qty/row 刪。
+
+### Phase 14 defer（D14）
+
+- **D14-1** USE_ITEM switch 孤島（guild/express/tour/halloween/
+  expand/warp/skill-note/level-up/skill-point/buff/pet/char-slot/
+  inv-expand/title/unseal-skill）→ default 路徑真語意、孤島 itemID
+  不測。
+- **D14-2** pcBang 島（ST_PC_BANG 專用鏈）gate 恆 pass。
+- **D14-3** battle-field summon 拒（1311）／henir 拒（102）正測
+  不可達（無對應 room 型別）。
+- **D14-4** RESTORE_EVAL 的 NEW_ITEM_SYSTEM_2013_05_EVENT post
+  （flag OFF → 跳過）。
+- **D14-5** identify `IsEnoughSpaceExist` 原版逐 case 複製庫存
+  模擬 → 我方簡化等價（同類堆疊＋空位檢查）。
+- **D14-6** item_state 初值：原 ctor `CheckAndUpdateItemState` →
+  rsg item=2(IS_NOT_EVALUATED)/其他=1(IS_NORMAL)；我方 INSERT 預設
+  0(IS_INIT)，僅 evaluate 成功→1、restore-eval→2 過渡時寫（GET
+  初值顯示差）。
+
+### Phase 14 test results
+
+- **build**：`make build/rewrite_server build/rewrite_testclient` 綠。
+  途中修：gen_phase14 float 字面量 `22f`→`22.0f`（C++ 無 f 後綴）；
+  gen_phase9 wanted +P14 fixtures（270851/206910 lv50 捲/_CUBE、
+  identify 結果 130049–53 —— 缺 templet 會讓 HaveSpace14/IsBroken
+  提前 469/1270）。
+- **testclient Test_P14**：全套 **530/0**（P13 的 450 → +80 P14
+  assert）。正測（8 鏈 persist＋ACK 斷言）：SEAL +101 byte、扣捲
+  100→99；UNSEAL −100 且 count 保留（101→1）；IDENTIFY qty3 →
+  mapInserted 合計 3、src/require 100→97；EVALUATE fee7320 →
+  iED=992680、random=[1]、state=1；RESTORE_EVAL 扣 cube 2→1、
+  sockets 清空、state=2、vec=[cube,target]；RESTORE enchant −3 →
+  +6 → 3、捲 1→0 刪列、vec=[target,empty-slot]；SOCKET_EXPAND
+  expanded 0→1、素材 2→1、vec=[material,target]；USE_ITEM qty
+  100→99＋tempCode echo、ED 不變；USE_QUICK（CREATE_ROOM 進
+  S_ROOM）qty 100→99、60s cooldown 二用拒。負測碼：seal
+  579/589/583/593、identify 468/467、evaluate 1266/1270/1265/
+  1267、restore-eval 1266/1270/1264/1269、restore 380/383/384、
+  expand 1384/1382/1378/1383、use 501/503/502、quick 101×3。
+- **a1_audit --all**：**53/0**（+18 P14 struct 對 x2.exe；QUICK ACK
+  欄名對齊 ClientPacket `m_ItemID`；UNSEAL ACK＝SEAL typedef →
+  MISSING-IN-EXE 屬預期）。
+- **client**：`tsc --noEmit` 0／golden ✓／art 7/7 ✓／**e2e ✓**（+8
+  P14 wire 負測：579/579/468/1266/380/1266/1384/501＋temp echo 7）／
+  e2e:p5 ✓／e2e:field ✓／build ✓。
+- **fixture**：debug BUY 8 id（30155×4＋214390＋130047＋130054＋
+  130545＋72000＋78020＋601001＝11 rows）＋SQL 3 row（206910/
+  270851/117434 —— phase9 外 id）；exp=1900（lv3，喂 useLv5 閘）／
+  ed=1000000。

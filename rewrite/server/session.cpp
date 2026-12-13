@@ -17,6 +17,7 @@
 #include "phase9_data.h" // Phase 9: drop tables + item templets (gen_phase9)
 #include "phase12_data.h" // Phase 12: socket data + roll tables (gen_phase12)
 #include "phase13_data.h" // Phase 13: enchant tables (gen_phase13)
+#include "phase14_data.h" // Phase 14: identify/rsg/cube tables (gen_phase14)
 #include "party.h"
 #include "trade.h"
 #include "wire6.h"    // Phase 6: KFieldUserInfo + field sync packets
@@ -489,29 +490,6 @@ bool Session::TryA1StubAck( const KEvent& ev )
         // empty vec = no slots changed
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
-    case EGS_USE_ITEM_IN_INVENTORY_REQ:
-    {
-        KEGS_USE_ITEM_IN_INVENTORY_ACK ack{};
-        ack.m_iOK = 0;
-        ack.m_iUsedItemID = 0;
-        ack.m_iWarpPointMapID = 0;
-        ack.m_iED = 0;
-        ack.m_iTempCode = 0;
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_USE_ITEM_IN_INVENTORY_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
-    case EGS_USE_QUICK_SLOT_REQ:
-    {
-        KEGS_USE_QUICK_SLOT_ACK ack{};
-        ack.m_iOK = 0;
-        ack.m_iItemID = 0;   // zeroed KInventoryItemInfo
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_USE_QUICK_SLOT_ACK, ack );
         SendEvent( out );
         return true;
     }
@@ -1128,30 +1106,8 @@ bool Session::TryA1StubAck( const KEvent& ev )
     }
     // Phase 13: EGS_ENCHANT_ITEM_REQ moved from this stub to the real
     // Dispatch handler (HandleEnchantItem).
-    case EGS_IDENTIFY_ITEM_REQ:   // identify
-    {
-        KEGS_IDENTIFY_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_IDENTIFY_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
-    case EGS_SEAL_ITEM_REQ:   // seal
-    {
-        KEGS_SEAL_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_SEAL_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
-    case EGS_UNSEAL_ITEM_REQ:   // unseal = SEAL typedef
-    {
-        KEGS_UNSEAL_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_UNSEAL_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
+    // Phase 14: SEAL / UNSEAL / IDENTIFY moved to HandleSealItem,
+    // HandleUnsealItem, HandleIdentifyItem.
     case EGS_RESOLVE_ITEM_REQ:   // resolve
     {
         KEGS_RESOLVE_ITEM_ACK ack{};
@@ -1160,30 +1116,9 @@ bool Session::TryA1StubAck( const KEvent& ev )
         SendEvent( out );
         return true;
     }
-    case EGS_ITEM_EVALUATE_REQ:   // evaluate
-    {
-        KEGS_ITEM_EVALUATE_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_ITEM_EVALUATE_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
-    case EGS_RESTORE_ITEM_REQ:   // restore
-    {
-        KEGS_RESTORE_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_RESTORE_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
-    case EGS_RESTORE_ITEM_EVALUATE_REQ:   // restore evaluate
-    {
-        KEGS_RESTORE_ITEM_EVALUATE_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_RESTORE_ITEM_EVALUATE_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
+    // Phase 14: ITEM_EVALUATE / RESTORE_ITEM / RESTORE_ITEM_EVALUATE
+    // moved to HandleItemEvaluate / HandleRestoreItem /
+    // HandleRestoreItemEvaluate.
     case EGS_ITEM_EXTRACT_REQ:   // extract (vec before map)
     {
         KEGS_ITEM_EXTRACT_ACK ack{};
@@ -1232,14 +1167,7 @@ bool Session::TryA1StubAck( const KEvent& ev )
         SendEvent( out );
         return true;
     }
-    case EGS_SOCKET_EXPAND_ITEM_REQ:   // socket expand
-    {
-        KEGS_SOCKET_EXPAND_ITEM_ACK ack{};
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_SOCKET_EXPAND_ITEM_ACK, ack );
-        SendEvent( out );
-        return true;
-    }
+    // Phase 14: SOCKET_EXPAND_ITEM moved to HandleSocketExpand.
     case EGS_GET_WISH_LIST_REQ:   // wish list (map only, no iOK)
     {
         KEGS_GET_WISH_LIST_ACK ack{};
@@ -1738,6 +1666,36 @@ void Session::Dispatch( KEvent& ev )
     case EGS_UDP_CHECK_KICK_USER_NOT:
     case EGS_BAD_ATTITUDE_USER_CHECK_INFO_NOT:
     case EGS_DEFENCE_DUNGEON_WAVE_ID_NOT:
+        break;
+
+    // Phase 14: item lifecycle II (GSUserInventory.cpp:5592/5604/4999/
+    // 10273/5164/10296/10763/2360/5080 -- NetError_def_TW.h ordinals).
+    case EGS_SEAL_ITEM_REQ:
+        HandleSealItem( ev );
+        break;
+    case EGS_UNSEAL_ITEM_REQ:
+        HandleUnsealItem( ev );
+        break;
+    case EGS_IDENTIFY_ITEM_REQ:
+        HandleIdentifyItem( ev );
+        break;
+    case EGS_ITEM_EVALUATE_REQ:
+        HandleItemEvaluate( ev );
+        break;
+    case EGS_RESTORE_ITEM_REQ:
+        HandleRestoreItem( ev );
+        break;
+    case EGS_RESTORE_ITEM_EVALUATE_REQ:
+        HandleRestoreItemEvaluate( ev );
+        break;
+    case EGS_SOCKET_EXPAND_ITEM_REQ:
+        HandleSocketExpand( ev );
+        break;
+    case EGS_USE_QUICK_SLOT_REQ:
+        HandleUseQuickSlot( ev );
+        break;
+    case EGS_USE_ITEM_IN_INVENTORY_REQ:
+        HandleUseItemInInventory( ev );
         break;
 
     default:
@@ -2885,6 +2843,12 @@ void Session::HandleGetMyInventory( KEvent& ev )
             info.m_kItemInfo.m_sPeriod = 0;   // remaining period: none
             info.m_kItemInfo.m_cItemState = (char)r.itemState;
             info.m_kItemInfo.m_vecItemSocket = r.sockets;  // Phase 12
+            info.m_kItemInfo.m_ucSealData =
+                (unsigned char)r.sealData;                // Phase 14
+            info.m_kItemInfo.m_vecRandomSocket =
+                r.randomSockets;                          // Phase 14
+            info.m_kItemInfo.m_byteExpandedSocketNum =
+                (unsigned char)r.expandedSocket;          // Phase 14
             byCat[r.slotCategory][r.itemUid] = info;
         }
         for( const auto& cat : byCat )
@@ -5245,9 +5209,12 @@ KInventoryItemInfo InvSlotFromRow( const UnitDB::ItemRow& r )
     info.m_kItemInfo.m_cUsageType = (char)r.periodType;  // orig m_PeriodType
     info.m_kItemInfo.m_iQuantity = r.quantity;
     info.m_kItemInfo.m_sEndurance = (short)r.endurance;
-    info.m_kItemInfo.m_ucSealData = 0;                   // never sealed
+    info.m_kItemInfo.m_ucSealData = (unsigned char)r.sealData;  // P14
     info.m_kItemInfo.m_cEnchantLevel = (char)r.enchant;
     info.m_kItemInfo.m_vecItemSocket = r.sockets;        // Phase 12
+    info.m_kItemInfo.m_vecRandomSocket = r.randomSockets; // Phase 14
+    info.m_kItemInfo.m_byteExpandedSocketNum =
+        (unsigned char)r.expandedSocket;                 // Phase 14
     info.m_kItemInfo.m_sPeriod = 0;   // remaining period: normal items = 0
     info.m_kItemInfo.m_cItemState = (char)r.itemState;
     return info;
@@ -7152,6 +7119,1465 @@ void Session::HandleEnchantItem( KEvent& ev )
              (unsigned long long)m_id, (long long)req.m_iItemUID,
              target->itemId, level, target->enchant, result, cost,
              (long long)urow.ed, (long long)newED, stoneId );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 14 -- item lifecycle II (GSUserInventory.cpp): SEAL/UNSEAL,
+// IDENTIFY, ITEM_EVALUATE (D12-2), RESTORE_ITEM (D13-9), RESTORE_ITEM_
+// EVALUATE, SOCKET_EXPAND (D12-3), USE_QUICK_SLOT, USE_ITEM_IN_INVENTORY.
+// NetError codes = Common/Neterror/NetError_def_TW.h enum ordinals
+// (anchors: ERR_ENCHANT_ITEM_00=366 / ERR_ENCHANT_RESULT_00=387 /
+// ERR_ITEM_14=652 -- every code below re-verified against the table).
+// Inventory-lock / pc-bang / henir / battlefield-summon gates have no
+// model (D12-5 + D-notes) and pass; DBE_* round-trips collapse to a
+// synchronous persist + ACK (P13 pattern). Post-use islands (guild /
+// express / warp / slot-add / title / skill-unseal / item buffs) are
+// D-notes: only the default OnUse path is modelled.
+namespace {
+
+// Find a unit row by item uid.
+UnitDB::ItemRow* FindRow14( std::vector<UnitDB::ItemRow>& rows, int64_t uid )
+{
+    for( UnitDB::ItemRow& r : rows )
+        if( r.itemUid == uid )
+            return &r;
+    return nullptr;
+}
+
+
+// GetSealCount / IsSealed (CommonPacket.h:564): >=100 = sealed, count
+// in the ones place (REMOVE_SEAL_COUNT_DECREASE ON: Seal() adds 100
+// when maxSeal==255 else 101; Unseal() subtracts 100 -- u_char wrap
+// kept as in the original).
+inline int SealCount14( int sealData )
+{
+    return sealData >= 100 ? sealData - 100 : sealData;
+}
+inline bool IsSealed14( int sealData ) { return sealData >= 100; }
+
+// CXSLInventory::IsUserInventoryCategory (XSLInventory.cpp:28).
+inline bool UserCat14( int cat )
+{
+    return cat >= Phase9::ST_EQUIP && cat <= Phase9::ST_AVARTA;
+}
+
+// First user-inventory row of an item id (GetInventoryItemInfo-
+// ContainingThisItem(bOnlyInventory=true) for scroll/require lookups).
+UnitDB::ItemRow* FindByItemId14( std::vector<UnitDB::ItemRow>& rows,
+                                 int itemId )
+{
+    for( UnitDB::ItemRow& r : rows )
+        if( r.itemId == itemId && UserCat14( r.slotCategory ) )
+            return &r;
+    return nullptr;
+}
+
+// KInventoryItem::IsBroken (InventoryItem.cpp:500): missing templet ->
+// true; !canEnchant -> false; else enchant < 0.
+inline bool Broken14( const Phase9::ItemTemplet* t, int enchant )
+{
+    if( t == nullptr )
+        return true;
+    if( !t->canEnchant )
+        return false;
+    return enchant < 0;
+}
+
+// CXSLItem::IsGoldTicket (XSLItem.cpp:1366): SealItem type-gate set.
+inline bool GoldTicket14( int id )
+{
+    return id >= 75000700 && id <= 75000705;
+}
+
+// GetRestoreItemID (XSLEnchantItemManager.cpp:614): exact (type, lv)
+// hit over the ordered map -- first containing range wins.
+int RestoreScroll14( int lv, int itype )
+{
+    for( const Phase13::LvTypeItem& r : Phase13::kRestore )
+        if( r.itype == itype && r.lo <= lv && lv <= r.hi )
+            return r.id;
+    return 0;
+}
+
+// IsEnoughSpaceExist (Inventory.cpp:12664) approximation for the
+// identify space gates: PT_QUANTITY stacks of the same item absorb
+// first, then free slots in the templet's suitable category (flat
+// table -- slot caps deferred, PORTING Phase 9 note).
+bool HaveSpace14( int itemId, int qty,
+                  const std::vector<UnitDB::ItemRow>& rows )
+{
+    const Phase9::ItemTemplet* t = Phase9::FindItem( itemId );
+    if( t == nullptr )
+        return false;
+    int cat = Phase9::SuitableCategory( t->itemType );
+    if( t->pcBang )
+        cat = Phase9::ST_PC_BANG;
+    else if( t->fashion )
+        cat = Phase9::ST_AVARTA;
+    if( cat <= 0 )
+        return false;
+    int free = Phase9::BaseSlotSize( cat );
+    if( t->periodType == 2 /* PT_QUANTITY */ )
+    {
+        for( const UnitDB::ItemRow& r : rows )
+        {
+            if( r.slotCategory != cat )
+                continue;
+            if( r.itemId == itemId && r.quantity < t->quantity )
+            {
+                const int room = t->quantity - r.quantity;
+                if( room >= qty )
+                    return true;
+                qty -= room;
+            }
+            --free;
+        }
+        return qty <= free * t->quantity;
+    }
+    for( const UnitDB::ItemRow& r : rows )
+        if( r.slotCategory == cat )
+            --free;
+    return qty <= free;
+}
+
+} // namespace
+
+// EGS_SEAL_ITEM_REQ / EGS_UNSEAL_ITEM_REQ (GSUserInventory.cpp:7103/
+// 7198 -> KInventory::SealItem/UnsealItem, Inventory.cpp:16612/17060).
+void Session::HandleSealItem( KEvent& ev )
+{
+    if( !CheckState( "SEAL_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_SEAL_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] SEAL_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_SEAL_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_vecInventorySlotInfo = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_SEAL_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    if( m_tradeUID != 0 )                    // GSUserInventory.cpp:7111
+    {
+        reply( 652, {} );                    // ERR_ITEM_14
+        return;
+    }
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, {} );
+        return;
+    }
+    UnitDB::ItemRow* dest = FindRow14( rows, req.m_iDestItemUID );
+    if( dest == nullptr )
+    {
+        reply( 579, {} );                    // ERR_SEAL_ITEM_00
+        return;
+    }
+    if( dest->slotCategory == Phase9::ST_BANK )
+    {
+        reply( 570, {} );                    // ERR_BANK_02
+        return;
+    }
+    // pc-bang premium gate (ERR_PC_BANG_00=690): no model, D12-5 pass.
+    const Phase9::ItemTemplet* t = Phase9::FindItem( dest->itemId );
+    if( t == nullptr )
+    {
+        reply( 580, {} );                    // ERR_SEAL_ITEM_01
+        return;
+    }
+    // SealItem:02 -- weapon / defence / accessory / gold ticket /
+    // fashion (Inventory.cpp:16663, GOLD_TICKET_SEAL_COUNT ON).
+    if( t->itemType != 1 /* IT_WEAPON */ && t->itemType != 2 &&
+        t->itemType != 3 /* IT_ACCESSORY */ &&
+        !GoldTicket14( dest->itemId ) && !t->fashion )
+    {
+        reply( 581, {} );                    // ERR_SEAL_ITEM_02
+        return;
+    }
+    if( dest->slotCategory == Phase9::ST_E_EQUIP )
+    {
+        reply( 582, {} );                    // ERR_SEAL_ITEM_03
+        return;
+    }
+    if( IsSealed14( dest->sealData ) )
+    {
+        reply( 583, {} );                    // ERR_SEAL_ITEM_04
+        return;
+    }
+    if( t->periodType == 1 /* PT_ENDURANCE */ && dest->endurance < 10000 )
+    {
+        reply( 584, {} );                    // ERR_SEAL_ITEM_05
+        return;
+    }
+    // :585 (ERR_SEAL_ITEM_06) -- remaining period > 0: flat rows carry
+    // no period left, so the gate never fires (D-note).
+    if( Broken14( t, dest->enchant ) )
+    {
+        reply( 586, {} );                    // ERR_SEAL_ITEM_07
+        return;
+    }
+    if( !t->vested )
+    {
+        reply( 587, {} );                    // ERR_SEAL_ITEM_08
+        return;
+    }
+    if( SealCount14( dest->sealData ) >= t->maxSealCount &&
+        t->maxSealCount != 255 /* SEAL_COUNT_MAX (flag ON) */ )
+    {
+        reply( 588, {} );                    // ERR_SEAL_ITEM_09
+        return;
+    }
+
+    // Grade -> scroll (CI_SEAL_ITEM_* + COBO/RURIEL/ARIEL event twins;
+    // XSLItem.h:261 -- TW: COBO normal=160372 elite=160373 unique=160794
+    // (EVENT_SEAL_ITEM_UNIQUE ON), RURIEL=83000290+grade, ARIEL=
+    // 82214370+grade; the COBO rare twin is JP-only).
+    int scrollId = 0;
+    switch( t->itemGrade )
+    {
+    case 4: scrollId = 214370; break;        // IG_NORMAL
+    case 3: scrollId = 214380; break;        // IG_RARE
+    case 2: scrollId = 214390; break;        // IG_ELITE
+    case 1: scrollId = 214400; break;        // IG_UNIQUE
+    default: scrollId = 0; break;            // IG_NONE / IG_LOW
+    }
+    UnitDB::ItemRow* scroll = FindRow14( rows, req.m_iSealItemUID );
+    if( scroll == nullptr )
+    {
+        reply( 579, {} );                    // ERR_SEAL_ITEM_00
+        return;
+    }
+    if( scroll->slotCategory == Phase9::ST_BANK )
+    {
+        reply( 570, {} );                    // ERR_BANK_02
+        return;
+    }
+    if( scroll->itemId != scrollId )
+    {
+        int ev1 = 0, ev2 = 0, ev3 = 0;
+        switch( t->itemGrade )
+        {
+        case 1: ev1 = 160794; ev2 = 83000293; ev3 = 82214400; break;
+        case 2: ev1 = 160373; ev2 = 83000292; ev3 = 82214390; break;
+        case 3: ev2 = 83000291; ev3 = 82214380; break;   // no TW COBO rare
+        case 4: ev1 = 160372; ev2 = 83000290; ev3 = 82214370; break;
+        default: break;
+        }
+        if( !( ev1 != 0 && scroll->itemId == ev1 ) &&
+            !( ev2 != 0 && scroll->itemId == ev2 ) &&
+            !( ev3 != 0 && scroll->itemId == ev3 ) )
+        {
+            reply( 589, {} );                // ERR_SEAL_ITEM_10
+            return;
+        }
+    }
+    if( scroll->quantity < 1 )
+    {
+        reply( 591, {} );                    // ERR_SEAL_ITEM_12
+        return;
+    }
+
+    // Seal() (InventoryItem.cpp:518): count in the ones place, sealed
+    // flag at +100 (u_char arithmetic wraps as in the original).
+    const int add = t->maxSealCount == 255 ? 100 : 101;
+    dest->sealData = (unsigned char)( dest->sealData + add );
+    --scroll->quantity;
+
+    bool persist = m_unitDB->SetItemSealData( m_charUID, dest->itemUid,
+                                               dest->sealData );
+    if( scroll->quantity <= 0 )
+        persist = m_unitDB->DeleteUnitItem( m_charUID, scroll->itemUid ) &&
+                  persist;
+    else
+        persist = m_unitDB->SetItemQuantity( m_charUID, scroll->itemUid,
+                                             scroll->quantity ) && persist;
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] SEAL_ITEM persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, {} );
+        return;
+    }
+
+    // ACK vec (SealItem): scroll row first, then the sealed dest.
+    std::vector<KInventoryItemInfo> vec;
+    vec.push_back( scroll->quantity > 0
+        ? InvSlotFromRow( *scroll )
+        : InvSlotEmpty( scroll->slotCategory, scroll->slotId ) );
+    vec.push_back( InvSlotFromRow( *dest ) );
+    reply( 0, vec );
+    fprintf( stderr, "[sess %llu] SEAL_ITEM ok dest=%lld id=%d seal=%d"
+             " scroll=%d qty=%d\n",
+             (unsigned long long)m_id, (long long)dest->itemUid,
+             dest->itemId, dest->sealData, scroll->itemId,
+             scroll->quantity );
+}
+
+void Session::HandleUnsealItem( KEvent& ev )
+{
+    if( !CheckState( "UNSEAL_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_UNSEAL_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] UNSEAL_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_UNSEAL_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_vecInventorySlotInfo = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_UNSEAL_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    if( m_tradeUID != 0 )                    // GSUserInventory.cpp:7206
+    {
+        reply( 652, {} );                    // ERR_ITEM_14
+        return;
+    }
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, {} );
+        return;
+    }
+    UnitDB::ItemRow* dest = FindRow14( rows, req.m_iDestItemUID );
+    if( dest == nullptr )
+    {
+        reply( 579, {} );                    // ERR_SEAL_ITEM_00
+        return;
+    }
+    if( dest->slotCategory == Phase9::ST_BANK )
+    {
+        reply( 570, {} );                    // ERR_BANK_02
+        return;
+    }
+    const Phase9::ItemTemplet* t = Phase9::FindItem( dest->itemId );
+    if( t == nullptr )
+    {
+        reply( 580, {} );                    // ERR_SEAL_ITEM_01
+        return;
+    }
+    // Unseal type gate (Inventory.cpp:17089): weapon / defence /
+    // accessory / IT_SPECIAL (SEALED_CASH_PET_ITEM ON) / fashion.
+    if( t->itemType != 1 && t->itemType != 2 && t->itemType != 3 &&
+        t->itemType != 7 /* IT_SPECIAL */ && !t->fashion )
+    {
+        reply( 581, {} );                    // ERR_SEAL_ITEM_02
+        return;
+    }
+    if( dest->slotCategory == Phase9::ST_E_EQUIP )
+    {
+        reply( 592, {} );                    // ERR_SEAL_ITEM_13
+        return;
+    }
+    if( !IsSealed14( dest->sealData ) )
+    {
+        reply( 593, {} );                    // ERR_SEAL_ITEM_14
+        return;
+    }
+
+    // Unseal() (InventoryItem.cpp:534): -100; Unseal failure would be
+    // ERR_SEAL_ITEM_15 (594) but the gates above make it unreachable.
+    dest->sealData = (unsigned char)( dest->sealData - 100 );
+    if( !m_unitDB->SetItemSealData( m_charUID, dest->itemUid,
+                                    dest->sealData ) )
+    {
+        fprintf( stderr, "[sess %llu] UNSEAL_ITEM persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, {} );
+        return;
+    }
+    reply( 0, { InvSlotFromRow( *dest ) } );
+    fprintf( stderr, "[sess %llu] UNSEAL_ITEM ok dest=%lld id=%d seal=%d\n",
+             (unsigned long long)m_id, (long long)dest->itemUid,
+             dest->itemId, dest->sealData );
+}
+
+// EGS_IDENTIFY_ITEM_REQ (GSUserInventory.cpp:4999 ->
+// KInventory::IdentifyItem, Inventory.cpp:14868).
+void Session::HandleIdentifyItem( KEvent& ev )
+{
+    if( !CheckState( "IDENTIFY_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_IDENTIFY_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] IDENTIFY_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, const std::map<int,int>& inserted,
+                      const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_IDENTIFY_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_mapInsertedItem = inserted;
+        ack.m_vecKInventorySlotInfo = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_IDENTIFY_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    if( m_tradeUID != 0 )                    // GSUserInventory.cpp:4003
+    {
+        reply( 652, {}, {} );                // ERR_ITEM_14
+        return;
+    }
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, {}, {} );
+        return;
+    }
+    const int qty = req.m_iQuantity;
+    UnitDB::ItemRow* src = FindRow14( rows, req.m_iItemUID );
+    if( src == nullptr || qty <= 0 || src->quantity < qty )
+    {
+        reply( 468, {}, {} );                // ERR_IDENTIFY_01
+        return;
+    }
+    const Phase14::IdentifySrc* info =
+        Phase14::FindIdentify( src->itemId );
+    if( info == nullptr )
+    {
+        reply( 467, {}, {} );                // ERR_IDENTIFY_00
+        return;
+    }
+    // require item: aggregate across the user inventory only.
+    int have = 0;
+    for( const UnitDB::ItemRow& r : rows )
+        if( r.itemId == info->requireItemID && UserCat14( r.slotCategory ) )
+            have += r.quantity;
+    if( have < qty )
+    {
+        reply( 468, {}, {} );                // ERR_IDENTIFY_01
+        return;
+    }
+
+    // Lottery over the case slice (KLottery::AddCase merges duplicate
+    // ids; Decision walks ascending id).
+    Lot l;
+    for( int i = 0; i < info->caseN; ++i )
+    {
+        const Phase14::IdentifyCase& c =
+            Phase14::kIdentifyCase[info->caseOff + i];
+        LotAdd( l, c.resultItemID, c.rate );
+    }
+    // Per-case space (IDENTIFY_02): every case id must fit qty alone.
+    for( const auto& cs : l.c )
+        if( !HaveSpace14( cs.first, qty, rows ) )
+        {
+            reply( 469, {}, {} );            // ERR_IDENTIFY_02
+            return;
+        }
+
+    // Roll qty independent units (IdentifyItem step 4).
+    std::map<int,int> results;
+    for( int i = 0; i < qty; ++i )
+    {
+        const int id = LotDecide( l );
+        if( id < 0 || Phase9::FindItem( id ) == nullptr )
+        {
+            reply( 470, {}, {} );            // ERR_IDENTIFY_03
+            return;
+        }
+        ++results[id];
+    }
+    // Aggregated result space (IdentifyItem step 5).
+    for( const auto& kv : results )
+        if( !HaveSpace14( kv.first, kv.second, rows ) )
+        {
+            reply( 469, {}, {} );            // ERR_IDENTIFY_02
+            return;
+        }
+
+    // ---- persist: delete source + require, insert results ----
+    // Source: DecreaseQuantity by uid (PT_QUANTITY), whole-row delete
+    // otherwise.
+    std::vector<KInventoryItemInfo> deleted;
+    auto consumeRow = [&]( UnitDB::ItemRow& r, int n ) -> bool {
+        const int cat = r.slotCategory, slot = r.slotId;
+        if( r.periodType == 2 /* PT_QUANTITY */ )
+        {
+            r.quantity -= n;
+            if( r.quantity > 0 )
+            {
+                if( !m_unitDB->SetItemQuantity( m_charUID, r.itemUid,
+                                                r.quantity ) )
+                    return false;
+                deleted.push_back( InvSlotFromRow( r ) );
+                return true;
+            }
+        }
+        else if( n != 1 )
+            return false;                    // LIF(quantity == 1)
+        if( !m_unitDB->DeleteUnitItem( m_charUID, r.itemUid ) )
+            return false;
+        deleted.push_back( InvSlotEmpty( cat, slot ) );
+        return true;
+    };
+    if( !consumeRow( *src, qty ) )
+    {
+        reply( 470, {}, {} );                // ERR_IDENTIFY_03
+        return;
+    }
+    // Require: smallest-stack-first across user-cat rows (DeleteAnd-
+    // Insert's PT_QUANTITY ascending sort), push in ascending uid like
+    // mapToDeleteTotal.
+    std::vector<UnitDB::ItemRow*> reqRows;
+    for( UnitDB::ItemRow& r : rows )
+        if( r.itemId == info->requireItemID && UserCat14( r.slotCategory ) )
+            reqRows.push_back( &r );
+    std::sort( reqRows.begin(), reqRows.end(),
+               []( const UnitDB::ItemRow* a, const UnitDB::ItemRow* b ) {
+                   return a->quantity < b->quantity;
+               } );
+    int left = qty;
+    std::vector<UnitDB::ItemRow*> touched;
+    for( UnitDB::ItemRow* r : reqRows )
+    {
+        if( left <= 0 )
+            break;
+        const int take = r->quantity < left ? r->quantity : left;
+        left -= take;
+        touched.push_back( r );
+        if( !consumeRow( *r, take ) )
+        {
+            reply( 470, {}, {} );
+            return;
+        }
+    }
+    if( left > 0 )
+    {
+        reply( 468, {}, {} );                // ERR_IDENTIFY_01
+        return;
+    }
+    // deleted[] currently holds [src..., require...] in consume order;
+    // the original pushes ascending uid (std::map<UidType>) -- re-sort
+    // the KInventoryItemInfo entries by uid.
+    std::sort( deleted.begin(), deleted.end(),
+               []( const KInventoryItemInfo& a, const KInventoryItemInfo& b ) {
+                   return a.m_iItemUID < b.m_iItemUID;
+               } );
+
+    // Insert results: absorb into existing stacks first, then new slots
+    // (DeleteAndInsert fill-then-new). ACK order = [deleted (asc uid),
+    // merged stacks, new rows] matching [vecUpdated..., inserted...].
+    std::vector<KInventoryItemInfo> merged, created;
+    auto insertResult = [&]( int resId, int addQty ) -> bool {
+        const Phase9::ItemTemplet* rt = Phase9::FindItem( resId );
+        if( rt == nullptr )
+            return false;
+        const int cat = rt->pcBang ? Phase9::ST_PC_BANG
+                       : rt->fashion ? Phase9::ST_AVARTA
+                                     : Phase9::SuitableCategory( rt->itemType );
+        if( cat <= 0 )
+            return false;
+        if( rt->periodType == 2 /* PT_QUANTITY */ )
+        {
+            for( UnitDB::ItemRow& r : rows )
+            {
+                if( addQty <= 0 )
+                    break;
+                if( r.slotCategory != cat || r.itemId != resId )
+                    continue;
+                if( r.quantity >= rt->quantity )
+                    continue;
+                const int room = rt->quantity - r.quantity;
+                const int put = room < addQty ? room : addQty;
+                r.quantity += put;
+                addQty -= put;
+                if( !m_unitDB->SetItemQuantity( m_charUID, r.itemUid,
+                                                r.quantity ) )
+                    return false;
+                merged.push_back( InvSlotFromRow( r ) );
+            }
+        }
+        while( addQty > 0 )
+        {
+            const int slot = m_unitDB->NextFreeSlot( m_charUID, cat );
+            if( slot < 0 )
+                return false;
+            const int put = ( rt->periodType == 2 &&
+                              addQty > rt->quantity )
+                                ? rt->quantity : 1;
+            const int64_t nu = m_unitDB->AddUnitItem(
+                m_charUID, resId, cat, slot, put, rt->endurance,
+                rt->periodType, rt->itemType, 0 );
+            if( nu <= 0 )
+                return false;
+            UnitDB::ItemRow nr;
+            nr.itemUid = nu;
+            nr.itemId = resId;
+            nr.slotCategory = cat;
+            nr.slotId = slot;
+            nr.quantity = put;
+            nr.endurance = rt->endurance;
+            nr.periodType = rt->periodType;
+            nr.usageType = rt->itemType;
+            rows.push_back( nr );
+            created.push_back( InvSlotFromRow( rows.back() ) );
+            addQty -= put;
+        }
+        return true;
+    };
+    for( const auto& kv : results )
+    {
+        if( !insertResult( kv.first, kv.second ) )
+        {
+            fprintf( stderr, "[sess %llu] IDENTIFY insert failed id=%d\n",
+                     (unsigned long long)m_id, kv.first );
+            reply( 470, {}, {} );            // ERR_IDENTIFY_03
+            return;
+        }
+    }
+
+    std::vector<KInventoryItemInfo> vec = deleted;
+    vec.insert( vec.end(), merged.begin(), merged.end() );
+    vec.insert( vec.end(), created.begin(), created.end() );
+    reply( 0, results, vec );
+    fprintf( stderr, "[sess %llu] IDENTIFY ok src=%d qty=%d ->"
+             " inserted=%zu vec=%zu\n",
+             (unsigned long long)m_id, src->itemId, qty,
+             results.size(), vec.size() );
+}
+
+// EGS_ITEM_EVALUATE_REQ (GSUserInventory.cpp:8639 ->
+// ItemEvaluateCheck/Result, Inventory.cpp:20086/20265; D12-2).
+void Session::HandleItemEvaluate( KEvent& ev )
+{
+    if( !CheckState( "ITEM_EVALUATE", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_ITEM_EVALUATE_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] ITEM_EVALUATE parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, int64_t ed,
+                      const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_ITEM_EVALUATE_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_iED = (int)ed;
+        ack.m_vecInventorySlotInfo = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_ITEM_EVALUATE_ACK, ack );
+        SendEvent( o );
+    };
+
+    if( m_tradeUID != 0 )                    // GSUserInventory.cpp:8647
+    {
+        reply( 652, 0, {} );                 // ERR_ITEM_14
+        return;
+    }
+
+    std::vector<UnitDB::ItemRow> rows;
+    UnitDB::UnitRow urow;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) ||
+        !m_unitDB->GetUnit( m_charUID, m_loggedInUid, urow ) )
+    {
+        reply( 1, 0, {} );
+        return;
+    }
+    UnitDB::ItemRow* target = FindRow14( rows, req.m_iItemUID );
+    if( target == nullptr )
+    {
+        reply( 1266, urow.ed, {} );          // ERR_EVALUATE_ITEM_00
+        return;
+    }
+    if( target->slotCategory == Phase9::ST_BANK )
+    {
+        reply( 569, urow.ed, {} );           // ERR_BANK_01
+        return;
+    }
+    const Phase9::ItemTemplet* t = Phase9::FindItem( target->itemId );
+    if( Broken14( t, target->enchant ) )
+    {
+        reply( 1270, urow.ed, {} );          // ERR_EVALUATE_ITEM_01
+        return;
+    }
+    // pc-bang gate (690): no model, D12-5 pass.
+    if( t == nullptr )
+    {
+        reply( 1266, urow.ed, {} );          // ERR_EVALUATE_ITEM_00
+        return;
+    }
+    if( t->noEquip )
+    {
+        reply( 1270, urow.ed, {} );          // ERR_EVALUATE_ITEM_01
+        return;
+    }
+    // Evaluate-eligible equip positions (Inventory.cpp:20171): the 14
+    // EP_* cases; everything else (titles, hair, temps, skills...) is
+    // not socketable.
+    switch( t->eqipPosition )
+    {
+    case 2: case 8: case 9: case 10: case 11:
+    case 17: case 18: case 19: case 20: case 21:
+    case 22: case 23: case 24: case 25:
+        break;
+    default:
+        reply( 1270, urow.ed, {} );          // ERR_EVALUATE_ITEM_01
+        return;
+    }
+    if( t->rsgOff < 0 || t->nRsg <= 0 )
+    {
+        reply( 1270, urow.ed, {} );          // ERR_EVALUATE_ITEM_01
+        return;
+    }
+    const int cost = (int)( t->price * 0.05f );
+    if( urow.ed < cost )
+    {
+        reply( 1267, urow.ed, {} );          // ERR_EVALUATE_ITEM_02
+        return;
+    }
+    int assigned = 0;
+    for( int s : target->randomSockets )
+        if( s > 0 )
+            ++assigned;
+    if( assigned != 0 )
+    {
+        reply( 1265, urow.ed, {} );          // ERR_EVALUATE_ITEM_03
+        return;
+    }
+
+    // EvaluateItemRandomSocket (XSLSocketItem.cpp:2075): one Decision
+    // per RANDOM_SOCKET_GROUP_ID, CASE_BLANK -> GetFirstCase (lowest
+    // option id); a missing group fails the whole roll.
+    std::vector<int> rolled;
+    for( int i = 0; i < t->nRsg; ++i )
+    {
+        const int gid = Phase9::kRsgPool[t->rsgOff + i];
+        const Phase14::RsgGroup* grp = Phase14::FindRsgGroup( gid );
+        if( grp == nullptr )
+        {
+            reply( 1268, urow.ed, {} );      // ERR_EVALUATE_ITEM_04
+            return;
+        }
+        Lot gl;
+        for( int j = 0; j < grp->caseN; ++j )
+        {
+            const Phase14::RsgCase& c =
+                Phase14::kRsgCase[grp->caseOff + j];
+            LotAdd( gl, c.optionID, c.rate );
+        }
+        int opt = LotDecide( gl );
+        if( opt < 0 )                        // KLottery::CASE_BLANK
+            opt = gl.c.empty() ? -1 : gl.c.begin()->first;
+        if( opt < 0 )
+        {
+            reply( 1268, urow.ed, {} );      // ERR_EVALUATE_ITEM_04
+            return;
+        }
+        rolled.push_back( opt );
+    }
+
+    // DecreaseED(cost) + SetRandomSocketOption + CheckAndUpdateItem-
+    // State (random set -> IS_NORMAL).
+    const int64_t newED = urow.ed - cost;
+    target->randomSockets = rolled;
+    target->itemState = 1;                   // IS_NORMAL
+    bool persist = m_unitDB->SetUnitED( m_charUID, m_loggedInUid, newED );
+    persist = m_unitDB->SetItemRandomSocket( m_charUID, target->itemUid,
+                                             target->randomSockets ) &&
+              persist;
+    persist = m_unitDB->SetItemState( m_charUID, target->itemUid, 1 ) &&
+              persist;
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] ITEM_EVALUATE persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, urow.ed, {} );
+        return;
+    }
+    reply( 0, newED, { InvSlotFromRow( *target ) } );
+    fprintf( stderr, "[sess %llu] ITEM_EVALUATE ok uid=%lld id=%d"
+             " cost=%d ed=%lld->%lld sockets=%zu\n",
+             (unsigned long long)m_id, (long long)target->itemUid,
+             target->itemId, cost, (long long)urow.ed,
+             (long long)newED, target->randomSockets.size() );
+}
+
+// EGS_RESTORE_ITEM_REQ (GSUserInventory.cpp:6432 ->
+// KInventory::RestoreItem, Inventory.cpp:13378; D13-9).
+void Session::HandleRestoreItem( KEvent& ev )
+{
+    if( !CheckState( "RESTORE_ITEM", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_RESTORE_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] RESTORE_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_RESTORE_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_vecKInventorySlotInfo = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_RESTORE_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    if( m_tradeUID != 0 )                    // GSUserInventory.cpp:6440
+    {
+        reply( 652, {} );                    // ERR_ITEM_14
+        return;
+    }
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, {} );
+        return;
+    }
+    UnitDB::ItemRow* target = FindRow14( rows, req.m_iItemUID );
+    if( target == nullptr )
+    {
+        reply( 380, {} );                    // ERR_RESTORE_00 (handler
+        return;                              // GetEnchantLevel pre-check)
+    }
+    if( target->slotCategory == Phase9::ST_BANK )
+    {
+        reply( 570, {} );                    // ERR_BANK_02
+        return;
+    }
+    const Phase9::ItemTemplet* t = Phase9::FindItem( target->itemId );
+    if( t == nullptr )
+    {
+        reply( 381, {} );                    // ERR_RESTORE_01
+        return;
+    }
+    if( !t->canEnchant || ( t->itemType != 1 && t->itemType != 2 ) )
+    {
+        reply( 382, {} );                    // ERR_RESTORE_02
+        return;
+    }
+    if( !Broken14( t, target->enchant ) )
+    {
+        reply( 383, {} );                    // ERR_RESTORE_03
+        return;
+    }
+    if( target->enchant >= 0 || target->enchant < -20 /* MAX */ )
+    {
+        reply( 382, {} );                    // ERR_RESTORE_02
+        return;
+    }
+
+    // Scroll resolution (RestoreItem steps 9-11): defence scrolls
+    // first, then the COBO_RESTORE_SCROLL_EVENT + MULTI event ids, then
+    // the weapon fallback -- each only when the previous id is not in
+    // the user inventory.
+    const int lv = t->useLevel;
+    UnitDB::ItemRow* scrollRow = nullptr;
+    if( t->itemType == 2 /* IT_DEFENCE */ )
+    {
+        const int defId = RestoreScroll14( lv, 2 );
+        if( defId <= 0 )
+        {
+            reply( 381, {} );                // ERR_RESTORE_01
+            return;
+        }
+        scrollRow = FindByItemId14( rows, defId );
+    }
+    if( scrollRow == nullptr )
+    {
+        int ids[16];
+        const int n = Phase13::CollectLv(
+            Phase13::kRestoreEvent,
+            (int)( sizeof( Phase13::kRestoreEvent )
+                   / sizeof( Phase13::kRestoreEvent[0] ) ),
+            lv, ids, 16 );
+        for( int i = 0; i < n && scrollRow == nullptr; ++i )
+            if( ids[i] > 0 )
+                scrollRow = FindByItemId14( rows, ids[i] );
+        if( scrollRow == nullptr )
+        {
+            const int wpId = RestoreScroll14( lv, 0 );
+            if( wpId <= 0 )
+            {
+                reply( 381, {} );            // ERR_RESTORE_01
+                return;
+            }
+            scrollRow = FindByItemId14( rows, wpId );
+            if( scrollRow == nullptr )
+            {
+                reply( 384, {} );            // ERR_RESTORE_04
+                return;
+            }
+        }
+    }
+    if( target->slotCategory == Phase9::ST_E_EQUIP )
+    {
+        reply( 385, {} );                    // ERR_RESTORE_05
+        return;
+    }
+
+    // IncreaseEnchantLevel(abs*2): iIncreased = min(MAX - current,
+    // requested); a pre-break -L lands at +L again (D13-9 model).
+    const int reqLevels =
+        ( target->enchant < 0 ? -target->enchant : target->enchant ) * 2;
+    const int room = 20 - target->enchant;
+    target->enchant += reqLevels < room ? reqLevels : room;
+
+    // Consume one scroll (DR_RESTORE), push [target, scroll].
+    const int scrollCat = scrollRow->slotCategory;
+    const int scrollSlot = scrollRow->slotId;
+    --scrollRow->quantity;
+    bool persist = m_unitDB->SetItemEnchant( m_charUID, target->itemUid,
+                                             target->enchant );
+    if( scrollRow->quantity <= 0 )
+        persist = m_unitDB->DeleteUnitItem( m_charUID, scrollRow->itemUid ) &&
+                  persist;
+    else
+        persist = m_unitDB->SetItemQuantity( m_charUID, scrollRow->itemUid,
+                                             scrollRow->quantity ) && persist;
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] RESTORE_ITEM persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, {} );
+        return;
+    }
+    std::vector<KInventoryItemInfo> vec;
+    vec.push_back( InvSlotFromRow( *target ) );
+    vec.push_back( scrollRow->quantity > 0
+        ? InvSlotFromRow( *scrollRow )
+        : InvSlotEmpty( scrollCat, scrollSlot ) );
+    reply( 0, vec );
+    fprintf( stderr, "[sess %llu] RESTORE_ITEM ok uid=%lld id=%d"
+             " lv=%d scroll=%d qty=%d\n",
+             (unsigned long long)m_id, (long long)target->itemUid,
+             target->itemId, target->enchant, scrollRow->itemId,
+             scrollRow->quantity );
+}
+
+// EGS_RESTORE_ITEM_EVALUATE_REQ (GSUserInventory.cpp:8770 ->
+// RestoreItemEvaluateCheck/Result, Inventory.cpp:20372/20557).
+void Session::HandleRestoreItemEvaluate( KEvent& ev )
+{
+    if( !CheckState( "RESTORE_ITEM_EVALUATE",
+                     { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_RESTORE_ITEM_EVALUATE_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] RESTORE_ITEM_EVALUATE parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_RESTORE_ITEM_EVALUATE_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_vecInventorySlotInfo = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_RESTORE_ITEM_EVALUATE_ACK, ack );
+        SendEvent( o );
+    };
+
+    if( m_tradeUID != 0 )                    // GSUserInventory.cpp:8778
+    {
+        reply( 652, {} );                    // ERR_ITEM_14
+        return;
+    }
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, {} );
+        return;
+    }
+    UnitDB::ItemRow* support = FindRow14( rows, req.m_iSupportItemUID );
+    UnitDB::ItemRow* target = FindRow14( rows, req.m_iTargetItemUID );
+    if( support == nullptr || target == nullptr )
+    {
+        reply( 1266, {} );                   // ERR_EVALUATE_ITEM_00
+        return;
+    }
+    if( support->slotCategory == Phase9::ST_BANK ||
+        target->slotCategory == Phase9::ST_BANK )
+    {
+        reply( 569, {} );                    // ERR_BANK_01
+        return;
+    }
+    const Phase9::ItemTemplet* tSup =
+        Phase9::FindItem( support->itemId );
+    const Phase9::ItemTemplet* tTgt =
+        Phase9::FindItem( target->itemId );
+    if( Broken14( tSup, support->enchant ) ||
+        Broken14( tTgt, target->enchant ) )
+    {
+        reply( 1270, {} );                   // ERR_EVALUATE_ITEM_01
+        return;
+    }
+    // pc-bang gate (690) on both: no model, D12-5 pass.
+    int assigned = 0;
+    for( int s : target->randomSockets )
+        if( s > 0 )
+            ++assigned;
+    if( assigned <= 0 )
+    {
+        reply( 1270, {} );                   // ERR_EVALUATE_ITEM_01
+        return;
+    }
+    if( tTgt == nullptr )
+    {
+        reply( 1266, {} );                   // ERR_EVALUATE_ITEM_00
+        return;
+    }
+    // IsCanUseMiracleCube(support, target useLevel) -- an unknown cube
+    // id also fails here (EVALUATE_ITEM_05).
+    if( !Phase14::CanUseMiracleCube( support->itemId, tTgt->useLevel ) )
+    {
+        reply( 1264, {} );                   // ERR_EVALUATE_ITEM_05
+        return;
+    }
+    if( support->quantity < 1 )
+    {
+        reply( 1269, {} );                   // ERR_EVALUATE_ITEM_06
+        return;
+    }
+
+    // Consume one cube (DR_SOCKET_MAGIC_STONE), clear the target's
+    // random sockets, restore IS_NOT_EVALUATED (CheckAndUpdateItem-
+    // State: group present + random empty).
+    const int supCat = support->slotCategory, supSlot = support->slotId;
+    --support->quantity;
+    target->randomSockets.clear();
+    target->itemState = 2;                   // IS_NOT_EVALUATED
+    bool persist = true;
+    if( support->quantity <= 0 )
+        persist = m_unitDB->DeleteUnitItem( m_charUID, support->itemUid );
+    else
+        persist = m_unitDB->SetItemQuantity( m_charUID, support->itemUid,
+                                             support->quantity );
+    persist = m_unitDB->SetItemRandomSocket( m_charUID, target->itemUid,
+                                             {} ) && persist;
+    persist = m_unitDB->SetItemState( m_charUID, target->itemUid, 2 ) &&
+              persist;
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] RESTORE_ITEM_EVALUATE persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, {} );
+        return;
+    }
+    std::vector<KInventoryItemInfo> vec;
+    vec.push_back( support->quantity > 0
+        ? InvSlotFromRow( *support )
+        : InvSlotEmpty( supCat, supSlot ) );
+    vec.push_back( InvSlotFromRow( *target ) );
+    reply( 0, vec );
+    fprintf( stderr, "[sess %llu] RESTORE_ITEM_EVALUATE ok cube=%d qty=%d"
+             " target=%lld sockets cleared\n",
+             (unsigned long long)m_id, support->itemId,
+             support->quantity, (long long)target->itemUid );
+}
+
+// EGS_SOCKET_EXPAND_ITEM_REQ (GSUserInventory.cpp:10922; D12-3).
+void Session::HandleSocketExpand( KEvent& ev )
+{
+    if( !CheckState( "SOCKET_EXPAND_ITEM",
+                     { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_SOCKET_EXPAND_ITEM_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] SOCKET_EXPAND_ITEM parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok,
+                      const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_SOCKET_EXPAND_ITEM_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_vecUpdatedInventorySlot = vec;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_SOCKET_EXPAND_ITEM_ACK, ack );
+        SendEvent( o );
+    };
+
+    if( m_tradeUID != 0 )                    // GSUserInventory.cpp:10929
+    {
+        reply( 652, {} );                    // ERR_ITEM_14
+        return;
+    }
+
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, {} );
+        return;
+    }
+    UnitDB::ItemRow* target = FindRow14( rows, req.m_iTargetItemUID );
+    if( target == nullptr )
+    {
+        reply( 1384, {} );                   // ERR_FIELD_BOSS_08
+        return;
+    }
+    if( !UserCat14( target->slotCategory ) )
+    {
+        reply( 1379, {} );                   // ERR_FIELD_BOSS_09
+        return;
+    }
+    const Phase9::ItemTemplet* t = Phase9::FindItem( target->itemId );
+    if( Broken14( t, target->enchant ) )
+    {
+        reply( 1376, {} );                   // ERR_FIELD_BOSS_10
+        return;
+    }
+    // pc-bang gate (ERR_FIELD_BOSS_11=1381): no model, D12-5 pass.
+    // noEquip (1380) + non-weapon/defence (1373) + fashion (1373):
+    // the original dereferences a null templet here; a templet-less
+    // target falls into the type gate instead (D-note).
+    if( t != nullptr && t->noEquip )
+    {
+        reply( 1380, {} );                   // ERR_FIELD_BOSS_12
+        return;
+    }
+    if( t == nullptr || ( t->itemType != 1 && t->itemType != 2 ) ||
+        t->fashion )
+    {
+        reply( 1373, {} );                   // ERR_FIELD_BOSS_13
+        return;
+    }
+    if( target->expandedSocket >= Phase14::kMaxExpandedSocketCount )
+    {
+        reply( 1383, {} );                   // ERR_FIELD_BOSS_14
+        return;
+    }
+
+    UnitDB::ItemRow* material =
+        FindRow14( rows, req.m_iMaterialItemUID );
+    if( material == nullptr )
+    {
+        reply( 1378, {} );                   // ERR_FIELD_BOSS_15
+        return;
+    }
+    if( !UserCat14( material->slotCategory ) )
+    {
+        reply( 1375, {} );                   // ERR_FIELD_BOSS_16
+        return;
+    }
+    // Material id gate keys off the TARGET's type.
+    if( t->itemType == 1 &&
+        !Phase14::IsSocketExpandMaterial( material->itemId, true ) )
+    {
+        reply( 1382, {} );                   // ERR_FIELD_BOSS_17
+        return;
+    }
+    if( t->itemType == 2 &&
+        !Phase14::IsSocketExpandMaterial( material->itemId, false ) )
+    {
+        reply( 1377, {} );                   // ERR_FIELD_BOSS_18
+        return;
+    }
+
+    const int matCat = material->slotCategory;
+    const int matSlot = material->slotId;
+    if( material->quantity < 1 )             // DecreaseQuantity != 1
+    {
+        reply( 1374, {} );                   // ERR_FIELD_BOSS_19
+        return;
+    }
+    --material->quantity;
+    target->expandedSocket += 1;
+
+    bool persist = true;
+    if( material->quantity <= 0 )
+        persist = m_unitDB->DeleteUnitItem( m_charUID, material->itemUid );
+    else
+        persist = m_unitDB->SetItemQuantity( m_charUID, material->itemUid,
+                                             material->quantity );
+    persist = m_unitDB->SetItemExpandedSocket( m_charUID, target->itemUid,
+                                               target->expandedSocket ) &&
+              persist;
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] SOCKET_EXPAND persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1374, {} );                   // ERR_FIELD_BOSS_19
+        return;
+    }
+    // ACK vec (DBE_SOCKET_EXPAND_ITEM_ACK): material slot after the
+    // decrement, then the expanded target.
+    std::vector<KInventoryItemInfo> vec;
+    vec.push_back( material->quantity > 0
+        ? InvSlotFromRow( *material )
+        : InvSlotEmpty( matCat, matSlot ) );
+    vec.push_back( InvSlotFromRow( *target ) );
+    reply( 0, vec );
+    fprintf( stderr, "[sess %llu] SOCKET_EXPAND ok target=%lld id=%d"
+             " expanded=%d material=%d qty=%d\n",
+             (unsigned long long)m_id, (long long)target->itemUid,
+             target->itemId, target->expandedSocket, material->itemId,
+             material->quantity );
+}
+
+// EGS_USE_QUICK_SLOT_REQ (GSUserInventory.cpp:1232 ->
+// UseQuickSlotItem, Inventory.cpp:5137). VERIFY_STATE = S_ROOM only.
+void Session::HandleUseQuickSlot( KEvent& ev )
+{
+    if( !CheckState( "USE_QUICK_SLOT", { GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_USE_QUICK_SLOT_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] USE_QUICK_SLOT parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, const KInventoryItemInfo& slot, int itemId ) {
+        KEGS_USE_QUICK_SLOT_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_InventorySlotInfo = slot;
+        ack.m_ItemID = itemId;               // ClientPacket.h:2375 name
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_USE_QUICK_SLOT_ACK, ack );
+        SendEvent( o );
+    };
+
+    // Henir time (102) / inventory-lock / battlefield SUMMON (1311)
+    // gates have no model (D-notes).
+    const int slotId = (int)req.m_sSlotID;
+    if( slotId < 0 ||
+        slotId >= Phase9::BaseSlotSize( Phase9::ST_QUICK_SLOT ) )
+    {
+        reply( 101, {}, 0 );                 // ERR_ITEM_08
+        return;
+    }
+    std::vector<UnitDB::ItemRow> rows;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) )
+    {
+        reply( 1, {}, 0 );
+        return;
+    }
+    UnitDB::ItemRow* q = nullptr;
+    for( UnitDB::ItemRow& r : rows )
+        if( r.slotCategory == Phase9::ST_QUICK_SLOT && r.slotId == slotId )
+        {
+            q = &r;
+            break;
+        }
+    const Phase9::ItemTemplet* t =
+        q != nullptr ? Phase9::FindItem( q->itemId ) : nullptr;
+    if( t == nullptr )
+    {
+        reply( 101, {}, 0 );                 // ERR_ITEM_08
+        return;
+    }
+    // Cooldown: m_CoolTime seconds since the last use (TimerManager =
+    // boost::timer, seconds granularity).
+    const auto now = std::chrono::steady_clock::now();
+    auto it = m_mapItemCoolTime.find( q->itemUid );
+    if( it != m_mapItemCoolTime.end() &&
+        std::chrono::duration_cast<std::chrono::seconds>(
+            now - it->second ).count() < (long long)t->coolTime )
+    {
+        reply( 101, {}, 0 );                 // ERR_ITEM_08
+        return;
+    }
+    if( q->quantity < 1 )                    // Decrease(1) != 1
+    {
+        reply( 101, {}, 0 );                 // ERR_ITEM_08
+        return;
+    }
+    --q->quantity;
+    const bool persist = q->quantity > 0
+        ? m_unitDB->SetItemQuantity( m_charUID, q->itemUid, q->quantity )
+        : m_unitDB->DeleteUnitItem( m_charUID, q->itemUid );
+    if( !persist )
+    {
+        fprintf( stderr, "[sess %llu] USE_QUICK_SLOT persist failed\n",
+                 (unsigned long long)m_id );
+        reply( 1, {}, 0 );
+        return;
+    }
+    m_mapItemCoolTime[q->itemUid] = now;
+    reply( 0, q->quantity > 0
+                  ? InvSlotFromRow( *q )
+                  : InvSlotEmpty( q->slotCategory, q->slotId ),
+           q->itemId );
+    fprintf( stderr, "[sess %llu] USE_QUICK_SLOT ok slot=%d id=%d"
+             " qty=%d cd=%d\n",
+             (unsigned long long)m_id, slotId, q->itemId, q->quantity,
+             (int)t->coolTime );
+}
+
+// EGS_USE_ITEM_IN_INVENTORY_REQ (GSUserInventory.cpp:4055 ->
+// OnUseItemInInventory GSUserFunction.cpp:7279 ->
+// UseItemInInventory Inventory.cpp:15438). Lock gate only (no trade);
+// the switch islands (guild / express / warp / slot-add / title /
+// skill-unseal) are D-notes -- every id takes the default OnUse path.
+void Session::HandleUseItemInInventory( KEvent& ev )
+{
+    if( !CheckState( "USE_ITEM_IN_INVENTORY",
+                     { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    KEGS_USE_ITEM_IN_INVENTORY_REQ req{};
+    if( !ks.Get( req ) )
+    {
+        ks.EndReading();
+        fprintf( stderr, "[sess %llu] USE_ITEM_IN_INVENTORY parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+    ks.EndReading();
+
+    auto reply = [&]( int ok, int usedId, int warp, int64_t ed,
+                      int64_t tempCode,
+                      const std::vector<KInventoryItemInfo>& vec ) {
+        KEGS_USE_ITEM_IN_INVENTORY_ACK ack{};
+        ack.m_iOK = ok;
+        ack.m_vecKInventorySlotInfo = vec;
+        ack.m_iUsedItemID = usedId;
+        ack.m_iWarpPointMapID = warp;
+        ack.m_iED = (int)ed;
+        ack.m_iTempCode = tempCode;
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, EGS_USE_ITEM_IN_INVENTORY_ACK, ack );
+        SendEvent( o );
+    };
+
+    std::vector<UnitDB::ItemRow> rows;
+    UnitDB::UnitRow urow;
+    if( m_unitDB == nullptr || !m_unitDB->GetUnitItems( m_charUID, rows ) ||
+        !m_unitDB->GetUnit( m_charUID, m_loggedInUid, urow ) )
+    {
+        reply( 1, 0, 0, 0, req.m_iTempCode, {} );
+        return;
+    }
+    UnitDB::ItemRow* item = FindRow14( rows, req.m_iItemUID );
+    const int usedId = item != nullptr ? item->itemId : 0;
+    const Phase9::ItemTemplet* t =
+        item != nullptr ? Phase9::FindItem( item->itemId ) : nullptr;
+    if( item == nullptr || t == nullptr )
+    {
+        reply( 501, usedId, 0, urow.ed, req.m_iTempCode, {} );
+        return;                              // ERR_USE_ITEM_01
+    }
+    if( !t->canUseInv )
+    {
+        reply( 503, usedId, 0, urow.ed, req.m_iTempCode, {} );
+        return;                              // ERR_USE_ITEM_03
+    }
+    const int level = UnitDB::CheckLevelUp( urow.exp );
+    if( t->useLevel > level )
+    {
+        reply( 502, usedId, 0, urow.ed, req.m_iTempCode, {} );
+        return;                              // ERR_USE_ITEM_02
+    }
+
+    // Consume (bNotDeleteItem=false, warp=0 -- island D-notes).
+    const int cat = item->slotCategory, slot = item->slotId;
+    std::vector<KInventoryItemInfo> vec;
+    if( t->periodType == 2 /* PT_QUANTITY */ )
+    {
+        --item->quantity;
+        if( item->quantity > 0 )
+        {
+            if( !m_unitDB->SetItemQuantity( m_charUID, item->itemUid,
+                                            item->quantity ) )
+            {
+                reply( 500, usedId, 0, urow.ed, req.m_iTempCode, {} );
+                return;                      // ERR_USE_ITEM_00
+            }
+            vec.push_back( InvSlotFromRow( *item ) );
+        }
+        else
+        {
+            if( !m_unitDB->DeleteUnitItem( m_charUID, item->itemUid ) )
+            {
+                reply( 500, usedId, 0, urow.ed, req.m_iTempCode, {} );
+                return;                      // ERR_USE_ITEM_00
+            }
+            vec.push_back( InvSlotEmpty( cat, slot ) );
+        }
+    }
+    else
+    {
+        if( !m_unitDB->DeleteUnitItem( m_charUID, item->itemUid ) )
+        {
+            reply( 500, usedId, 0, urow.ed, req.m_iTempCode, {} );
+            return;                          // ERR_USE_ITEM_00
+        }
+        vec.push_back( InvSlotEmpty( cat, slot ) );
+    }
+
+    // ActivateItemBuff (SERVER_BUFF_SYSTEM) has no buff-table model
+    // (D-note); m_iED = GetED() is unchanged on the default path.
+    reply( 0, usedId, 0, urow.ed, req.m_iTempCode, vec );
+    fprintf( stderr, "[sess %llu] USE_ITEM ok uid=%lld id=%d qty=%d"
+             " temp=%lld\n",
+             (unsigned long long)m_id, (long long)item->itemUid, usedId,
+             item->quantity, (long long)req.m_iTempCode );
 }
 
 // EGS_CHANGE_DUNGEON_DIFFICULTY_REQ (typedef int, room UI, host only) ->

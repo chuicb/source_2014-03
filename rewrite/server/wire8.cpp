@@ -128,14 +128,14 @@ SERIALIZE_DEFINE_PUT( KEGS_USE_QUICK_SLOT_ACK, obj, ks )
 {
     return ks.Put( obj. m_iOK )
         && ks.Put( obj. m_InventorySlotInfo )
-        && ks.Put( obj. m_iItemID )
+        && ks.Put( obj. m_ItemID )
     ;
 }
 SERIALIZE_DEFINE_GET( KEGS_USE_QUICK_SLOT_ACK, obj, ks )
 {
     return ks.Get( obj. m_iOK )
         && ks.Get( obj. m_InventorySlotInfo )
-        && ks.Get( obj. m_iItemID )
+        && ks.Get( obj. m_ItemID )
     ;
 }
 
@@ -821,6 +821,116 @@ SERIALIZE_DEFINE_GET( KEGS_DELETE_ITEM_REQ, obj, ks )
 {
     return ks.Get( obj. m_iItemUID )
         && ks.Get( obj. m_iQuantity )
+    ;
+}
+
+// Phase 14 REQ bodies (field order == exe PutInto / ClientPacket.h).
+SERIALIZE_DEFINE_PUT( KEGS_IDENTIFY_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iItemUID )
+        && ks.Put( obj. m_iQuantity )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_IDENTIFY_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iItemUID )
+        && ks.Get( obj. m_iQuantity )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_SEAL_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iDestItemUID )
+        && ks.Put( obj. m_iSealItemUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SEAL_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iDestItemUID )
+        && ks.Get( obj. m_iSealItemUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_UNSEAL_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iDestItemUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_UNSEAL_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iDestItemUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_ITEM_EVALUATE_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iItemUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_ITEM_EVALUATE_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iItemUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_RESTORE_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iItemUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_RESTORE_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iItemUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_RESTORE_ITEM_EVALUATE_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iSupportItemUID )
+        && ks.Put( obj. m_iTargetItemUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_RESTORE_ITEM_EVALUATE_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iSupportItemUID )
+        && ks.Get( obj. m_iTargetItemUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_SOCKET_EXPAND_ITEM_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iMaterialItemUID )
+        && ks.Put( obj. m_iTargetItemUID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_SOCKET_EXPAND_ITEM_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iMaterialItemUID )
+        && ks.Get( obj. m_iTargetItemUID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_USE_QUICK_SLOT_REQ, obj, ks )
+{
+    return ks.Put( obj. m_sSlotID )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_USE_QUICK_SLOT_REQ, obj, ks )
+{
+    return ks.Get( obj. m_sSlotID )
+    ;
+}
+
+SERIALIZE_DEFINE_PUT( KEGS_USE_ITEM_IN_INVENTORY_REQ, obj, ks )
+{
+    return ks.Put( obj. m_iItemUID )
+        && ks.Put( obj. m_iTempCode )
+    ;
+}
+SERIALIZE_DEFINE_GET( KEGS_USE_ITEM_IN_INVENTORY_REQ, obj, ks )
+{
+    return ks.Get( obj. m_iItemUID )
+        && ks.Get( obj. m_iTempCode )
     ;
 }
 

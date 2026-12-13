@@ -314,6 +314,12 @@ def parse_item_templets(item_lua, wanted):
         som = re.search(r"SOCKET_OPTION\s*=\s*\{([^}]*)\}", block)
         if som:
             sock_opt = [int(x) for x in re.findall(r"-?\d+", som.group(1))]
+        # Phase 14: RANDOM_SOCKET_GROUP_ID (evaluate/ItemEvaluateCheck
+        # walks the group list; pool like sockOpt).
+        rsg = []
+        rgm = re.search(r"RANDOM_SOCKET_GROUP_ID\s*=\s*\{([^}]*)\}", block)
+        if rgm:
+            rsg = [int(x) for x in re.findall(r"-?\d+", rgm.group(1))]
         out[iid] = {
             "price": gi("m_Price", 0),
             "quantity": gi("m_Quantity", 0),
@@ -340,6 +346,12 @@ def parse_item_templets(item_lua, wanted):
             "canEnchant": gb("m_bCanEnchant"),
             "priceType": gsym("m_PriceType", "SPT_NONE"),
             "repairED": gf("m_RepairED", 0.0),
+            # Phase 14: seal / identify / evaluate / quickslot / use-item
+            "maxSealCount": gi("m_ucMaxSealCount", 0),
+            "vested": gb("m_bVested"),
+            "coolTime": gi("m_CoolTime", 0),
+            "canUseInv": gb("m_bCanUseInventory"),
+            "rsg": rsg,
         }
     return out
 
@@ -431,6 +443,25 @@ def main():
     # Phase 11 test fixtures (P11 stat deltas): common weapon for UT_ARME
     # (UseLevel 4, rel 7/4/4 -> CalcCommonItemStat golden) + flat weapon.
     wanted.update((10040201,))
+    # Phase 14 fixtures: seal target (vested, maxSeal 5, RSG {1010} ->
+    # evaluate target too), seal scrolls (grade-gated), identify
+    # stone/unknown pair, miracle cube, restore scrolls, socket-expand
+    # materials, quickslot cooldown item, canUseInventory consumable.
+    wanted.update((
+        30155,             # vested weapon, maxSeal 5, RSG {1010}, grade ELITE
+        214370, 214390,    # CI_SEAL_ITEM_NORMAL / ELITE scrolls
+        130047, 130054,    # ATI_UNKNOWN + ATI_IDENTIFY_STONE (identify src/req)
+        130048, 130049, 130050, 130051, 130052, 130053,  # identify results
+        130055,            # ATI_UNKNOWN_STONE (reverse identify)
+        270848,            # miracle cube Lv.1 (restore-eval support)
+        270851,            # miracle cube Lv.41-50 (lv50 30155 target)
+        206880, 130545,    # restore scroll weapon/defence Lv0-20
+        206910,            # restore scroll weapon Lv41-50 (30155)
+        72000,             # quickslot item m_CoolTime=60
+        78020,             # m_bCanUseInventory=True consumable
+        # socket-expand materials 117434/117435 absent from Item.lua
+        # (FieldBossData-only ids) -> SQL fixture rows, no templet.
+    ))
     templets = parse_item_templets(args.item_lua, wanted)
 
     missing = wanted - set(templets)
@@ -541,6 +572,14 @@ def main():
     L.append("    bool canEnchant;    // m_bCanEnchant (absent -> false)")
     L.append("    uint8_t priceType;  // SHOP_PRICE_TYPE (SPT_NONE=0/CASH=1/GP=2)")
     L.append("    float repairED;     // m_RepairED (ED per 1 endurance restored)")
+    # Phase 14: seal (SealItem/UnsealItem), evaluate (ItemEvaluateCheck
+    # walks RANDOM_SOCKET_GROUP_ID), quickslot cooldown, use-in-inventory.
+    L.append("    uint8_t maxSealCount; // m_ucMaxSealCount (255 = SEAL_COUNT_MAX)")
+    L.append("    bool vested;        // m_bVested (Seal gate 08: false -> err)")
+    L.append("    int16_t coolTime;   // m_CoolTime (seconds, quickslot gate)")
+    L.append("    bool canUseInv;     // m_bCanUseInventory (UseItemInInventory)")
+    L.append("    int32_t rsgOff;     // offset into kRsgPool (-1 = none)")
+    L.append("    int8_t nRsg;        // length of RANDOM_SOCKET_GROUP_ID list")
     L.append("};")
     L.append("")
 
@@ -740,6 +779,23 @@ def main():
         L.append("    0,")
     L.append("};")
     L.append("")
+    # Phase 14: flat pool of RANDOM_SOCKET_GROUP_ID lists (evaluate
+    # walks kRsgPool[rsgOff .. rsgOff+nRsg)).
+    rsg_pool = []
+    rsg_off = {}
+    for iid in sorted(templets):
+        groups = templets[iid]["rsg"]
+        if not groups:
+            continue
+        rsg_off[iid] = len(rsg_pool)
+        rsg_pool.extend(groups)
+    L.append("inline const int32_t kRsgPool[] = {")
+    for i in range(0, len(rsg_pool), 16):
+        L.append("    " + ", ".join(str(v) for v in rsg_pool[i:i + 16]) + ",")
+    if not rsg_pool:
+        L.append("    0,")
+    L.append("};")
+    L.append("")
     L.append("inline const ItemTemplet Items[] = {")
     for iid in sorted(templets):
         t = templets[iid]
@@ -763,6 +819,8 @@ def main():
         spt = pricetype_enum[t["priceType"]]
         soff = sock_off.get(iid, -1)
         sn = len(t["sockOpt"]) if soff >= 0 else 0
+        roff = rsg_off.get(iid, -1)
+        rn = len(t["rsg"]) if roff >= 0 else 0
         fl = lambda b: "true" if b else "false"
         s, r = t["stat"], t["rel"]
         L.append(
@@ -775,7 +833,8 @@ def main():
             f" {r['hp']}, {r['atkP']}, {r['atkM']}, {r['defP']},"
             f" {r['defM']}, {fl(t['isCommon'])},"
             f" {ig}, {soff}, {sn}, {fl(t['canEnchant'])}, {spt},"
-            f" {t['repairED']:g} }},")
+            f" {t['repairED']:g}, {t['maxSealCount']}, {fl(t['vested'])},"
+            f" {t['coolTime']}, {fl(t['canUseInv'])}, {roff}, {rn} }},")
     L.append("};")
     L.append("")
 

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -112,6 +113,17 @@ private:
     void HandleDeleteItem( KEvent& ev );                // GSUserInventory.cpp:1145
     void HandleRepairItem( KEvent& ev );                // GSUserInventory.cpp:1476
     void HandleEnchantItem( KEvent& ev );               // GSUserInventory.cpp:3115
+    // Phase 14: item lifecycle II (GSUserInventory.cpp handlers +
+    // Inventory cores; codes = NetError_def_TW.h ordinals).
+    void HandleSealItem( KEvent& ev );                  // :5592
+    void HandleUnsealItem( KEvent& ev );                // :5604
+    void HandleIdentifyItem( KEvent& ev );              // :4999
+    void HandleItemEvaluate( KEvent& ev );              // :10273 (D12-2)
+    void HandleRestoreItem( KEvent& ev );               // :5164 (D13-9)
+    void HandleRestoreItemEvaluate( KEvent& ev );       // :10296
+    void HandleSocketExpand( KEvent& ev );              // :10763 (D12-3)
+    void HandleUseQuickSlot( KEvent& ev );              // :2360
+    void HandleUseItemInInventory( KEvent& ev );        // :5080
     void SendUpdateChangeEquippedItem(                  // GSUserFunction.cpp:9370
         const std::vector<KInventoryItemInfo>& vec );
     // Phase 11: equipped-item stat bonuses (GetEquippedStat /
@@ -293,6 +305,10 @@ private:
     uint64_t        m_candidatePartyUID = 0;  // invited; not a member yet
     uint64_t        m_tradeUID = 0;           // active personal trade session
     int64_t         m_tradeReqFrom = 0;       // pending trade request (unit uid)
+    // Phase 14: USE_QUICK_SLOT per-item cooldown (Inventory.h:909
+    // m_mapItemCoolTime; TimerManager = boost::timer seconds).
+    std::map<int64_t, std::chrono::steady_clock::time_point>
+                    m_mapItemCoolTime;
 
     // Phase 6 (C6): field presence — registry membership + last pose
     // (FIELD_UNIT_SYNC_DATA_NOT updates; initial KFieldUserInfo.m_vPos

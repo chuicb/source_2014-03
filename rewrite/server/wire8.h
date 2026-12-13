@@ -120,6 +120,15 @@ struct KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK
 };
 SERIALIZE_DEFINE_TAG( KEGS_CHANGE_INVENTORY_SLOT_ITEM_ACK, eTAG_USERCLASS );
 
+// Phase 14: EGS_USE_ITEM_IN_INVENTORY_REQ (ClientPacket.h:5080) --
+// item uid + temp code (pet auto-looting era always sends __int64).
+struct KEGS_USE_ITEM_IN_INVENTORY_REQ
+{
+    UidType  m_iItemUID;
+    int64_t  m_iTempCode;
+};
+SERIALIZE_DEFINE_TAG( KEGS_USE_ITEM_IN_INVENTORY_REQ, eTAG_USERCLASS );
+
 struct KEGS_USE_ITEM_IN_INVENTORY_ACK
 {
     int                                  m_iOK;
@@ -131,11 +140,19 @@ struct KEGS_USE_ITEM_IN_INVENTORY_ACK
 };
 SERIALIZE_DEFINE_TAG( KEGS_USE_ITEM_IN_INVENTORY_ACK, eTAG_USERCLASS );
 
+// Phase 14: EGS_USE_QUICK_SLOT_REQ (ClientPacket.h:2360) -- EXPAND_SLOT
+// ON -> short slot id (char variant is the disabled legacy path).
+struct KEGS_USE_QUICK_SLOT_REQ
+{
+    short m_sSlotID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_USE_QUICK_SLOT_REQ, eTAG_USERCLASS );
+
 struct KEGS_USE_QUICK_SLOT_ACK
 {
     int                 m_iOK;
     KInventoryItemInfo  m_InventorySlotInfo;
-    int                 m_iItemID;
+    int                 m_ItemID;
 };
 SERIALIZE_DEFINE_TAG( KEGS_USE_QUICK_SLOT_ACK, eTAG_USERCLASS );
 
@@ -765,6 +782,15 @@ struct KEGS_SOCKET_ITEM_ACK
 };
 SERIALIZE_DEFINE_TAG( KEGS_SOCKET_ITEM_ACK, eTAG_USERCLASS );
 
+// Phase 14: EGS_IDENTIFY_ITEM_REQ (ClientPacket.h:4999) -- source item
+// uid + stack quantity to identify in one shot.
+struct KEGS_IDENTIFY_ITEM_REQ
+{
+    UidType m_iItemUID;
+    int     m_iQuantity;
+};
+SERIALIZE_DEFINE_TAG( KEGS_IDENTIFY_ITEM_REQ, eTAG_USERCLASS );
+
 struct KEGS_IDENTIFY_ITEM_ACK
 {
     int                        m_iOK;
@@ -772,6 +798,21 @@ struct KEGS_IDENTIFY_ITEM_ACK
     std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
 };
 SERIALIZE_DEFINE_TAG( KEGS_IDENTIFY_ITEM_ACK, eTAG_USERCLASS );
+
+// Phase 14: EGS_SEAL_ITEM_REQ (ClientPacket.h:5592) -- dest item uid +
+// scroll uid. EGS_UNSEAL_ITEM_REQ (:5604) carries only the dest uid.
+struct KEGS_SEAL_ITEM_REQ
+{
+    UidType m_iDestItemUID;
+    UidType m_iSealItemUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SEAL_ITEM_REQ, eTAG_USERCLASS );
+
+struct KEGS_UNSEAL_ITEM_REQ
+{
+    UidType m_iDestItemUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_UNSEAL_ITEM_REQ, eTAG_USERCLASS );
 
 struct KEGS_SEAL_ITEM_ACK
 {
@@ -790,6 +831,14 @@ struct KEGS_RESOLVE_ITEM_ACK
 };
 SERIALIZE_DEFINE_TAG( KEGS_RESOLVE_ITEM_ACK, eTAG_USERCLASS );
 
+// Phase 14: EGS_ITEM_EVALUATE_REQ (ClientPacket.h:10273) -- random
+// socket evaluation target uid.
+struct KEGS_ITEM_EVALUATE_REQ
+{
+    UidType m_iItemUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_ITEM_EVALUATE_REQ, eTAG_USERCLASS );
+
 struct KEGS_ITEM_EVALUATE_ACK
 {
     int                        m_iOK;
@@ -798,12 +847,29 @@ struct KEGS_ITEM_EVALUATE_ACK
 };
 SERIALIZE_DEFINE_TAG( KEGS_ITEM_EVALUATE_ACK, eTAG_USERCLASS );
 
+// Phase 14: EGS_RESTORE_ITEM_REQ (ClientPacket.h:5164) -- broken item
+// uid (restore enchant via scroll).
+struct KEGS_RESTORE_ITEM_REQ
+{
+    UidType m_iItemUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_RESTORE_ITEM_REQ, eTAG_USERCLASS );
+
 struct KEGS_RESTORE_ITEM_ACK
 {
     int                        m_iOK;
     std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
 };
 SERIALIZE_DEFINE_TAG( KEGS_RESTORE_ITEM_ACK, eTAG_USERCLASS );
+
+// Phase 14: EGS_RESTORE_ITEM_EVALUATE_REQ (ClientPacket.h:10296) --
+// miracle cube (support) uid + evaluated target uid.
+struct KEGS_RESTORE_ITEM_EVALUATE_REQ
+{
+    UidType m_iSupportItemUID;
+    UidType m_iTargetItemUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_RESTORE_ITEM_EVALUATE_REQ, eTAG_USERCLASS );
 
 struct KEGS_RESTORE_ITEM_EVALUATE_ACK
 {
@@ -864,6 +930,15 @@ struct KEGS_ENCHANT_ATTACH_ITEM_ACK
     std::vector< KInventoryItemInfo > m_vecKInventorySlotInfo;
 };
 SERIALIZE_DEFINE_TAG( KEGS_ENCHANT_ATTACH_ITEM_ACK, eTAG_USERCLASS );
+
+// Phase 14: EGS_SOCKET_EXPAND_ITEM_REQ (ClientPacket.h:10763) --
+// field-boss material uid + target uid.
+struct KEGS_SOCKET_EXPAND_ITEM_REQ
+{
+    UidType m_iMaterialItemUID;
+    UidType m_iTargetItemUID;
+};
+SERIALIZE_DEFINE_TAG( KEGS_SOCKET_EXPAND_ITEM_REQ, eTAG_USERCLASS );
 
 struct KEGS_SOCKET_EXPAND_ITEM_ACK
 {

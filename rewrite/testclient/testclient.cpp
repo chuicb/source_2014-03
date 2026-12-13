@@ -4020,7 +4020,562 @@ static void Test_P13_Lifecycle()
     }
 
     ::close( fd );
-    printf( "[P13] done\n" );
+    printf( "[P13] done\\n" );
+}
+
+// ---------------------------------------------------------------------------
+// Phase 14: item lifecycle II -- SEAL/UNSEAL, IDENTIFY, ITEM_EVALUATE
+// (D12-2), RESTORE_ITEM (D13-9), RESTORE_ITEM_EVALUATE, SOCKET_EXPAND
+// (D12-3), USE_QUICK_SLOT (S_ROOM), USE_ITEM_IN_INVENTORY. Codes =
+// NetError_def_TW.h ordinals. Fixtures: debug BUY (templets in
+// phase9) + SQL inserts for 206910 / 270851 / 117434 (absent from the
+// phase9 item table).
+static void Test_P14_Lifecycle()
+{
+    printf( "\\n[P14] item lifecycle II: seal / identify / evaluate /"
+            " restore / socket / quick / use\\n" );
+    P5_SqlExec( "DELETE FROM unit_items WHERE unit_uid="
+                "(SELECT unit_uid FROM units WHERE nick='Villager1');" );
+    // level 3 (lv3 starts at 1900 exp) for the useLv=5 gate; ED covers
+    // the evaluate fee (146400 * .05 = 7320).
+    P5_SqlExec( "UPDATE units SET exp=1900, ed=1000000"
+                " WHERE nick='Villager1';" );
+
+    SpiType spi = 0;
+    int64_t uid = 0;
+    int fd = P5_EnterField( "phase2user", "s3cret!", "Villager1", spi, uid );
+    if( fd < 0 ) { CHECK( false, "P14 enter field" ); return; }
+    KEvent ev;
+    bool ok = uid > 0;
+    CHECK( ok, "P14 field + unit uid" );
+
+    // --- SQL helpers ---
+    auto sqlUid = []( int itemId, int ord ) -> int64_t {
+        char b[280];
+        snprintf( b, sizeof( b ),
+                  "SELECT item_uid FROM unit_items WHERE unit_uid="
+                  "(SELECT unit_uid FROM units WHERE nick='Villager1')"
+                  " AND item_id=%d ORDER BY item_uid LIMIT 1 OFFSET %d;",
+                  itemId, ord );
+        return (int64_t)P13_SqlInt( b );
+    };
+    auto sqlQty = []( int64_t iuid ) -> long long {
+        char b[160];
+        snprintf( b, sizeof( b ),
+                  "SELECT quantity FROM unit_items WHERE item_uid=%lld;",
+                  (long long)iuid );
+        return P13_SqlInt( b );
+    };
+    auto sqlInt14 = []( const char* col, int64_t iuid ) -> long long {
+        char b[200];
+        snprintf( b, sizeof( b ),
+                  "SELECT %s FROM unit_items WHERE item_uid=%lld;",
+                  col, (long long)iuid );
+        return P13_SqlInt( b );
+    };
+    auto sqlEd = []() -> long long {
+        return P13_SqlInt(
+            "SELECT ed FROM units WHERE nick='Villager1';" );
+    };
+    auto sqlCount = []( const char* tail ) -> long long {
+        char b[240];
+        snprintf( b, sizeof( b ),
+                  "SELECT count(*) FROM unit_items WHERE unit_uid="
+                  "(SELECT unit_uid FROM units WHERE nick='Villager1')"
+                  " %s;", tail );
+        return P13_SqlInt( b );
+    };
+
+    // --- request helper: one REQ -> matching ACK, parsed into out ---
+    auto req14 = [&]( unsigned short reqId, unsigned short ackId,
+                      const auto& pkt, auto& out ) -> bool {
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, reqId, pkt );
+        if( !SendEvent( fd, spi, q ) || !RecvUntil( fd, spi, ackId, &ev ) )
+            return false;
+        KSerializer r;
+        r.BeginReading( &ev.m_kbuff );
+        const bool parsed = r.Get( out );
+        r.EndReading();
+        return parsed;
+    };
+    auto vecFind = []( const std::vector<KInventoryItemInfo>& vec,
+                       int64_t iuid, KInventoryItemInfo& out ) -> bool {
+        for( const auto& it : vec )
+            if( it.m_iItemUID == iuid )
+            {
+                out = it;
+                return true;
+            }
+        return false;
+    };
+
+    // ==================== fixtures ====================
+    {
+        KEGS_BUY_ED_ITEM_REQ buy{};
+        buy.m_bDebug = true;
+        buy.m_sPeriod = 0;
+        buy.m_mapItem[30155] = 4;   // seal / eval / restore / expand targets
+        buy.m_mapItem[214390] = 1;  // IG_ELITE seal scroll (qty 100)
+        buy.m_mapItem[130047] = 1;  // identify source (qty 100)
+        buy.m_mapItem[130054] = 1;  // identify require (qty 100)
+        buy.m_mapItem[130545] = 1;  // non-cube / canUse=false negatives
+        buy.m_mapItem[72000]  = 1;  // quick-slot potion (cool 60s)
+        buy.m_mapItem[78020]  = 1;  // canUse=true use-item (qty 100)
+        buy.m_mapItem[601001] = 1;  // useLv=5 memo -> level gate
+        KEvent q;
+        q.SetData( PI_GS_USER, nullptr, EGS_BUY_ED_ITEM_REQ, buy );
+        ok = SendEvent( fd, spi, q ) &&
+             RecvUntil( fd, spi, EGS_BUY_ED_ITEM_ACK, &ev );
+        CHECK( ok, "P14 BUY ack" );
+        if( !ok ) { ::close( fd ); return; }
+        KEGS_BUY_ED_ITEM_ACK b;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        ks.Get( b );
+        ks.EndReading();
+        CHECK( b.m_iOK == 0 && b.m_vecInventorySlotInfo.size() == 11,
+               "P14 BUY vec==11 (4 weapons + 7 stacks)" );
+    }
+    {
+        // restore scroll / miracle cube / socket-expand material: not
+        // in the phase9 item table -> direct SQL rows in ST_MATERIAL
+        // (slots 0..2; the category is empty after the DELETE).
+        const char* ins[] = {
+            "INSERT INTO unit_items(unit_uid,item_id,slot_category,slot_id,"
+            "quantity,endurance,enchant_level,period_type,usage_type) VALUES("
+            "(SELECT unit_uid FROM units WHERE nick='Villager1'),"
+            "206910,3,0,1,0,0,2,7);",
+            "INSERT INTO unit_items(unit_uid,item_id,slot_category,slot_id,"
+            "quantity,endurance,enchant_level,period_type,usage_type) VALUES("
+            "(SELECT unit_uid FROM units WHERE nick='Villager1'),"
+            "270851,3,1,2,0,0,2,7);",
+            "INSERT INTO unit_items(unit_uid,item_id,slot_category,slot_id,"
+            "quantity,endurance,enchant_level,period_type,usage_type) VALUES("
+            "(SELECT unit_uid FROM units WHERE nick='Villager1'),"
+            "117434,3,2,2,0,0,2,7);",
+        };
+        for( const char* s : ins )
+            P5_SqlExec( s );
+    }
+
+    const int64_t uidSeal    = sqlUid( 30155, 0 );
+    const int64_t uidEval    = sqlUid( 30155, 1 );
+    const int64_t uidRestore = sqlUid( 30155, 2 );
+    const int64_t uidExpand  = sqlUid( 30155, 3 );
+    const int64_t uidScroll  = sqlUid( 214390, 0 );
+    const int64_t uidSrc     = sqlUid( 130047, 0 );
+    const int64_t uidReq     = sqlUid( 130054, 0 );
+    const int64_t uidNoCube  = sqlUid( 130545, 0 );
+    const int64_t uidQuick   = sqlUid( 72000, 0 );
+    const int64_t uidUse     = sqlUid( 78020, 0 );
+    const int64_t uidLvl     = sqlUid( 601001, 0 );
+    const int64_t uidRScroll = sqlUid( 206910, 0 );
+    const int64_t uidCube    = sqlUid( 270851, 0 );
+    const int64_t uidMat     = sqlUid( 117434, 0 );
+    CHECK( uidSeal > 0 && uidEval > 0 && uidRestore > 0 &&
+           uidExpand > 0 && uidScroll > 0 && uidSrc > 0 &&
+           uidReq > 0 && uidNoCube > 0 && uidQuick > 0 &&
+           uidUse > 0 && uidLvl > 0 && uidRScroll > 0 &&
+           uidCube > 0 && uidMat > 0, "P14 fixture uids" );
+    {
+        char b[200];
+        snprintf( b, sizeof( b ),
+                  "UPDATE unit_items SET enchant_level=-3"
+                  " WHERE item_uid=%lld;", (long long)uidRestore );
+        P5_SqlExec( b );   // broken restore target
+    }
+
+    // ==================== SEAL / UNSEAL ====================
+    {
+        KEGS_SEAL_ITEM_REQ r{};
+        KEGS_SEAL_ITEM_ACK a{};
+        r.m_iDestItemUID = 999999999;
+        r.m_iSealItemUID = uidScroll;
+        ok = req14( EGS_SEAL_ITEM_REQ, EGS_SEAL_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 579, "P14 seal missing dest -> 579" );
+
+        r.m_iDestItemUID = uidSeal;
+        r.m_iSealItemUID = uidLvl;         // wrong grade scroll
+        ok = req14( EGS_SEAL_ITEM_REQ, EGS_SEAL_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 589, "P14 seal wrong scroll -> 589" );
+
+        r.m_iSealItemUID = uidScroll;      // 214390 = IG_ELITE twin
+        ok = req14( EGS_SEAL_ITEM_REQ, EGS_SEAL_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P14 seal ok iOK0" );
+        CHECK( a.m_vecInventorySlotInfo.size() == 2,
+               "P14 seal ack vec==2 [scroll, dest]" );
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecInventorySlotInfo, uidScroll, row ) &&
+               row.m_kItemInfo.m_iQuantity == 99,
+               "P14 seal ack scroll qty 100->99" );
+        CHECK( vecFind( a.m_vecInventorySlotInfo, uidSeal, row ) &&
+               row.m_kItemInfo.m_ucSealData == 101,
+               "P14 seal ack dest sealData 0->101" );
+        char msg[120];
+        snprintf( msg, sizeof( msg ), "P14 seal sql seal=%lld (want 101)",
+                  sqlInt14( "seal_data", uidSeal ) );
+        CHECK( sqlInt14( "seal_data", uidSeal ) == 101, msg );
+        snprintf( msg, sizeof( msg ), "P14 seal sql scroll qty=%lld",
+                  sqlQty( uidScroll ) );
+        CHECK( sqlQty( uidScroll ) == 99, msg );
+
+        ok = req14( EGS_SEAL_ITEM_REQ, EGS_SEAL_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 583, "P14 reseal -> 583" );
+
+        KEGS_UNSEAL_ITEM_REQ ur{};
+        KEGS_UNSEAL_ITEM_ACK ua{};
+        ur.m_iDestItemUID = uidSeal;
+        ok = req14( EGS_UNSEAL_ITEM_REQ, EGS_UNSEAL_ITEM_ACK, ur, ua );
+        CHECK( ok && ua.m_iOK == 0 &&
+               ua.m_vecInventorySlotInfo.size() == 1 &&
+               ua.m_vecInventorySlotInfo[0].m_kItemInfo.m_ucSealData == 1,
+               "P14 unseal ok sealData 101->1 (count kept)" );
+        CHECK( sqlInt14( "seal_data", uidSeal ) == 1,
+               "P14 unseal sql seal==1" );
+        ok = req14( EGS_UNSEAL_ITEM_REQ, EGS_UNSEAL_ITEM_ACK, ur, ua );
+        CHECK( ok && ua.m_iOK == 593, "P14 unseal again -> 593" );
+        ur.m_iDestItemUID = 999999999;
+        ok = req14( EGS_UNSEAL_ITEM_REQ, EGS_UNSEAL_ITEM_ACK, ur, ua );
+        CHECK( ok && ua.m_iOK == 579, "P14 unseal missing -> 579" );
+    }
+
+    // ==================== IDENTIFY ====================
+    {
+        KEGS_IDENTIFY_ITEM_REQ r{};
+        KEGS_IDENTIFY_ITEM_ACK a{};
+        r.m_iItemUID = 999999999;
+        r.m_iQuantity = 1;
+        ok = req14( EGS_IDENTIFY_ITEM_REQ, EGS_IDENTIFY_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 468, "P14 identify missing src -> 468" );
+
+        r.m_iItemUID = uidSeal;            // no KIdentifyInfo
+        ok = req14( EGS_IDENTIFY_ITEM_REQ, EGS_IDENTIFY_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 467, "P14 identify no info -> 467" );
+
+        r.m_iItemUID = uidSrc;
+        r.m_iQuantity = 101;               // src qty is 100
+        ok = req14( EGS_IDENTIFY_ITEM_REQ, EGS_IDENTIFY_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 468, "P14 identify qty>have -> 468" );
+
+        r.m_iQuantity = 3;
+        ok = req14( EGS_IDENTIFY_ITEM_REQ, EGS_IDENTIFY_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P14 identify ok iOK0" );
+        int sum = 0;
+        for( const auto& kv : a.m_mapInsertedItem )
+            sum += kv.second;
+        CHECK( sum == 3, "P14 identify mapInserted sums to 3" );
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecKInventorySlotInfo, uidSrc, row ) &&
+               row.m_kItemInfo.m_iQuantity == 97,
+               "P14 identify ack src 100->97" );
+        CHECK( vecFind( a.m_vecKInventorySlotInfo, uidReq, row ) &&
+               row.m_kItemInfo.m_iQuantity == 97,
+               "P14 identify ack require 100->97" );
+        char msg[140];
+        snprintf( msg, sizeof( msg ),
+                  "P14 identify sql src=%lld req=%lld (want 97/97)",
+                  sqlQty( uidSrc ), sqlQty( uidReq ) );
+        CHECK( sqlQty( uidSrc ) == 97 && sqlQty( uidReq ) == 97, msg );
+        CHECK( a.m_vecKInventorySlotInfo.size() >= 4,
+               "P14 identify ack vec >= [src, require, results]" );
+    }
+
+    // ==================== ITEM_EVALUATE ====================
+    {
+        KEGS_ITEM_EVALUATE_REQ r{};
+        KEGS_ITEM_EVALUATE_ACK a{};
+        r.m_iItemUID = 999999999;
+        ok = req14( EGS_ITEM_EVALUATE_REQ, EGS_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1266, "P14 evaluate missing -> 1266" );
+
+        r.m_iItemUID = uidRestore;         // enchant -3 -> broken
+        ok = req14( EGS_ITEM_EVALUATE_REQ, EGS_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1270, "P14 evaluate broken -> 1270" );
+
+        r.m_iItemUID = uidNoCube;          // rsgOff -1 -> no rsg list
+        ok = req14( EGS_ITEM_EVALUATE_REQ, EGS_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1270, "P14 evaluate no-rsg -> 1270" );
+
+        r.m_iItemUID = uidEval;
+        const long long ed0 = sqlEd();
+        ok = req14( EGS_ITEM_EVALUATE_REQ, EGS_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P14 evaluate ok iOK0" );
+        CHECK( a.m_iED == ed0 - 7320, "P14 evaluate fee 7320" );
+        char msg[160];
+        snprintf( msg, sizeof( msg ),
+                  "P14 evaluate sql ed=%lld (want %lld), random len=%lld,"
+                  " state=%lld",
+                  sqlEd(), ed0 - 7320,
+                  sqlInt14( "length(random_socket)", uidEval ),
+                  sqlInt14( "item_state", uidEval ) );
+        CHECK( sqlEd() == ed0 - 7320 &&
+               sqlInt14( "length(random_socket)", uidEval ) > 2 &&
+               sqlInt14( "item_state", uidEval ) == 1, msg );
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecInventorySlotInfo, uidEval, row ) &&
+               row.m_kItemInfo.m_vecRandomSocket.size() == 1 &&
+               row.m_kItemInfo.m_cItemState == 1,
+               "P14 evaluate ack row sockets=1 state=1" );
+
+        ok = req14( EGS_ITEM_EVALUATE_REQ, EGS_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1265, "P14 re-evaluate -> 1265" );
+
+        // fee gate: drop ED below the 7320 fee on an unrolled target.
+        P5_SqlExec( "UPDATE units SET ed=100 WHERE nick='Villager1';" );
+        r.m_iItemUID = uidSeal;
+        ok = req14( EGS_ITEM_EVALUATE_REQ, EGS_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1267 && a.m_iED == 100,
+               "P14 evaluate low ED -> 1267 (iED=100)" );
+        P5_SqlExec( "UPDATE units SET ed=1000000 WHERE nick='Villager1';" );
+    }
+
+    // ==================== RESTORE_ITEM_EVALUATE ====================
+    {
+        KEGS_RESTORE_ITEM_EVALUATE_REQ r{};
+        KEGS_RESTORE_ITEM_EVALUATE_ACK a{};
+        r.m_iSupportItemUID = uidCube;
+        r.m_iTargetItemUID = 999999999;
+        ok = req14( EGS_RESTORE_ITEM_EVALUATE_REQ,
+                    EGS_RESTORE_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1266, "P14 restore-eval missing -> 1266" );
+
+        r.m_iTargetItemUID = uidSeal;      // never rolled -> assigned 0
+        ok = req14( EGS_RESTORE_ITEM_EVALUATE_REQ,
+                    EGS_RESTORE_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1270, "P14 restore-eval no sockets -> 1270" );
+
+        r.m_iSupportItemUID = uidNoCube;   // 130545 is not a cube
+        r.m_iTargetItemUID = uidEval;
+        ok = req14( EGS_RESTORE_ITEM_EVALUATE_REQ,
+                    EGS_RESTORE_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1264, "P14 restore-eval bad cube -> 1264" );
+
+        r.m_iSupportItemUID = uidCube;
+        {
+            char b[200];
+            snprintf( b, sizeof( b ),
+                      "UPDATE unit_items SET quantity=0"
+                      " WHERE item_uid=%lld;", (long long)uidCube );
+            P5_SqlExec( b );
+        }
+        ok = req14( EGS_RESTORE_ITEM_EVALUATE_REQ,
+                    EGS_RESTORE_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1269, "P14 restore-eval cube qty0 -> 1269" );
+        {
+            char b[200];
+            snprintf( b, sizeof( b ),
+                      "UPDATE unit_items SET quantity=2"
+                      " WHERE item_uid=%lld;", (long long)uidCube );
+            P5_SqlExec( b );
+        }
+        ok = req14( EGS_RESTORE_ITEM_EVALUATE_REQ,
+                    EGS_RESTORE_ITEM_EVALUATE_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P14 restore-eval ok iOK0" );
+        CHECK( a.m_vecInventorySlotInfo.size() == 2,
+               "P14 restore-eval ack vec==2 [cube, target]" );
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecInventorySlotInfo, uidCube, row ) &&
+               row.m_kItemInfo.m_iQuantity == 1,
+               "P14 restore-eval ack cube 2->1" );
+        CHECK( vecFind( a.m_vecInventorySlotInfo, uidEval, row ) &&
+               row.m_kItemInfo.m_vecRandomSocket.empty() &&
+               row.m_kItemInfo.m_cItemState == 2,
+               "P14 restore-eval ack sockets cleared state=2" );
+        char msg[140];
+        snprintf( msg, sizeof( msg ),
+                  "P14 restore-eval sql cube qty=%lld random len=%lld"
+                  " state=%lld",
+                  sqlQty( uidCube ),
+                  sqlInt14( "length(random_socket)", uidEval ),
+                  sqlInt14( "item_state", uidEval ) );
+        CHECK( sqlQty( uidCube ) == 1 &&
+               sqlInt14( "length(random_socket)", uidEval ) == 2 &&
+               sqlInt14( "item_state", uidEval ) == 2, msg );
+    }
+
+    // ==================== RESTORE_ITEM (D13-9) ====================
+    {
+        KEGS_RESTORE_ITEM_REQ r{};
+        KEGS_RESTORE_ITEM_ACK a{};
+        r.m_iItemUID = 999999999;
+        ok = req14( EGS_RESTORE_ITEM_REQ, EGS_RESTORE_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 380, "P14 restore missing -> 380" );
+
+        r.m_iItemUID = uidSeal;            // enchant 0 -> not broken
+        ok = req14( EGS_RESTORE_ITEM_REQ, EGS_RESTORE_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 383, "P14 restore not-broken -> 383" );
+
+        r.m_iItemUID = uidRestore;
+        P5_SqlExec( "DELETE FROM unit_items WHERE item_uid="
+                    "(SELECT item_uid FROM unit_items WHERE unit_uid="
+                    "(SELECT unit_uid FROM units WHERE nick='Villager1')"
+                    " AND item_id=206910);" );
+        ok = req14( EGS_RESTORE_ITEM_REQ, EGS_RESTORE_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 384, "P14 restore no scroll -> 384" );
+        P5_SqlExec( "INSERT INTO unit_items(unit_uid,item_id,slot_category,"
+                    "slot_id,quantity,endurance,enchant_level,period_type,"
+                    "usage_type) VALUES((SELECT unit_uid FROM units WHERE"
+                    " nick='Villager1'),206910,3,0,1,0,0,2,7);" );
+
+        ok = req14( EGS_RESTORE_ITEM_REQ, EGS_RESTORE_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P14 restore ok iOK0" );
+        CHECK( a.m_vecKInventorySlotInfo.size() == 2,
+               "P14 restore ack vec==2 [target, scroll]" );
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecKInventorySlotInfo, uidRestore, row ) &&
+               row.m_kItemInfo.m_cEnchantLevel == 3,
+               "P14 restore ack enchant -3 -> 3 (+6 = 2x level)" );
+        const KInventoryItemInfo& scr =
+            a.m_vecKInventorySlotInfo.back();
+        CHECK( scr.m_iItemUID == 0 && scr.m_cSlotCategory == 3 &&
+               scr.m_sSlotID == 0,
+               "P14 restore ack scroll slot emptied" );
+        char msg[140];
+        snprintf( msg, sizeof( msg ),
+                  "P14 restore sql enchant=%lld scroll rows=%lld",
+                  sqlInt14( "enchant_level", uidRestore ),
+                  sqlCount( "AND item_id=206910" ) );
+        CHECK( sqlInt14( "enchant_level", uidRestore ) == 3 &&
+               sqlCount( "AND item_id=206910" ) == 0, msg );
+    }
+
+    // ==================== SOCKET_EXPAND (D12-3) ====================
+    {
+        KEGS_SOCKET_EXPAND_ITEM_REQ r{};
+        KEGS_SOCKET_EXPAND_ITEM_ACK a{};
+        r.m_iTargetItemUID = 999999999;
+        r.m_iMaterialItemUID = uidMat;
+        ok = req14( EGS_SOCKET_EXPAND_ITEM_REQ,
+                    EGS_SOCKET_EXPAND_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1384, "P14 expand missing target -> 1384" );
+
+        r.m_iTargetItemUID = uidExpand;
+        r.m_iMaterialItemUID = uidScroll;   // weapon needs 117434
+        ok = req14( EGS_SOCKET_EXPAND_ITEM_REQ,
+                    EGS_SOCKET_EXPAND_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1382, "P14 expand wrong material -> 1382" );
+
+        r.m_iMaterialItemUID = 999999999;
+        ok = req14( EGS_SOCKET_EXPAND_ITEM_REQ,
+                    EGS_SOCKET_EXPAND_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1378, "P14 expand missing material -> 1378" );
+
+        r.m_iMaterialItemUID = uidMat;
+        ok = req14( EGS_SOCKET_EXPAND_ITEM_REQ,
+                    EGS_SOCKET_EXPAND_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P14 expand ok iOK0" );
+        CHECK( a.m_vecUpdatedInventorySlot.size() == 2,
+               "P14 expand ack vec==2 [material, target]" );
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecUpdatedInventorySlot, uidMat, row ) &&
+               row.m_kItemInfo.m_iQuantity == 1,
+               "P14 expand ack material 2->1" );
+        CHECK( vecFind( a.m_vecUpdatedInventorySlot, uidExpand, row ) &&
+               row.m_kItemInfo.m_byteExpandedSocketNum == 1,
+               "P14 expand ack expanded 0->1" );
+        char msg[140];
+        snprintf( msg, sizeof( msg ),
+                  "P14 expand sql expanded=%lld mat qty=%lld",
+                  sqlInt14( "expanded_socket", uidExpand ),
+                  sqlQty( uidMat ) );
+        CHECK( sqlInt14( "expanded_socket", uidExpand ) == 1 &&
+               sqlQty( uidMat ) == 1, msg );
+
+        ok = req14( EGS_SOCKET_EXPAND_ITEM_REQ,
+                    EGS_SOCKET_EXPAND_ITEM_ACK, r, a );
+        CHECK( ok && a.m_iOK == 1383, "P14 re-expand -> 1383" );
+    }
+
+    // ==================== USE_ITEM_IN_INVENTORY ====================
+    {
+        KEGS_USE_ITEM_IN_INVENTORY_REQ r{};
+        KEGS_USE_ITEM_IN_INVENTORY_ACK a{};
+        r.m_iItemUID = 999999999;
+        r.m_iTempCode = 77;
+        ok = req14( EGS_USE_ITEM_IN_INVENTORY_REQ,
+                    EGS_USE_ITEM_IN_INVENTORY_ACK, r, a );
+        CHECK( ok && a.m_iOK == 501, "P14 use missing -> 501" );
+
+        r.m_iItemUID = uidNoCube;          // canUseInventory = false
+        ok = req14( EGS_USE_ITEM_IN_INVENTORY_REQ,
+                    EGS_USE_ITEM_IN_INVENTORY_ACK, r, a );
+        CHECK( ok && a.m_iOK == 503, "P14 use !canUse -> 503" );
+
+        r.m_iItemUID = uidLvl;             // useLv 5 > unit level 3
+        ok = req14( EGS_USE_ITEM_IN_INVENTORY_REQ,
+                    EGS_USE_ITEM_IN_INVENTORY_ACK, r, a );
+        CHECK( ok && a.m_iOK == 502, "P14 use level -> 502" );
+
+        r.m_iItemUID = uidUse;             // 78020 qty100 canUse lv0
+        const long long ed0 = sqlEd();
+        ok = req14( EGS_USE_ITEM_IN_INVENTORY_REQ,
+                    EGS_USE_ITEM_IN_INVENTORY_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P14 use ok iOK0" );
+        CHECK( a.m_iUsedItemID == 78020 && a.m_iWarpPointMapID == 0 &&
+               a.m_iTempCode == 77 && a.m_iED == ed0,
+               "P14 use ack ids/temp/ED" );
+        KInventoryItemInfo row{};
+        CHECK( vecFind( a.m_vecKInventorySlotInfo, uidUse, row ) &&
+               row.m_kItemInfo.m_iQuantity == 99,
+               "P14 use ack qty 100->99" );
+        char msg[120];
+        snprintf( msg, sizeof( msg ), "P14 use sql qty=%lld",
+                  sqlQty( uidUse ) );
+        CHECK( sqlQty( uidUse ) == 99, msg );
+    }
+
+    // ==================== USE_QUICK_SLOT (S_ROOM) ====================
+    {
+        // VERIFY_STATE is S_ROOM only -- open an RT_PVP room (Phase 5
+        // path) to get there from the field.
+        KEGS_CREATE_ROOM_REQ creq{};
+        creq.m_bObserver = false;
+        creq.m_RoomInfo.m_RoomType = 0;            // RT_PVP
+        creq.m_RoomInfo.m_RoomName = L"p14";
+        creq.m_RoomInfo.m_iPVPChannelClass = KPVPChannelInfo::PCC_PLAY;
+        creq.m_RoomInfo.m_PVPGameType = 1;
+        creq.m_RoomInfo.m_WinKillNum = 5;
+        creq.m_RoomInfo.m_fPlayTime = 180.0f;
+        creq.m_RoomInfo.m_MaxSlot = 4;
+        KEGS_CREATE_ROOM_ACK cack{};
+        ok = req14( EGS_CREATE_ROOM_REQ, EGS_CREATE_ROOM_ACK, creq, cack );
+        CHECK( ok && cack.m_iOK == 0, "P14 CREATE_ROOM RT_PVP iOK0" );
+
+        KEGS_USE_QUICK_SLOT_REQ r{};
+        KEGS_USE_QUICK_SLOT_ACK a{};
+        r.m_sSlotID = 16;                   // BaseSlotSize(ST_QUICK)=16
+        ok = req14( EGS_USE_QUICK_SLOT_REQ, EGS_USE_QUICK_SLOT_ACK, r, a );
+        CHECK( ok && a.m_iOK == 101, "P14 quick slot range -> 101" );
+
+        r.m_sSlotID = 1;                    // empty slot
+        ok = req14( EGS_USE_QUICK_SLOT_REQ, EGS_USE_QUICK_SLOT_ACK, r, a );
+        CHECK( ok && a.m_iOK == 101, "P14 quick empty -> 101" );
+
+        r.m_sSlotID = 0;
+        ok = req14( EGS_USE_QUICK_SLOT_REQ, EGS_USE_QUICK_SLOT_ACK, r, a );
+        CHECK( ok && a.m_iOK == 0, "P14 quick ok iOK0" );
+        CHECK( a.m_ItemID == 72000 &&
+               a.m_InventorySlotInfo.m_iItemUID == uidQuick &&
+               a.m_InventorySlotInfo.m_kItemInfo.m_iQuantity == 99,
+               "P14 quick ack item/uid/qty 100->99" );
+        char msg[120];
+        snprintf( msg, sizeof( msg ), "P14 quick sql qty=%lld",
+                  sqlQty( uidQuick ) );
+        CHECK( sqlQty( uidQuick ) == 99, msg );
+
+        ok = req14( EGS_USE_QUICK_SLOT_REQ, EGS_USE_QUICK_SLOT_ACK, r, a );
+        CHECK( ok && a.m_iOK == 101,
+               "P14 quick cooldown (60s) -> 101" );
+
+        KEGS_LEAVE_ROOM_REQ lreq{};
+        KEGS_LEAVE_ROOM_ACK lack{};
+        ok = req14( EGS_LEAVE_ROOM_REQ, EGS_LEAVE_ROOM_ACK, lreq, lack );
+        CHECK( ok, "P14 LEAVE_ROOM ack" );
+    }
+
+    ::close( fd );
+    printf( "[P14] done\\n" );
 }
 
 // ---------------------------------------------------------------------------
@@ -4224,13 +4779,16 @@ int main( int argc, char** argv )
     // Phase 13 (enchant / delete / repair item lifecycle)
     Test_P13_Lifecycle();
 
+    // Phase 14 (seal / identify / evaluate / restore / socket / quick / use)
+    Test_P14_Lifecycle();
+
     // Phase 7 (Phase 6 field sync is covered by client e2e, not testclient)
     Test_P7_ChannelServer();
 
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

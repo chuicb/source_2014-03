@@ -99,6 +99,11 @@ public:
         // Phase 12: m_vecItemSocket (item_socket TEXT '[int,...]' --
         // 0 = empty slot; the vector grows lazily on first read/write).
         std::vector<int> sockets;
+        // Phase 14: seal byte (Seal()/Unseal()), random-socket options
+        // (ItemEvaluateCheck result), expanded socket count.
+        int     sealData    = 0;
+        std::vector<int> randomSockets;
+        int     expandedSocket = 0;
     };
     bool GetUnitItems( int64_t unitUid, std::vector<ItemRow>& out );
     // First unused 0-based slot of the category (-1 when closed).
@@ -121,6 +126,16 @@ public:
     // and endurance restore (DBE_REPAIR_ITEM_REQ per-item update).
     bool SetItemEnchant( int64_t unitUid, int64_t itemUid, int enchant );
     bool SetItemEndurance( int64_t unitUid, int64_t itemUid, int endurance );
+    // Phase 14: seal byte / random sockets / expanded socket count
+    // (DBE_SEAL_ITEM / DBE_ITEM_EVALUATE / DBE_SOCKET_EXPAND updates).
+    bool SetItemSealData( int64_t unitUid, int64_t itemUid, int sealData );
+    bool SetItemRandomSocket( int64_t unitUid, int64_t itemUid,
+                              const std::vector<int>& randomSockets );
+    bool SetItemExpandedSocket( int64_t unitUid, int64_t itemUid,
+                                int expandedSocket );
+    // Phase 14: CheckAndUpdateItemState transitions (evaluate success ->
+    // IS_NORMAL, restore-evaluate -> IS_NOT_EVALUATED).
+    bool SetItemState( int64_t unitUid, int64_t itemUid, int state );
 
     // DBE_MY_UNIT_AND_INVENTORY_INFO_LIST: all units of an account.
     bool GetUnits( int64_t owner, std::vector<UnitRow>& out );
