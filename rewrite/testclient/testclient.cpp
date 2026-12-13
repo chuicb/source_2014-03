@@ -1683,8 +1683,10 @@ static void Test_P4_DungeonRun()
         }
         else CHECK( false, "RESULT_DATA NOT" );
 
-        // Phase 4b: per-user unit update follows RESULT_DATA
-        // (DungeonRoom.cpp:1767 then BroadCastUpdateUnitInfo)
+        // Phase 23: CheckCharLevelUp's refresh chain precedes the result
+        // tail (GSUserFunction:8363 gameEnd=false -> :8388 CHAR_LEVEL_UP
+        // -> GSUserDungeon:1446 gameEnd=true), so a level rise arrives as
+        // UPDATE(gameEnd=false) -> CHAR_LEVEL_UP -> UPDATE(gameEnd=true).
         ok = RecvEvent( fd, spi, ev ) &&
              ev.m_usEventID == EGS_UPDATE_UNIT_INFO_NOT;
         if( ok )
@@ -1694,13 +1696,15 @@ static void Test_P4_DungeonRun()
             KEGS_UPDATE_UNIT_INFO_NOT up;
             ks.Get( up );
             ks.EndReading();
-            CHECK( up.m_bGameEnd && up.m_kUnitInfo.m_nUnitUID > 0,
-                   "UPDATE_UNIT_INFO (gameEnd, unit uid)" );
+            CHECK( !up.m_bGameEnd &&
+                   up.m_kUnitInfo.m_nUnitUID == unitUid &&
+                   up.m_kUnitInfo.m_ucLevel >= 2,
+                   "level-up UPDATE_UNIT_INFO (gameEnd=false, lv>=2)" );
         }
-        else CHECK( false, "UPDATE_UNIT_INFO NOT" );
+        else CHECK( false, "level-up UPDATE_UNIT_INFO NOT" );
 
         // Phase 21 (D11-6): the level rise through the result fires
-        // EGS_CHAR_LEVEL_UP_NOT right after the unit update
+        // EGS_CHAR_LEVEL_UP_NOT between the two unit updates
         // (CheckCharLevelUp -> room broadcast; payload = the leveler's
         // uid/level + base stat + dungeon game stat).
         ok = RecvEvent( fd, spi, ev ) &&
@@ -1718,6 +1722,22 @@ static void Test_P4_DungeonRun()
                    "CHAR_LEVEL_UP_NOT uid/level/base+game stat" );
         }
         else CHECK( false, "CHAR_LEVEL_UP_NOT after result" );
+
+        // Phase 23: the result's own update (GSUserDungeon:1446) closes
+        // the chain (DungeonRoom.cpp:1767 then BroadCastUpdateUnitInfo).
+        ok = RecvEvent( fd, spi, ev ) &&
+             ev.m_usEventID == EGS_UPDATE_UNIT_INFO_NOT;
+        if( ok )
+        {
+            KSerializer ks;
+            ks.BeginReading( &ev.m_kbuff );
+            KEGS_UPDATE_UNIT_INFO_NOT up;
+            ks.Get( up );
+            ks.EndReading();
+            CHECK( up.m_bGameEnd && up.m_kUnitInfo.m_nUnitUID > 0,
+                   "UPDATE_UNIT_INFO (gameEnd, unit uid)" );
+        }
+        else CHECK( false, "UPDATE_UNIT_INFO NOT" );
     }
 
     // --- result state + success -> room WAIT ---
@@ -2095,6 +2115,15 @@ static void Test_P5_PartyTradePvp()
     {
         SpiType spiA = 0, spiB = 0;
         int64_t uidA = 0, uidB = 0;
+        // Phase 23 seeds: A sits one exp point below the lv4 threshold
+        // (1899/1900) so the first kill's realtime apply (and the
+        // settlement bonus on top) crosses it and the settlement level-up
+        // fires its refresh chain; B is parked at lv13 (83100) with a
+        // 21300 gap to lv14 so its own share of the kills + bonus never
+        // crosses. Seeded BEFORE login: m_notifiedLevel snapshots at
+        // SELECT, so later exp can only ever rise past it (never demote).
+        P5_SqlExec( "UPDATE units SET exp=1899 WHERE nick='Villager1';" );
+        P5_SqlExec( "UPDATE units SET exp=83100 WHERE nick='Villager2';" );
         int fdA = P5_EnterField( "phase2user", "s3cret!", "Villager1",
                                  spiA, uidA );
         int fdB = P5_EnterField( "phase5userB", "b-secret!", "Villager2",
@@ -2357,6 +2386,208 @@ static void Test_P5_PartyTradePvp()
                 bool okPA = RecvUntil( fdA, spiA, EGS_PLAY_START_NOT, &ev );
                 bool okPB = RecvUntil( fdB, spiB, EGS_PLAY_START_NOT, &ev );
                 CHECK( okPA && okPB, "P5a PLAY_START after 2x loading" );
+            }
+
+            // --- Phase 23: seed the settlement bonus with two kills ----
+            // Result EXP = % of earned kill EXP (settle.h ComposeExp:
+            // clear/rank/mvp = (base+party)*rate, base = m_rewardEXP from
+            // NPC kills), so a kill-less run settles with bonus 0 and
+            // never fires the level-up chain. NPC level 6 stays inside
+            // LevelBalance's n<=3 window for the lv3 unit (settle.cpp:
+            // 132); TypeFactor of a plain NPC = 1. The kill-time realtime
+            // apply (session.cpp:5020) already crosses A's 1899->1900
+            // threshold, and B shares the same exp (gap 21300, no
+            // crossing). P16-style create+die needs no stage flow.
+            for( int k = 0; k < 2; ++k )
+            {
+                int64_t npcUid = 0;
+                {
+                    KEGS_NPC_UNIT_CREATE_REQ req{};
+                    KNPCUnitReq one{};
+                    one.m_NPCID = 26;   // kMonster14 (P16's drop npc)
+                    one.m_Level = 6;
+                    one.m_bActive = true;
+                    req.m_vecNPCUnitReq.push_back( one );
+                    P5_Send( fdA, spiA, EGS_NPC_UNIT_CREATE_REQ, req );
+                    bool c1 = RecvUntil( fdA, spiA,
+                                         EGS_NPC_UNIT_CREATE_ACK, &ev );
+                    bool c2 = RecvEvent( fdA, spiA, ev ) &&
+                              ev.m_usEventID == EGS_NPC_UNIT_CREATE_NOT;
+                    if( c1 && c2 )
+                    {
+                        KSerializer ks;
+                        ks.BeginReading( &ev.m_kbuff );
+                        KEGS_NPC_UNIT_CREATE_NOT np;
+                        ks.Get( np );
+                        ks.EndReading();
+                        if( !np.m_vecNPCUnitAck.empty() )
+                            npcUid =
+                                np.m_vecNPCUnitAck[0].m_kNPCUnitReq.m_UID;
+                    }
+                    CHECK( c1 && c2 && npcUid > 0,
+                           "P23 NPC_CREATE uid (kill seed)" );
+                }
+                {
+                    KEGS_NPC_UNIT_DIE_REQ die{};
+                    die.m_nDieNPCUID = (int)npcUid;
+                    P5_Send( fdA, spiA, EGS_NPC_UNIT_DIE_REQ, die );
+                    bool d1 = RecvUntil( fdA, spiA,
+                                         EGS_NPC_UNIT_DIE_ACK, &ev );
+                    bool d2 = RecvEvent( fdA, spiA, ev ) &&
+                              ev.m_usEventID == EGS_NPC_UNIT_DIE_NOT;
+                    bool d3 = RecvEvent( fdA, spiA, ev ) &&
+                              ev.m_usEventID == EGS_DROP_ITEM_NOT;
+                    CHECK( d1 && d2 && d3,
+                           "P23 NPC_DIE ACK/NOT/DROP (A)" );
+                    // B sees the room broadcasts (its CREATE_NOT may
+                    // already be buffered from the create above)
+                    bool e1 = RecvUntil( fdB, spiB,
+                                         EGS_NPC_UNIT_DIE_NOT, &ev );
+                    bool e2 = RecvEvent( fdB, spiB, ev ) &&
+                              ev.m_usEventID == EGS_DROP_ITEM_NOT;
+                    CHECK( e1 && e2, "P23 NPC_DIE NOT/DROP (B)" );
+                }
+            }
+
+            // --- Phase 23: party settlement level-up refresh -----------
+            // A crosses lv3->lv4 (seed 1899 + kill exp); B sits far from
+            // its next threshold so only A levels. Original order inside
+            // the result handler: party NOT (every member incl. self) ->
+            // UPDATE(gameEnd=false, self) -> CHAR_LEVEL_UP (room) ->
+            // UPDATE(gameEnd=true).
+            {
+                KEGS_END_GAME_REQ ereq{};
+                ereq.m_iWinTeam = 0;
+                P5_Send( fdA, spiA, EGS_END_GAME_REQ, ereq );
+                bool e1 = RecvUntil( fdA, spiA, EGS_END_GAME_ACK, &ev );
+                bool e2 = RecvUntil( fdA, spiA, EGS_END_GAME_NOT, &ev );
+                bool e3 = RecvUntil( fdB, spiB, EGS_END_GAME_NOT, &ev );
+                CHECK( e1 && e2 && e3, "P23 party END_GAME ACK+NOT both" );
+
+                // the server answers RESULT_DATA only after EVERY member
+                // reported (RunSettlement single-shot)
+                KEGS_MY_USER_UNIT_INFO_TO_SERVER_REQ rreq{};
+                rreq.m_kMyPlayResult.m_TotalScore = 100;
+                rreq.m_kMyPlayResult.m_ComboScore = 50;
+                rreq.m_kMyPlayResult.m_TechScore = 200;
+                P5_Send( fdA, spiA, EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ,
+                         rreq );
+                bool rA = RecvUntil( fdA, spiA,
+                                     EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK,
+                                     &ev );
+                P5_Send( fdB, spiB, EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ,
+                         rreq );
+                bool rB = RecvUntil( fdB, spiB,
+                                     EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK,
+                                     &ev );
+                CHECK( rA && rB, "P23 both play reports ACK" );
+
+                bool sA = RecvUntil( fdA, spiA,
+                                     EGS_END_GAME_DUNGEON_RESULT_DATA_NOT,
+                                     &ev );
+                bool sB = RecvUntil( fdB, spiB,
+                                     EGS_END_GAME_DUNGEON_RESULT_DATA_NOT,
+                                     &ev );
+                CHECK( sA && sB, "P23 RESULT_DATA both" );
+
+                // A (the leveler): strict chain party -> unit(false) ->
+                // CHAR_LEVEL_UP -> unit(true)
+                bool pA = RecvUntil( fdA, spiA,
+                                     EGS_UPDATE_PARTY_USER_INFO_NOT, &ev );
+                if( pA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_UPDATE_PARTY_USER_INFO_NOT pn;
+                    ks.Get( pn );
+                    ks.EndReading();
+                    CHECK( pn.m_iUnitUID == uidA && pn.m_ucLevel >= 2 &&
+                           pn.m_cState == 7 /* CUS_DUNGEON_PLAY */ &&
+                           pn.m_iStateCode == 0,
+                           "P23 party NOT: A leveled dungeon state" );
+                }
+                else CHECK( false, "P23 A UPDATE_PARTY_USER_INFO_NOT" );
+
+                bool uA1 = RecvEvent( fdA, spiA, ev ) &&
+                           ev.m_usEventID == EGS_UPDATE_UNIT_INFO_NOT;
+                if( uA1 )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_UPDATE_UNIT_INFO_NOT up;
+                    ks.Get( up );
+                    ks.EndReading();
+                    CHECK( !up.m_bGameEnd &&
+                           up.m_kUnitInfo.m_nUnitUID == uidA &&
+                           up.m_kUnitInfo.m_ucLevel >= 2,
+                           "P23 A UPDATE gameEnd=false lv>=2" );
+                }
+                else CHECK( false, "P23 A level-up UPDATE_UNIT_INFO" );
+
+                bool lA = RecvEvent( fdA, spiA, ev ) &&
+                          ev.m_usEventID == EGS_CHAR_LEVEL_UP_NOT;
+                if( lA )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_CHAR_LEVEL_UP_NOT lv;
+                    ks.Get( lv );
+                    ks.EndReading();
+                    CHECK( lv.m_iUnitUID == uidA && lv.m_ucLevel >= 2,
+                           "P23 A CHAR_LEVEL_UP_NOT uid/lv" );
+                }
+                else CHECK( false, "P23 A CHAR_LEVEL_UP_NOT" );
+
+                bool uA2 = RecvEvent( fdA, spiA, ev ) &&
+                           ev.m_usEventID == EGS_UPDATE_UNIT_INFO_NOT;
+                if( uA2 )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_UPDATE_UNIT_INFO_NOT up;
+                    ks.Get( up );
+                    ks.EndReading();
+                    CHECK( up.m_bGameEnd,
+                           "P23 A UPDATE gameEnd=true closes chain" );
+                }
+                else CHECK( false, "P23 A result UPDATE_UNIT_INFO" );
+
+                // B: skip-tolerant (its own gameEnd=true update may inter-
+                // leave with A's broadcast depending on iteration order)
+                bool pB = RecvUntil( fdB, spiB,
+                                     EGS_UPDATE_PARTY_USER_INFO_NOT, &ev );
+                if( pB )
+                {
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    KEGS_UPDATE_PARTY_USER_INFO_NOT pn;
+                    ks.Get( pn );
+                    ks.EndReading();
+                    CHECK( pn.m_iUnitUID == uidA && pn.m_ucLevel >= 2 &&
+                           pn.m_cState == 7 && pn.m_iStateCode == 0,
+                           "P23 party NOT reaches B with A's refresh" );
+                }
+                else CHECK( false, "P23 B UPDATE_PARTY_USER_INFO_NOT" );
+
+                KEGS_UPDATE_UNIT_INFO_NOT upB;
+                bool uB = false;
+                for( ;; )
+                {
+                    if( !RecvUntil( fdB, spiB, EGS_UPDATE_UNIT_INFO_NOT,
+                                    &ev ) )
+                        break;
+                    KSerializer ks;
+                    ks.BeginReading( &ev.m_kbuff );
+                    ks.Get( upB );
+                    ks.EndReading();
+                    if( upB.m_bGameEnd )
+                    {
+                        uB = true;
+                        break;
+                    }
+                }
+                CHECK( uB && upB.m_kUnitInfo.m_nUnitUID == uidB,
+                       "P23 B result UPDATE gameEnd=true" );
             }
 
             // disconnect: room + party teardown happens server-side
@@ -5834,15 +6065,25 @@ static void Test_P17_RoomTally()
     }
     ok = RecvUntil( fd, spi, EGS_END_GAME_DUNGEON_RESULT_DATA_NOT, &ev );
     CHECK( ok, "P17 RESULT_DATA NOT" );
-    ok = RecvUntil( fd, spi, EGS_UPDATE_UNIT_INFO_NOT, &ev );
+    // Phase 23: a level-up at settlement inserts a gameEnd=false refresh
+    // (GSUserFunction:8363) ahead of the result's own gameEnd=true update
+    // (GSUserDungeon:1446) -- skip to the latter.
+    KEGS_UPDATE_UNIT_INFO_NOT up;
+    for( ;; )
+    {
+        ok = RecvUntil( fd, spi, EGS_UPDATE_UNIT_INFO_NOT, &ev );
+        if( !ok )
+            break;
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        ks.Get( up );
+        ks.EndReading();
+        if( up.m_bGameEnd )
+            break;
+    }
     CHECK( ok, "P17 UPDATE_UNIT_INFO NOT" );
     if( ok )
     {
-        KSerializer ks;
-        ks.BeginReading( &ev.m_kbuff );
-        KEGS_UPDATE_UNIT_INFO_NOT up;
-        ks.Get( up );
-        ks.EndReading();
         CHECK( up.m_bGameEnd, "P17 UPDATE_UNIT_INFO gameEnd" );
         long sum = 0;
         for( const auto& kv : up.m_mapItemObtained )
@@ -6882,7 +7123,7 @@ int main( int argc, char** argv )
     ReleaseSecurity();
     if( g_fail == 0 )
     {
-        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17+18+20+21 sub-tests green\n" );
+        printf( "\nPASS: all Phase 1+2+3+4+5+7+10+11+12+13+14+15+16+17+18+20+21+23 sub-tests green\n" );
         return 0;
     }
     printf( "\nFAIL: %d sub-test(s) failed\n", g_fail );

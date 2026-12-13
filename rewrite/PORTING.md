@@ -2352,3 +2352,89 @@ stale note，並修正 Phase21 master 表三處分類錯置。
 - 原版**確切** boost 版本無法從 repo 證實（VS2003-era sln、無 boost
   vendored）→ 取 2014-03 時點最近的 **1.55.0**（2013-10 發行）為準並如此
   註明。
+
+## Phase 23 — 結算升級刷新鏈（party NOT ＋ gameEnd=false 補全），2026-12-13
+
+### 原版真值（升級者 wire 序）
+
+`CheckCharLevelUp`（`GSUserFunction.cpp:7405`）在 `ERM_UPDATE_DUNGEON_UNIT_INFO_NOT`
+handler（`GSUserDungeon.cpp:722`–`1456`）內部、**handler 自身 tail 之前**執行
+（呼叫點 `:841`；EXP/ED 套用在其上方 `:722` 起的區段）。升級者收到的完整序列：
+
+| 順 | 封包 | 原版錨 | 說明 |
+|---|---|---|---|
+| 0 | `EGS_END_GAME_DUNGEON_RESULT_DATA_NOT` | `CenterServer/DungeonRoom.cpp:1767` | 先於一切（我方原本即正確） |
+| 1 | `EGS_UPDATE_PARTY_USER_INFO_NOT` | `:7431 SendUpdatePartyUnitInfo` → `NewPartyListManager.cpp:728`(EPM) → `NewCnParty.cpp:1522` 廣播 | **全隊含自己**；欄位序 uid/state/stateCode/class/level＝`Common/ClientPacket.cpp:4110-4119` |
+| 2 | `EGS_UPDATE_UNIT_INFO_NOT{m_bGameEnd=false}` | `:8363-8369`（`SERV_CHAR_LEVEL_UP_ITEM`，flag ON＝`active_flags_tw.txt:163`） | **僅自己**；只填 `m_kUnitInfo`（vec/mapItemObtained 空）＝BuildUnitInfo 全量 |
+| 3 | `EGS_CHAR_LEVEL_UP_NOT` | `:8388`（room relay） | Phase 21 已收 |
+| 4 | `EGS_UPDATE_UNIT_INFO_NOT{m_bGameEnd=true, m_mapItemObtained}` | `:1433 ERM_SET_UNIT_INFO_NOT`（內部房刷新，見下）＋ `:1444-1447` | 每成員一發（我方原有） |
+
+非升級者只收 0 與 4。state 規則＝`GetUnitState`（`GSUserFunction.cpp:8501`，CUS 值表
+`X2Lib/X2Unit.h:234-242`：NONE=0 FIELD_MAP=1 MARKET=2 PVP_LOBBY=3 PVP_WAIT=4
+PVP_PLAY=5 TC_PLAY=6 **DUNGEON_PLAY=7** ARCADE_PLAY=8）：field→1＋`stateCode=mapID`；
+dungeon 房→7（不看房態）；pvp→RS_WAIT→4 / RS_PLAY→5、其餘保持 1（原 switch 無
+default 的 quirk）；`stateCode` 只在 FIELD_MAP 帶 mapID（`NewPartyListManager.cpp:728`）。
+
+### 我方實作（`session.cpp RunSettlement`）
+
+- 第二迴圈重排：升級分支（`u->m_charLevel > u->m_notifiedLevel`）前移至
+  `gameEnd=true` 發送**之前**，依序＝① `P5BroadcastParty(EGS_UPDATE_PARTY_USER_INFO_NOT)`
+  （`Members()` 含自己；state/stateCode 以同構 inline 填，語意同上表）→ ② 自發
+  `UPDATE{gameEnd=false}`（`BuildUnitInfo(row)`，row 為套用 EXP 後的 fresh 值）→
+  ③ 既有 `CHAR_LEVEL_UP_NOT` → ④ 迴圈末既有 `UPDATE{gameEnd=true}`。
+  非升級者維持單發 ④。`P5Send/P5BroadcastParty` 模板於 RunSettlement 前 forward-declare
+  （定義仍在 Phase-5 party 區）。
+- 修復的落差：原我方序＝true 先、CHAR_LEVEL_UP 後，**party NOT 與 false 兩發完全缺席**
+  （wire5.h `KEGS_UPDATE_PARTY_USER_INFO_NOT` 零 send site → 本相補上第一個）。
+
+### 盤點與記錄
+
+- **其他 `SendUpdatePartyUnitInfo` 呼叫點＝follow-up（本相不做）**：
+  `GSUserField.cpp:525`、`GSUserSession.cpp:3425`（field-change 時的隊伍狀態刷新）、
+  `GSUserFunction.cpp:19501 CheckJumpingCharLevelUp`（event/GM 跳級）。場上 field 狀態
+  變化不會觸發我方 party NOT——待日後 field 流程需要時補。
+- **`ERM_SET_UNIT_INFO_NOT`（`:1433`）＝單進程 collapse**：原版此包是 handler 尾端
+  經 Center `SendToCnRoom` 的房內 `KRoomUserInfo` 重刷（房成員從 Room 讀快照）；我方
+  房成員直接讀 live session 狀態，故只記錄、不發線路包。
+- **160267 / `EI_CHAR_LEVEL_UP_ITEM` 鎖定（結案句）**：raw `Item.lua:296149` 有該
+  templet，但 `gen_phase9.py wanted` 系統性排除 event items → `phase9_data.h` 0 筆 →
+  我方 `USE_ITEM_IN_INVENTORY` 查無 → `ERR_ITEM_USE_00(501)`；原版靠 event 授予。
+  **不 bake、不實作 USE、不列缺口**——僅此一句記錄。
+- **同批核對 handler 其他分支（原 vs 我方 RunSettlement）**：
+  - tutorial 再通關清零（`GSUserDungeon.cpp:726-737`：`IsTutorialDungeon` 且
+    `m_mapDungeonClear` 已有該地牢 → packet ED/EXP 歸 0）：`IsTutorialDungeon`
+    （`XSLDungeon.cpp:820`）只認 `DI_TUTORIAL_*`（`DungeonEnum.h:30` 起＝30030 段與
+    battlefield tutorial），我方 stage 表僅 30040/30041/30042（`room.cpp:50-62`）
+    → **tutorial 地牢不可達＝data-dead，忠實省略**。
+  - anti-addiction 縮放（`:770-790`，`SERV_ANTI_ADDICTION_SYSTEM` 對 ED/EXP 乘
+    `GetRewardRatio()`）：`rewrite/tools/active_flags_tw.txt` **0 出現＝TW 2014-03
+    關閉**（原版該分支編譯不存在）→ 忠實省略。
+  - `:738-744` 首通 +800 exp 於原版基準即整段註解 → 無東西可 port。
+- **stale 註更新（本相衛生）**：`session.cpp` 三處——`HaveSpace14` 的「slot caps
+  deferred」（Phase16 `IsEnoughSpaceP16`/`BaseSlotSize` 已有 caps）、GET_ITEM 的
+  「no RESULT-state check」（我方已同構原版 `VERIFY_STATE(S_ROOM)` +
+  `VERIFY_ROOM_STATE(S_PLAY,S_RESULT)`）、`SendUpdateChangeEquippedItem` 的
+  「modifiers deferred」（Phase11 `FillRoomUserStat` 已收，titleID0＝D10-2/D11-4 鎖定）。
+
+### 測試
+
+- **P4**：結算段改三段序 `UPDATE{false}`→`CHAR_LEVEL_UP`→`UPDATE{true}`（原單段
+  true 先會被 false 打破）。
+- **P17**：`UPDATE_UNIT_INFO` 改 loop-until-`gameEnd=true`（跳過升級者的 false 前導）。
+- **P5a（本相主測試落點）**：PLAY_START 後插入 party 結算測試——
+  seed **先於 login**（`m_notifiedLevel` 在 SELECT 快照，之後 exp 只能升不能降）：
+  A `exp=1899`（lv2，距 lv3=1900 差 1）、B `exp=83100`（lv13，距 lv14=104400 間距
+  21300 安全）；結算 bonus＝kill EXP 的百分比（`settle.h ComposeExp`：clear/rank/mvp
+  ＝`(base+party)*rate`，`base=u->m_rewardEXP` 來自殺怪）→ **P16 式 create+die 兩殺**
+  （NPC lv6 在 LevelBalance n≤3 窗內、TypeFactor=1、無需 stage 流）種入 kill-time
+  realtime apply（跨 1899→1900）；A 主導 END_GAME（`HandleEndGame`＝RS_PLAY+host 無
+  殺怪閘）→ 雙方 play report → 雙方 RESULT_DATA → A **嚴格式四連**
+  （party NOT{uidA,lv≥2,state==7,stateCode==0}→UPDATE{false,lv≥2}→CHAR_LEVEL_UP→
+  UPDATE{true}）＋ B **skip-tolerant** 斷言（同 party NOT 欄位＋loop-until-gameEnd；
+  迴圈迭代序不定，B 的 gameEnd=true 可能先於 A 的廣播）。
+- **e2e.ts**：同 P17 改 loop-until-gameEnd。
+- **a1**：`A1_STRUCTS` +`KEGS_UPDATE_PARTY_USER_INFO_NOT`（wire5 既有、PUT 序
+  `wire5.cpp:456`＝ClientPacket.cpp:4110 同序）→ **61/0**。
+- testclient 尾行 `+23`（本相有新用例）→ 全套 **691/0**；`lottery_golden` PASS
+  100/100（無改動重驗）；client `tsc`/`test:golden`/`test:art`(7/7)/`e2e`/
+  `e2e:p5`/`e2e:field`/`build` 全 exit 0。

@@ -4014,6 +4014,13 @@ void Session::HandleMyUserInfoToServer( KEvent& ev )
     }
 }
 
+// Phase 23: the Phase-5 party helpers are defined further below; declare
+// them for the CheckCharLevelUp port inside RunSettlement.
+template <typename T>
+static void P5Send( Session* s, uint16_t eventID, const T& pkt );
+template <typename T>
+static void P5BroadcastParty( Party* p, uint16_t eventID, const T& pkt );
+
 // DungeonRoom.cpp:1519 CheckDungeonUnitInfoSuccess -> ResultProcess::
 // Result_DUNGEON port. Runs once, from the last MY_USER_UNIT_INFO.
 void Session::RunSettlement( Room* room )
@@ -4178,28 +4185,71 @@ void Session::RunSettlement( Room* room )
         UnitDB::UnitRow row;
         if( !m_unitDB->GetUnit( u->m_charUID, u->m_loggedInUid, row ) )
             continue;
-        KEGS_UPDATE_UNIT_INFO_NOT up{};
-        up.m_kUnitInfo = u->BuildUnitInfo( row );
-        up.m_bGameEnd = true;
-        // Phase 17 (D8): ResultProcess.cpp:1776 GetItemList ->
-        // ERM_UPDATE_DUNGEON_UNIT_INFO_NOT.m_mapGetItem ->
-        // GSUserDungeon.cpp:1447 m_mapItemObtained (result-screen
-        // acquired-items lines).
-        up.m_mapItemObtained = u->m_itemTally;
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_UPDATE_UNIT_INFO_NOT, up );
-        u->SendEvent( out );
 
-        // D11-6: CheckCharLevelUp (GSUserDungeon.cpp:841) runs after the
-        // result EXP apply -- here that is the per-user UPDATE_UNIT_INFO
-        // step above -- and fires EGS_CHAR_LEVEL_UP_NOT whenever the
-        // derived level rose past the last notified one (catches
-        // kill-time rises too: m_ucLevel only advances at this call / at
-        // the level-up item, which stays a D14-1 island). In-room branch
-        // (GSUserFunction:8386-8397 -> room relay -> EGS to every
-        // member): base stat + game stat.
+        // Phase 23 (level-up refresh, closes the Phase 11 "level-up
+        // refresh NOT" defer): CheckCharLevelUp (GSUserFunction.cpp:7405)
+        // runs inside ERM_UPDATE_DUNGEON_UNIT_INFO_NOT (GSUserDungeon:841)
+        // BEFORE that handler's own tail (GetUnitInfo + m_bGameEnd=true at
+        // :1444-1447), so a level rise emits, in original order:
+        //   1. SendUpdatePartyUnitInfo (:7431 -> NewPartyListManager:728
+        //      EPM -> NewCnParty:1522 broadcast -> EGS_UPDATE_PARTY_USER_INFO_
+        //      NOT to EVERY member incl. the leveler;
+        //   2. SERV_CHAR_LEVEL_UP_ITEM (active, active_flags_tw:163) full
+        //      refresh (:8363-8369): self only, gameEnd=false, empty
+        //      vec/mapItemObtained;
+        //   3. room CHAR_LEVEL_UP_NOT (:8388 -> relay, Phase 21);
+        //   4. only then the gameEnd=true result update below.
         if( u->m_charLevel > u->m_notifiedLevel )
         {
+            if( Party* p = u->GetParty() )
+            {
+                KEGS_UPDATE_PARTY_USER_INFO_NOT pn{};
+                pn.m_iUnitUID   = u->m_charUID;
+                pn.m_cUnitClass = (char)u->m_charClass;
+                pn.m_ucLevel    = (unsigned char)u->m_charLevel;
+                // GetUnitState (GSUserFunction.cpp:8501) + the stateCode
+                // rule of NewPartyListManager.cpp:728: field ->
+                // CUS_FIELD_MAP + mapID; dungeon room -> CUS_DUNGEON_PLAY
+                // (no room-state check); pvp -> WAIT/PLAY by room state,
+                // anything else keeps the FIELD_MAP default (original
+                // switch has no case). CUS values: X2Lib/X2Unit.h.
+                pn.m_cState     = 1;   // CUS_FIELD_MAP
+                pn.m_iStateCode = 0;
+                if( u->m_state == GS_S_FIELD_MAP )
+                    pn.m_iStateCode = u->m_mapID;
+                else if( Room* r = u->GetRoom() )
+                {
+                    if( r->Info().m_RoomType == 1 /* RT_DUNGEON */ )
+                        pn.m_cState = 7;              // CUS_DUNGEON_PLAY
+                    else if( r->Info().m_RoomType == 0 /* RT_PVP */ )
+                    {
+                        if( r->State() == RS_WAIT )
+                            pn.m_cState = 4;          // CUS_PVP_WAIT
+                        else if( r->State() == RS_PLAY )
+                            pn.m_cState = 5;          // CUS_PVP_PLAY
+                    }
+                }
+                P5BroadcastParty( p, EGS_UPDATE_PARTY_USER_INFO_NOT, pn );
+                fprintf( stderr,
+                         "[sess %llu] party level refresh uid=%lld lv=%d\n",
+                         (unsigned long long)m_id,
+                         (long long)u->m_charUID, u->m_charLevel );
+            }
+
+            // SERV_CHAR_LEVEL_UP_ITEM refresh: same BuildUnitInfo fill as
+            // the result update, but gameEnd stays false and the two maps
+            // stay empty (GSUserFunction:8363 only sets m_kUnitInfo).
+            KEGS_UPDATE_UNIT_INFO_NOT upLv{};
+            upLv.m_kUnitInfo = u->BuildUnitInfo( row );
+            KEvent outLv;
+            outLv.SetData( PI_GS_USER, nullptr, EGS_UPDATE_UNIT_INFO_NOT,
+                           upLv );
+            u->SendEvent( outLv );
+
+            // D11-6 (Phase 21): in-room branch (GSUserFunction:8386-8397
+            // -> room relay -> EGS to every member): base stat + game
+            // stat. The level-up ITEM (EI_CHAR_LEVEL_UP_ITEM=160267) is a
+            // D14-1 event island -- data-dead here (Phase 23 note).
             KEGS_CHAR_LEVEL_UP_NOT notLv{};
             notLv.m_iUnitUID = u->m_charUID;
             notLv.m_ucLevel = (unsigned char)u->m_charLevel;
@@ -4220,6 +4270,21 @@ void Session::RunSettlement( Room* room )
                      (unsigned long long)m_id,
                      (long long)u->m_charUID, u->m_charLevel );
         }
+
+        // Result tail (GSUserDungeon.cpp:1433 ERM_SET_UNIT_INFO_NOT is the
+        // internal room-side KRoomUserInfo refresh -- collapsed in the
+        // single-process port, room members read live session state).
+        KEGS_UPDATE_UNIT_INFO_NOT up{};
+        up.m_kUnitInfo = u->BuildUnitInfo( row );
+        up.m_bGameEnd = true;
+        // Phase 17 (D8): ResultProcess.cpp:1776 GetItemList ->
+        // ERM_UPDATE_DUNGEON_UNIT_INFO_NOT.m_mapGetItem ->
+        // GSUserDungeon.cpp:1447 m_mapItemObtained (result-screen
+        // acquired-items lines).
+        up.m_mapItemObtained = u->m_itemTally;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_UPDATE_UNIT_INFO_NOT, up );
+        u->SendEvent( out );
     }
 
     fprintf( stderr,
@@ -5246,8 +5311,9 @@ void Session::HandleGetItem( KEvent& ev )
     ks.EndReading();
 
     Room* room = GetRoom();
-    // OnDungeonGetItem requires dungeon play/result state; our GS_S_ROOM
-    // session is only reachable mid-run (deferred: no RESULT-state check).
+    // Original gate: GS side VERIFY_STATE(S_ROOM) (GSUserRoomCommon:2531)
+    // + room side VERIFY_ROOM_STATE(S_PLAY, S_RESULT)
+    // (DungeonRoom.cpp:7938 ERM_GET_ITEM_REQ) -- both replicated here.
     if( room == nullptr ||
         ( room->State() != RS_PLAY && room->State() != RS_RESULT ) )
         return;
@@ -6246,8 +6312,9 @@ void Session::HandleChangeInventorySlotItem( KEvent& ev )
 
 // GSUserFunction.cpp:9370 SendUpdateChangeEquippedItem(vec): rebroadcast
 // the E_EQUIP subset -- FIELD NOT to same-map field peers (+ self), ROOM NOT
-// to room members (+ self) for pvp/dungeon rooms. m_kGameStat = the base
-// stat block (skill/equip modifiers deferred), title id always 0.
+// to room members (+ self) for pvp/dungeon rooms. m_kGameStat is filled
+// through FillRoomUserStat (Phase 11 -- base + equip, as the original
+// GetRoomUserInfo path does); title id stays 0 (D10-2/D11-4 locked).
 void Session::SendUpdateChangeEquippedItem(
     const std::vector<KInventoryItemInfo>& vec )
 {
@@ -7993,8 +8060,9 @@ int RestoreScroll14( int lv, int itype )
 
 // IsEnoughSpaceExist (Inventory.cpp:12664) approximation for the
 // identify space gates: PT_QUANTITY stacks of the same item absorb
-// first, then free slots in the templet's suitable category (flat
-// table -- slot caps deferred, PORTING Phase 9 note).
+// first, then free slots in the templet's suitable category against
+// the BaseSlotSize budget (Phase 16 -- the Phase 9 "slot caps
+// deferred" note is stale, the cap is enforced below).
 bool HaveSpace14( int itemId, int qty,
                   const std::vector<UnitDB::ItemRow>& rows )
 {

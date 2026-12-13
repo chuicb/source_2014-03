@@ -388,9 +388,15 @@ async function main(): Promise<void> {
       JSON.stringify(resNot.m_mapHaveExpInDungeon.map(([k, v]) => [String(k), v])));
   }
 
-  // per-user unit update follows RESULT_DATA (DungeonRoom.cpp:1767+)
-  const upNot = readKEGS_UPDATE_UNIT_INFO_NOT(
-    new Reader((await client.recvUntil(ID.EGS_UPDATE_UNIT_INFO_NOT)).payload.data));
+  // per-user unit update follows RESULT_DATA (DungeonRoom.cpp:1767+);
+  // Phase 23: a level-up at settlement inserts a gameEnd=false refresh
+  // (GSUserFunction:8363) first -- skip to the result's own update.
+  let upNot;
+  for (;;) {
+    upNot = readKEGS_UPDATE_UNIT_INFO_NOT(
+      new Reader((await client.recvUntil(ID.EGS_UPDATE_UNIT_INFO_NOT)).payload.data));
+    if (upNot.m_bGameEnd) break;
+  }
   check("UPDATE_UNIT_INFO after RESULT (gameEnd, exp applied)",
     upNot.m_bGameEnd === true && upNot.m_kUnitInfo.m_iEXP > 0,
     `gameEnd=${upNot.m_bGameEnd} exp=${upNot.m_kUnitInfo.m_iEXP}`);
