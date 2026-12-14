@@ -1142,6 +1142,15 @@ UT_CHUNG(澄), UT_ARA(阿拉), UT_ELESIS(艾莉絲), UT_ADD(艾迪)
 - **附帶**：`wire.ts` 再生 **+92/−8（5 hunks＝3 修復逐欄落地）**；KPerformerInfo（Event.h plain struct、protected 欄）由 SRCMISS 轉 OK。
 - **驗收**：`a1_audit.py --all` **exit 0**、`make build`（server/testclient/golden）、testclient **0 FAIL**（尾行 sub-tests green）、`tsc` 0、`test:golden`/`test:art`/`e2e`×4/`build`/`test:model` 全綠（suite 真 exit 0）；server 重建＋重起（pid 更新）。
 
+### 已完成：A1 行為層對拍（第三軸）——EXTRA/MISSING/ORDER/STATE 全綠（2026-12-13）
+
+- **工具＝`rewrite/tools/a1_behavior.py`（新）**：對 `KncWX2Server/GameServer/*.cpp`（sorted-glob last-wins＝`GameServer_2010.vcxproj:929` 編譯真相）逐 REQ 抽 `IMPL_ON_FUNC` body 的 error code，與我方 `session.cpp` 對拍四軸：**EXTRA**（我方回了 source 沒有的碼；delegated-src＝`On*`/`SiK*`/`SendTo*` callee 內建碼豁免）、**MISSING**（source 有我方無；per-(req,code) triage＝TRIAGED 鎖定表、理由入檔）、**ORDER**（gate-order：共享碼首現序 vs source seq）、**STATE**（source 有 `VERIFY_STATE*` 者我方必須回 `ERR_WRONG_STATE_00`）。另有 `NO_SOURCE_OK` whitelist、STUB/NO-OURS 分類、`CheckState`/`RoomGate` **傳遞式 helper 追蹤**（queue＋seen、Handle-stripped 與非 Handle 全名雙 key——修 GAME_START 等 codes=[] 漏抽）。
+- **Wave-A 逐站修復（一律以 source＋exe 原文為準改我方）**：select-server→15、Break→258、Ready→82、P4（+31/32/00/35）、P5（+TRADE_01/04/13/ROOM_26、TRADE_02=259、UpdateTradeEd 重排、RequestTrade self→268）、party `me==nullptr`→03×8、BAN 拆 76/07、CREATE_ROOM 改 source 式 switch（case0→break＋create 移 switch 後＋35）、CREATE_TUTORIAL＝dungeonID hoist＋switch（IsSinglePlay 30 先於 default 00）、JOIN 拆分、CreateUnit 閘、Chat 172/211/173、CheckNick isEntry 分流（拆雙 fn 防 shared-fn union 污染）、RoomList→1、InvitePvp 43→16、GAME_START quick=207/game=209＋`!fromQuick&&dungeonID<=0`→22、SOCKET_UNKNOWN/LIMIT→TRIAGED_EXTRA。
+- **★ STATE 軸＝wrong-state 統一化**：source `support_FSM.h:826-838 _VERIFY_STATE_REPEAT_FILTER` 在 state mismatch 時以**該 REQ 自己的 event id** 回 ACK `ERR_WRONG_STATE_00(531)`（非靜默）→ 我方 `Session::CheckState` 失敗時經 `WrongStateAckFor(m_curReq)`（由 Dispatch 生成的 **82-case REQ→ACK 表**）回 531；**15 站補 `CheckState`**（集合照 source `VERIFY_STATE((n, KGSFSM::S_X…))` 原文：CHAT/FIELD_MAP+ROOM、CONNECT＋VERIFY_ACCOUNT/INIT、DISCONNECT_FOR_CHANNEL_CHANGE/FIELD_MAP、CHECK_NICK_NAME/FIELD_MAP+ROOM、CHANGE_READY＋DUNGEON_*＋GAME_LOADING＋GAME_START＋RESULT/ROOM）；tool 序軸排除 531（framework 回覆無 gate-order 意義）。
+- **測試隨動**：SELECT_UNIT 靜默測試改期待 `ACK iOK==531`（原「LOGINED 無回包」＝我方舊真相）；CREATE_TUTORIAL 補 `m_RoomType=1`（source switch 只收 `RT_DUNGEON`，舊零值 type=0 靠我方無 type 檢查通過）；P7 Channel 空間（ECH_*、DispatchChannel）不受 GS 531 影響維持靜默。
+- **驗收**：`a1_audit.py --all` **exit 0**（types OK=348/0＋order/type 雙軸）、`a1_behavior.py` **exit 0**（`OK=78 EXTRA=0 MISSING=0 ORDER=0 STATE=0 STUB=134 NO-SOURCE=0 NO-OURS=153 UNKNOWN=0`）、build 全綠、testclient **0 FAIL**（尾行 sub-tests green）、`tsc` 0、client suite（golden/art/e2e×4/build/test:model）全 exit 0、wire.ts 無漂移。
+- **記錄（不重開）**：對同一長命 server 重跑 testclient 時，Phase22 lottery 流（minstd42 全域序列）隨 roll 次數推進 → P12 socket option 可能擲出 HP 選項使 `dHP==0` golden 失配（standalone 每次新 server 單跑不受影響，8/8 通過）；CHAR_LEVEL_UP base=0 曾於 2 次首跑重現、加 server DBG 後 8/8 未再現——列為觀察項，勿重開 D4-RNG。
+
 ### 下一步（方案 A1 路線圖）
 
 1. **Phase 1 ✅（2026-12-11）**：TCP listener + 幀收發 + 握手 + 心跳 + CONNECT 版本檢查——整合測試雙向 PASS；待補：以原 x2.exe 實測對拍（需素材倉庫的客戶端 Config 版本字串）

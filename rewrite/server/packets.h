@@ -133,13 +133,14 @@ enum NetErrorPhase2 : int
     ERR_CREATE_UNIT_03_P3 = 28,  // unit template load failed (bad class)
     ERR_CREATE_UNIT_04_P3 = 29,  // bad nick length
     ERR_CREATE_UNIT_05_P3 = 30,  // no more units
+    ERR_CREATE_UNIT_11_P3 = 1289, // not an init-normal job (advanced class)
     ERR_CREATE_UNIT_06_P3 = 31,  // nick reserved until date
     ERR_CREATE_UNIT_08_P3 = 33,  // forbidden nick
     ERR_SELECT_UNIT_06_P3 = 40,  // nick must change (__DELETED__)
     ERR_FIELD_00_P3      = 515,  // cannot enter village
     ERR_VERIFY_21_P3     = 578,  // second-security required (unused TW)
     ERR_SELECT_UNIT_07_P3 = 1081, // unit not owned by account
-    ERR_ACCOUNT_BLOCK_01_P3 = 1365, // login blocked (LE1)
+    ERR_ACCOUNT_BLOCK_01_P3 = 1405, // login blocked (LE1; NetError enum value)
     ERR_RESTORE_NICK_NAME_05_P3 = 333, // invalid nick
     ERR_RESTORE_NICK_NAME_06_P3 = 334, // bad nick length
 };

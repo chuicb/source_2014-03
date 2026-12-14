@@ -345,7 +345,7 @@ async function main(): Promise<void> {
     a.client.sendEvent(ID.EGS_UPDATE_TRADE_ED_REQ, payloadOf((w) =>
       writeKEGS_UPDATE_TRADE_ED_REQ(w, { m_iED: 99999 })));
     const overflow = readKPacketOK(new Reader((await a.client.recvUntil(ID.EGS_UPDATE_TRADE_ED_ACK)).payload.data));
-    check("P5b ED overflow -> ERR_TRADE_06 (263)", overflow.m_iOK === 263, `iOK=${overflow.m_iOK}`);
+    check("P5b ED overflow -> ERR_TRADE_04 (261)", overflow.m_iOK === 261, `iOK=${overflow.m_iOK}`);
 
     // --- offer + approve on both sides → COMPLETE with new ED ---
     a.client.sendEvent(ID.EGS_OFFER_TRADE_REQ);

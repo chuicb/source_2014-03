@@ -1316,7 +1316,7 @@ btn("btnTradeED").addEventListener("click", () =>
       writeKEGS_UPDATE_TRADE_ED_REQ(w, { m_iED: ed })));
     const ack = readKPacketOK(new Reader(
       (await session.client.recvUntil(ID.EGS_UPDATE_TRADE_ED_ACK)).payload.data));
-    check(`UPDATE_TRADE_ED ${ed}`, ack.m_iOK === 0, `iOK=${ack.m_iOK} (263 = over-balance)`);
+    check(`UPDATE_TRADE_ED ${ed}`, ack.m_iOK === 0, `iOK=${ack.m_iOK} (261 = over-balance)`);
   }));
 
 btn("btnTradeOffer").addEventListener("click", () =>

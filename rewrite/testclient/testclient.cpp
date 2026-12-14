@@ -446,8 +446,20 @@ static void Test_StateGate_EarlySelectUnit()
     ok = SendEvent( fd, spi, ev );
     CHECK( ok, "SELECT_UNIT sent (wrong state)" );
     KEvent r;
-    bool got = RecvEvent( fd, spi, r );   // must time out: no reply in LOGINED
-    CHECK( !got, "no reply in LOGINED state" );
+    bool got = RecvEvent( fd, spi, r );
+    // source _VERIFY_STATE_REPEAT_FILTER answers ERR_WRONG_STATE_00 (531)
+    // as an ACK on the request's own event id (support_FSM.h:826-838)
+    CHECK( got && r.m_usEventID == EGS_SELECT_UNIT_ACK,
+           "wrong-state SELECT_UNIT replies ACK" );
+    if( got )
+    {
+        KSerializer ks;
+        ks.BeginReading( &r.m_kbuff );
+        KEGS_SELECT_UNIT_ACK sa;
+        ks.Get( sa );
+        ks.EndReading();
+        CHECK( sa.m_iOK == 531, "wrong-state SELECT_UNIT iOK==531" );
+    }
     ::close( fd );
 }
 
@@ -977,6 +989,7 @@ static void Test_P4_DungeonRun()
     // --- CREATE_TUTORIAL_ROOM (30040, solo) ---
     {
         KEGS_CREATE_TUTORIAL_ROOM_REQ req{};
+        req.m_RoomInfo.m_RoomType = 1;         // RT_DUNGEON (source switch)
         req.m_RoomInfo.m_iDungeonID = 30040;
         req.m_RoomInfo.m_DifficultyLevel = 0;
         KEvent q;
@@ -1908,6 +1921,7 @@ static void Test_P4_DungeonRun()
     }
     {
         KEGS_CREATE_TUTORIAL_ROOM_REQ req{};
+        req.m_RoomInfo.m_RoomType = 1;         // RT_DUNGEON (source switch)
         req.m_RoomInfo.m_iDungeonID = 30040;
         KEvent q;
         q.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_REQ, req );
@@ -2702,7 +2716,7 @@ static void Test_P5_PartyTradePvp()
                 bool okA = RecvUntil( fdA, spiA, EGS_UPDATE_TRADE_ED_NOT, &ev );
                 CHECK( okB1 && okB2 && okA, "P5b B ED offer 50" );
 
-                // over-balance offer must be refused with ERR_TRADE_06
+                // over-balance offer must be refused with ERR_TRADE_04
                 req.m_iED = 99999;
                 P5_Send( fdA, spiA, EGS_UPDATE_TRADE_ED_REQ, req );
                 bool ok = RecvUntil( fdA, spiA, EGS_UPDATE_TRADE_ED_ACK, &ev );
@@ -2716,7 +2730,7 @@ static void Test_P5_PartyTradePvp()
                     ks.EndReading();
                     code = ack.m_iOK;
                 }
-                CHECK( ok && code == 263, "P5b ED overflow -> ERR_TRADE_06" );
+                CHECK( ok && code == 261, "P5b ED overflow -> ERR_TRADE_04" );
             }
 
             // --- offer + approve on both sides -> COMPLETE with new ED ---

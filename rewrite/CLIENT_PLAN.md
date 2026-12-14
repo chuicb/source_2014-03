@@ -215,6 +215,24 @@ run) — the protocol and state machine are the contract; art is data.
   the authority; `KEGS_RESET_SKILL_ACK` decl vs PUT order proves it).
   Battery green: a1 --all exit 0, build, testclient 0 FAIL, tsc, full
   client suite.
+- A1 behavior layer (third axis, 2026-12-13): new `tools/a1_behavior.py`
+  compares every source `IMPL_ON_FUNC` error-code set against our
+  session.cpp on four axes — EXTRA / MISSING (per-(req,code) triage
+  table, reasons recorded in the tool) / gate ORDER / STATE (source
+  `VERIFY_STATE*` ⇒ we must ACK `ERR_WRONG_STATE_00`). Wave-A site fixes
+  followed source+exe text (create-room/tutorial switch forms, chat
+  172/211/173, party 03×8, break 258, ready 82, P4/P5 code sets,
+  GAME_START 03/22, CheckNick split, InvitePvp 43→16, ...).
+  **Wrong-state unified**: `CheckState` failure now ACKs 531 on the
+  request's own event id via an 82-case REQ→ACK table (source
+  `support_FSM.h` repeat-filter); 15 handlers gained `CheckState` with
+  the source's exact state sets; SELECT_UNIT wrong-state test now
+  expects `iOK==531`, CREATE_TUTORIAL sends `RoomType=1` (source switch
+  only accepts RT_DUNGEON). Final: `a1_behavior` exit 0 (all axes 0),
+  `a1_audit --all` exit 0, testclient 0 FAIL, tsc + full client suite
+  green, wire.ts clean. Note: repeat runs against one long-lived server
+  advance the Phase22 lottery stream (P12 socket-roll golden can flip);
+  fresh-server single runs are unaffected (8/8).
 - A1 dispatch-gap run: 278 client AddServerPacket expectations vs our
   switches -> 222 unhandled REQs; shipped 61 unblocking stub-ACKs
   (51 KPacketOK + 10 exe-verified layouts, `server/wire8.*` +

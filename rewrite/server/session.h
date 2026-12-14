@@ -101,7 +101,8 @@ private:
     void HandleChannelList( KEvent& ev );               // GSUserSession.cpp:3464/3480
     void HandleMyUnitList( KEvent& ev );                // GSUserGameCommon.cpp:106
     void HandleCreateUnit( KEvent& ev );                // GSUserGameCommon.cpp:324
-    void HandleCheckNickName( KEvent& ev );             // GSUserGameCommon.cpp:10836
+    void HandleCheckNickName( KEvent& ev );             // GSUserRelationship.cpp
+    void HandleEntryPointCheckNick( KEvent& ev );        // GSUserGameCommon.cpp:10836
     // A1 stub ACKs for unimplemented REQs (wire8.h) -- true = replied.
     bool TryA1StubAck( const KEvent& ev );
     void HandleChat( KEvent& ev );                  // EGS_CHAT_REQ -> CHAT_NOT relay
@@ -259,6 +260,8 @@ private:
 
     // GS user FSM (Phase 2/3)
     int             m_state = GS_S_INIT;
+    unsigned short  m_curReq = 0;   // REQ id being dispatched (wrong-state
+                                    // ACK routing, source _VERIFY_STATE_*)
     AuthDB*         m_authDB = nullptr;
     bool            m_autoCreate = true;
     int64_t         m_loggedInUid = 0;   // registered in dup-login registry

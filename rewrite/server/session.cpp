@@ -317,6 +317,10 @@ static std::map<int, std::map<int64_t, Session*>> g_fieldRegistry;
 // CHAT_ACK, but the original server replies KPacketOK -- we do too.
 void Session::HandleChat( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "CHAT", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
     KEGS_CHAT_REQ req{};
     {
         KSerializer ks;
@@ -329,6 +333,37 @@ void Session::HandleChat( KEvent& ev )
                      (unsigned long long)m_id );
             return;
         }
+    }
+
+    // source GSUserGameCommon.cpp chat gates: self-target -> ERR_CHAT_02,
+    // party chat without a party -> ERR_PARTY_09, guild chat -> ERR_CHAT_03
+    // (we never have a guild, so every CPT_GUILD packet is refused)
+    if( m_charUID > 0 && req.m_ToUnitUID == m_charUID )
+    {
+        KPacketOK eack{};
+        eack.m_iOK = 172;               // ERR_CHAT_02
+        KEvent eo;
+        eo.SetData( PI_GS_USER, nullptr, EGS_CHAT_ACK, eack );
+        SendEvent( eo );
+        return;
+    }
+    if( req.m_cChatPacketType == 1 /* CPT_PARTY */ && GetParty() == nullptr )
+    {
+        KPacketOK eack{};
+        eack.m_iOK = 211;               // ERR_PARTY_09
+        KEvent eo;
+        eo.SetData( PI_GS_USER, nullptr, EGS_CHAT_ACK, eack );
+        SendEvent( eo );
+        return;
+    }
+    if( req.m_cChatPacketType == 3 /* CPT_GUILD */ )
+    {
+        KPacketOK eack{};
+        eack.m_iOK = 173;               // ERR_CHAT_03
+        KEvent eo;
+        eo.SetData( PI_GS_USER, nullptr, EGS_CHAT_ACK, eack );
+        SendEvent( eo );
+        return;
     }
 
     KEGS_CHAT_NOT pkt{};
@@ -1448,6 +1483,7 @@ void Session::Dispatch( KEvent& ev )
         DispatchChannel( ev );
         return;
     }
+    m_curReq = ev.m_usEventID;
 
     switch( ev.m_usEventID )
     {
@@ -1489,6 +1525,8 @@ void Session::Dispatch( KEvent& ev )
         HandleCreateUnit( ev );
         break;
     case EGS_ENTRY_POINT_CHECK_NICK_NAME_REQ:     // :10836
+        HandleEntryPointCheckNick( ev );
+        break;
     case EGS_CHECK_NICK_NAME_REQ:                 // plain variant (char-create UI)
         HandleCheckNickName( ev );
         break;
@@ -1751,6 +1789,10 @@ void Session::Dispatch( KEvent& ev )
 
 void Session::HandleConnectReq( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "CONNECT", { GS_S_INIT } ) )
+        return;
     // GSUserSession.cpp:285 IMPL_ON_FUNC(EGS_CONNECT_REQ) + GSUserFunction.cpp:4303
     KSerializer ks;
     ks.BeginReading( &ev.m_kbuff );
@@ -1808,6 +1850,10 @@ bool Session::IsInvalidMarkIn( const std::wstring& str )
 
 void Session::HandleVerifyAccountReq( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "VERIFY_ACCOUNT", { GS_S_INIT } ) )
+        return;
     // GSUserSession.cpp:311 IMPL_ON_FUNC(EGS_VERIFY_ACCOUNT_REQ) --
     // VERIFY_STATE_REPEAT_FILTER((1, S_INIT), REQ, ACK)
     if( m_state != GS_S_INIT )
@@ -1990,6 +2036,99 @@ void Session::HandleVerifyAccountReq( KEvent& ev )
 // Phase 3: 進村鏈 handlers
 // ===========================================================================
 
+// wrong-state ACK routing: source support_FSM.h _VERIFY_STATE_REPEAT_FILTER
+// answers ERR_WRONG_STATE_00 as an ACK on the request's own event id.
+// Generated from Session::Dispatch (82 REQ cases).
+static unsigned short WrongStateAckFor( unsigned short req )
+{
+    switch( req )
+    {
+    case EGS_APPROVE_TRADE_REQ: return EGS_APPROVE_TRADE_ACK;
+    case EGS_BREAK_TRADE_REQ: return EGS_BREAK_TRADE_ACK;
+    case EGS_CHANGE_DUNGEON_DIFFICULTY_REQ: return EGS_CHANGE_DUNGEON_DIFFICULTY_ACK;
+    case EGS_CHANGE_INVENTORY_SLOT_ITEM_REQ: return EGS_CHANGE_INVENTORY_SLOT_ITEM_ACK;
+    case EGS_CHANGE_PARTY_TYPE_REQ: return EGS_CHANGE_PARTY_TYPE_ACK;
+    case EGS_CHANGE_PVP_ROOM_LIST_REQ: return EGS_CHANGE_PVP_ROOM_LIST_ACK;
+    case EGS_CHANGE_READY_REQ: return EGS_CHANGE_READY_ACK;
+    case EGS_CHAT_REQ: return EGS_CHAT_ACK;
+    case EGS_CHECK_NICK_NAME_REQ: return EGS_CHECK_NICK_NAME_ACK;
+    case EGS_CONNECT_REQ: return EGS_CONNECT_ACK;
+    case EGS_CREATE_ROOM_REQ: return EGS_CREATE_ROOM_ACK;
+    case EGS_CREATE_TUTORIAL_ROOM_REQ: return EGS_CREATE_TUTORIAL_ROOM_ACK;
+    case EGS_CREATE_UNIT_REQ: return EGS_CREATE_UNIT_ACK;
+    case EGS_CURRENT_TIME_REQ: return EGS_CURRENT_TIME_ACK;
+    case EGS_DELETE_ITEM_REQ: return EGS_DELETE_ITEM_ACK;
+    case EGS_DELETE_TEMP_ITEM_REQ: return EGS_DELETE_TEMP_ITEM_ACK;
+    case EGS_DISCONNECT_FOR_CHANNEL_CHANGE_REQ: return EGS_DISCONNECT_FOR_CHANNEL_CHANGE_ACK;
+    case EGS_DISCONNECT_FOR_SERVER_SELECT_REQ: return EGS_DISCONNECT_FOR_SERVER_SELECT_ACK;
+    case EGS_DUNGEON_KILLALLNPC_CHECK_REQ: return EGS_DUNGEON_KILLALLNPC_CHECK_ACK;
+    case EGS_DUNGEON_STAGE_LOAD_COMPLETE_REQ: return EGS_DUNGEON_STAGE_LOAD_COMPLETE_ACK;
+    case EGS_DUNGEON_STAGE_LOAD_REQ: return EGS_DUNGEON_STAGE_LOAD_ACK;
+    case EGS_DUNGEON_SUB_STAGE_CLEAR_REQ: return EGS_DUNGEON_SUB_STAGE_CLEAR_ACK;
+    case EGS_DUNGEON_SUB_STAGE_GO_NEXT_REQ: return EGS_DUNGEON_SUB_STAGE_GO_NEXT_ACK;
+    case EGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_REQ: return EGS_DUNGEON_SUB_STAGE_LOAD_COMPLETE_ACK;
+    case EGS_DUNGEON_SUB_STAGE_OPEN_REQ: return EGS_DUNGEON_SUB_STAGE_OPEN_ACK;
+    case EGS_ENCHANT_ITEM_REQ: return EGS_ENCHANT_ITEM_ACK;
+    case EGS_END_GAME_REQ: return EGS_END_GAME_ACK;
+    case EGS_ENTRY_POINT_CHECK_NICK_NAME_REQ: return EGS_CHECK_NICK_NAME_ACK;
+    case EGS_ENTRY_POINT_GET_CHANNEL_LIST_REQ: return EGS_ENTRY_POINT_GET_CHANNEL_LIST_ACK;
+    case EGS_FIELD_LOADING_COMPLETE_REQ: return EGS_FIELD_LOADING_COMPLETE_ACK;
+    case EGS_GAME_LOADING_REQ: return EGS_GAME_LOADING_ACK;
+    case EGS_GET_CHANNEL_LIST_REQ: return EGS_ENTRY_POINT_GET_CHANNEL_LIST_ACK;
+    case EGS_GET_CREATE_UNIT_TODAY_COUNT_REQ: return EGS_GET_CREATE_UNIT_TODAY_COUNT_ACK;
+    case EGS_GET_ITEM_REQ: return EGS_GET_ITEM_ACK;
+    case EGS_GET_MY_INVENTORY_REQ: return EGS_GET_MY_INVENTORY_ACK;
+    case EGS_GET_SERVER_SET_DATA_REQ: return EGS_GET_SERVER_SET_DATA_ACK;
+    case EGS_GET_TEMP_ITEM_REQ: return EGS_GET_TEMP_ITEM_ACK;
+    case EGS_IDENTIFY_ITEM_REQ: return EGS_IDENTIFY_ITEM_ACK;
+    case EGS_INVITE_PARTY_REQ: return EGS_INVITE_PARTY_ACK;
+    case EGS_INVITE_PVP_ROOM_REQ: return EGS_INVITE_PVP_ROOM_ACK;
+    case EGS_ITEM_EVALUATE_REQ: return EGS_ITEM_EVALUATE_ACK;
+    case EGS_JOIN_ROOM_REQ: return EGS_JOIN_ROOM_ACK;
+    case EGS_LEAVE_PARTY_REQ: return EGS_LEAVE_PARTY_ACK;
+    case EGS_LEAVE_ROOM_REQ: return EGS_LEAVE_ROOM_ACK;
+    case EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_REQ: return EGS_MY_UNIT_AND_INVENTORY_INFO_LIST_ACK;
+    case EGS_MY_USER_UNIT_INFO_TO_SERVER_REQ: return EGS_MY_USER_UNIT_INFO_TO_SERVER_ACK;
+    case EGS_NPC_UNIT_CREATE_REQ: return EGS_NPC_UNIT_CREATE_ACK;
+    case EGS_NPC_UNIT_DIE_REQ: return EGS_NPC_UNIT_DIE_ACK;
+    case EGS_OFFER_TRADE_REQ: return EGS_OFFER_TRADE_ACK;
+    case EGS_OPEN_PVP_ROOM_LIST_REQ: return EGS_OPEN_PVP_ROOM_LIST_ACK;
+    case EGS_PARTY_BAN_USER_REQ: return EGS_PARTY_BAN_USER_ACK;
+    case EGS_PARTY_CHANGE_CHECK_MIN_LEVEL_REQ: return EGS_PARTY_CHANGE_CHECK_MIN_LEVEL_ACK;
+    case EGS_PARTY_CHANGE_DUNGEON_REQ: return EGS_PARTY_CHANGE_DUNGEON_ACK;
+    case EGS_PARTY_CHANGE_GET_ITEM_TYPE_REQ: return EGS_PARTY_CHANGE_GET_ITEM_TYPE_ACK;
+    case EGS_PARTY_CHANGE_HOST_REQ: return EGS_PARTY_CHANGE_HOST_ACK;
+    case EGS_PARTY_CHANGE_NUM_OF_PER_REQ: return EGS_PARTY_CHANGE_NUM_OF_PER_ACK;
+    case EGS_PARTY_CHANGE_READY_REQ: return EGS_PARTY_CHANGE_READY_ACK;
+    case EGS_PARTY_GAME_START_REQ: return EGS_PARTY_GAME_START_ACK;
+    case EGS_PARTY_LIMIT_LEVEL_REQ: return EGS_PARTY_LIMIT_LEVEL_ACK;
+    case EGS_QUICK_START_DUNGEON_GAME_REQ: return EGS_QUICK_START_DUNGEON_GAME_ACK;
+    case EGS_REPAIR_ITEM_REQ: return EGS_REPAIR_ITEM_ACK;
+    case EGS_REQUEST_TRADE_REQ: return EGS_REQUEST_TRADE_ACK;
+    case EGS_RESTORE_ITEM_EVALUATE_REQ: return EGS_RESTORE_ITEM_EVALUATE_ACK;
+    case EGS_RESTORE_ITEM_REQ: return EGS_RESTORE_ITEM_ACK;
+    case EGS_RESULT_SUCCESS_REQ: return EGS_RESULT_SUCCESS_ACK;
+    case EGS_ROOM_LIST_REQ: return EGS_ROOM_LIST_ACK;
+    case EGS_SEAL_ITEM_REQ: return EGS_SEAL_ITEM_ACK;
+    case EGS_SELECT_SERVER_SET_REQ: return EGS_SELECT_SERVER_SET_ACK;
+    case EGS_SELECT_UNIT_REQ: return EGS_SELECT_UNIT_ACK;
+    case EGS_SOCKET_EXPAND_ITEM_REQ: return EGS_SOCKET_EXPAND_ITEM_ACK;
+    case EGS_SOCKET_ITEM_REQ: return EGS_SOCKET_ITEM_ACK;
+    case EGS_STATE_CHANGE_FIELD_REQ: return EGS_STATE_CHANGE_FIELD_ACK;
+    case EGS_STATE_CHANGE_GAME_START_REQ: return EGS_STATE_CHANGE_GAME_START_ACK;
+    case EGS_STATE_CHANGE_RESULT_REQ: return EGS_STATE_CHANGE_RESULT_ACK;
+    case EGS_STATE_CHANGE_SERVER_SELECT_REQ: return EGS_STATE_CHANGE_SERVER_SELECT_ACK;
+    case EGS_UNSEAL_ITEM_REQ: return EGS_UNSEAL_ITEM_ACK;
+    case EGS_UPDATE_TRADE_ED_REQ: return EGS_UPDATE_TRADE_ED_ACK;
+    case EGS_UPDATE_TRADE_ITEM_REQ: return EGS_UPDATE_TRADE_ITEM_ACK;
+    case EGS_USER_UNIT_DIE_REQ: return EGS_USER_UNIT_DIE_ACK;
+    case EGS_USE_ITEM_IN_INVENTORY_REQ: return EGS_USE_ITEM_IN_INVENTORY_ACK;
+    case EGS_USE_QUICK_SLOT_REQ: return EGS_USE_QUICK_SLOT_ACK;
+    case EGS_VERIFY_ACCOUNT_REQ: return EGS_VERIFY_ACCOUNT_ACK;
+    }
+    return 0;
+}
+
 bool Session::CheckState( const char* what, std::initializer_list<int> states )
 {
     for( int s : states )
@@ -1998,6 +2137,16 @@ bool Session::CheckState( const char* what, std::initializer_list<int> states )
     }
     fprintf( stderr, "[sess %llu] %s rejected: state=%d\n",
              (unsigned long long)m_id, what, m_state );
+    // source _VERIFY_STATE_REPEAT_FILTER: ACK ERR_WRONG_STATE_00 (531)
+    // on the request's own event id (support_FSM.h:826-838)
+    if( unsigned short ackId = WrongStateAckFor( m_curReq ) )
+    {
+        KPacketOK a{};
+        a.m_iOK = 531;                  // NetError::ERR_WRONG_STATE_00
+        KEvent o;
+        o.SetData( PI_GS_USER, nullptr, ackId, a );
+        SendEvent( o );
+    }
     return false;
 }
 
@@ -2092,10 +2241,12 @@ void Session::HandleSelectServerSet( KEvent& ev )
     ks.EndReading();
 
     KEGS_SELECT_SERVER_SET_ACK ack{};
-    // blocked accounts: UAL_BLOCKED_2..9 == authLevel -2..-9 (Enum.h:23)
+    // GSUserSession.cpp:2176+: UAL_BLOCKED_2..9 (authLevel -2..-9 ==
+    // Enum.h:23) -> ERR_VERIFY_11 (SERV_ACCOUNT_BLOCK_MESSAGE_RENEWAL is
+    // off in this build; the #else branch is the compiled one)
     if( m_authLevel <= -2 && m_authLevel >= -9 )
     {
-        ack.m_iOK = ERR_ACCOUNT_BLOCK_01_P3;
+        ack.m_iOK = ERR_VERIFY_11_P3;
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_SELECT_SERVER_SET_ACK, ack );
         SendEvent( out );
@@ -2387,6 +2538,10 @@ void Session::HandleChDisconnect( KEvent& ev )
 // ClientPacket.h), same family as DISCONNECT_FOR_SERVER_SELECT.
 void Session::HandleDisconnectForChannelChange( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "DISCONNECT_FOR_CHANNEL_CHANGE", { GS_S_FIELD_MAP } ) )
+        return;
     (void)ev;
     KPacketOK ack{};
     ack.m_iOK = 0;
@@ -2449,11 +2604,16 @@ void Session::HandleCreateUnit( KEvent& ev )
     KEGS_CREATE_UNIT_ACK ack{};
     ack.m_iOK = ERR_UNKNOWN_P2;
 
-    // SERV_LIMIT_UNIT: iLimitType = 8 (Elesis) for TWHK -> all base types ok;
-    // SERV_CHECK_CREATE_UNIT_CLASS: IsInitNormalJob -> base classes 1..8 only
-    if( req.m_iClass < 1 || req.m_iClass > 8 )
+    // source: no unit templet (bad class) -> ERR_CREATE_UNIT_03; TWHK
+    // SERV_LIMIT_UNIT allows all base types (iLimitType = 8 -> Elesis)
+    if( req.m_iClass < 1 || req.m_iClass > 64 )
     {
         ack.m_iOK = ERR_CREATE_UNIT_03_P3;
+    }
+    // source: CXSLUnit::IsInitNormalJob == false (advanced job) -> ERR_CREATE_UNIT_11
+    else if( req.m_iClass > 8 )
+    {
+        ack.m_iOK = ERR_CREATE_UNIT_11_P3;
     }
     else
     {
@@ -2465,6 +2625,12 @@ void Session::HandleCreateUnit( KEvent& ev )
         if( byteLen == 0 || byteLen > 12 || byteLen < 2 )
         {
             ack.m_iOK = ERR_CREATE_UNIT_04_P3;
+        }
+        // source order: name-exists check (PvpMatchManager analog) before
+        // the invalid-mark check (ERR_ODBC_00)
+        else if( m_unitDB && m_unitDB->NickExists( req.m_wstrNickName ) )
+        {
+            ack.m_iOK = ERR_CREATE_UNIT_01_P3;
         }
         else if( IsInvalidMarkIn( req.m_wstrNickName ) )
         {
@@ -2505,51 +2671,74 @@ void Session::HandleCreateUnit( KEvent& ev )
 }
 
 // GSUserGameCommon.cpp:10836 EGS_ENTRY_POINT_CHECK_NICK_NAME_REQ
+// plain EGS_CHECK_NICK_NAME_REQ (GSUserRelationship.cpp: empty/self-name
+// -> ERR_NEW_ACCOUNT_06, invalid mark -> ERR_ODBC_00; the duplicate-name
+// check lives on the CREATE_UNIT DB path, not in this handler).
 void Session::HandleCheckNickName( KEvent& ev )
 {
-    // Two REQ shapes: ENTRY_POINT = [iServerGroup][wstr],
-    // plain EGS_CHECK_NICK_NAME_REQ = [wstr] (exe PutInto chains).
-    KEGS_ENTRY_POINT_CHECK_NICK_NAME_REQ req{};
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "CHECK_NICK_NAME", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+        return;
+    KEGS_CHECK_NICK_NAME_REQ req{};
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    bool ok = ks.Get( req );
+    ks.EndReading();
+    if( !ok )
     {
-        KSerializer ks;
-        ks.BeginReading( &ev.m_kbuff );
-        bool ok = ks.Get( req );
-        ks.EndReading();
-        if( !ok )
-        {
-            KEGS_CHECK_NICK_NAME_REQ plain{};
-            KSerializer ks2;
-            ks2.BeginReading( &ev.m_kbuff );
-            ok = ks2.Get( plain );
-            ks2.EndReading();
-            if( !ok )
-            {
-                fprintf( stderr, "[sess %llu] CHECK_NICK_NAME parse failed\n",
-                         (unsigned long long)m_id );
-                return;
-            }
-            req.m_wstrNickName = plain.m_wstrNickName;
-        }
+        fprintf( stderr, "[sess %llu] CHECK_NICK_NAME parse failed\n",
+                 (unsigned long long)m_id );
+        return;
     }
 
     KEGS_CHECK_NICK_NAME_ACK ack{};
     ack.m_iUnitUID = 0;
     ack.m_wstrNickName = req.m_wstrNickName;
-
-    size_t byteLen = 0;
-    for( wchar_t c : req.m_wstrNickName )
-        byteLen += ( c < 0x80 ) ? 1 : 2;
-    if( byteLen == 0 || byteLen > 12 )
-        ack.m_iOK = ERR_RESTORE_NICK_NAME_06_P3;
+    if( req.m_wstrNickName.empty() ||
+        ( m_charUID > 0 && req.m_wstrNickName == m_charName ) )
+        ack.m_iOK = 24;                     // ERR_NEW_ACCOUNT_06
     else if( IsInvalidMarkIn( req.m_wstrNickName ) )
-        ack.m_iOK = ERR_RESTORE_NICK_NAME_05_P3;
-    else if( m_unitDB && m_unitDB->NickExists( req.m_wstrNickName ) )
-        ack.m_iOK = ERR_CREATE_UNIT_01_P3;   // DB path: nick already used
+        ack.m_iOK = 175;                    // ERR_ODBC_00
     else
         ack.m_iOK = 0;
 
     KEvent out;
-    out.SetData( PI_GS_USER, nullptr, EGS_ENTRY_POINT_CHECK_NICK_NAME_ACK, ack );
+    out.SetData( PI_GS_USER, nullptr, EGS_CHECK_NICK_NAME_ACK, ack );
+    SendEvent( out );
+}
+
+// EGS_ENTRY_POINT_CHECK_NICK_NAME_REQ (GSUserGameCommon.cpp:10836:
+// empty/len>12 chars -> ERR_RESTORE_NICK_NAME_06, filter/invalid mark ->
+// ERR_RESTORE_NICK_NAME_05; no duplicate check and no self-name check).
+void Session::HandleEntryPointCheckNick( KEvent& ev )
+{
+    KEGS_ENTRY_POINT_CHECK_NICK_NAME_REQ req{};
+    KSerializer ks;
+    ks.BeginReading( &ev.m_kbuff );
+    bool ok = ks.Get( req );
+    ks.EndReading();
+    if( !ok )
+    {
+        fprintf( stderr, "[sess %llu] ENTRY_POINT_CHECK_NICK parse failed\n",
+                 (unsigned long long)m_id );
+        return;
+    }
+
+    KEGS_CHECK_NICK_NAME_ACK ack{};
+    ack.m_iUnitUID = 0;
+    ack.m_wstrNickName = req.m_wstrNickName;
+    const size_t nickLen = req.m_wstrNickName.size();   // source: char count
+    if( nickLen == 0 || nickLen > 12 )
+        ack.m_iOK = ERR_RESTORE_NICK_NAME_06_P3;
+    else if( IsInvalidMarkIn( req.m_wstrNickName ) )
+        ack.m_iOK = ERR_RESTORE_NICK_NAME_05_P3;
+    else
+        ack.m_iOK = 0;
+
+    KEvent out;
+    out.SetData( PI_GS_USER, nullptr,
+                 EGS_ENTRY_POINT_CHECK_NICK_NAME_ACK, ack );
     SendEvent( out );
 }
 
@@ -3303,6 +3492,10 @@ constexpr int P4_NET_OK           = 0;
 constexpr int P4_ERR_ROOM_16      = 67;   // room vanished / wrong channel list
 constexpr int P4_ERR_ROOM_10      = 61;   // not everyone ready (start gate)
 constexpr int P4_ERR_ROOM_30      = 80;   // not a single-play dungeon
+constexpr int P4_ERR_ROOM_31      = 81;   // in room without a room uid
+constexpr int P4_ERR_ROOM_32      = 82;   // trade in progress (ready gate)
+constexpr int P4_ERR_ROOM_00      = 52;   // unsupported room type (switch default)
+constexpr int P4_ERR_ROOM_35      = 85;   // room create failed
 constexpr int P4_ERR_ROOM_46      = 92;   // CREATE_ROOM with RT_DUNGEON
 constexpr int P4_ERR_ROOM_47      = 93;   // CREATE_ROOM unsupported type
 constexpr int P4_GS_FIELD_MAP     = 7;
@@ -3402,10 +3595,27 @@ void Session::HandleCreateRoom( KEvent& ev )
 
     KEGS_CREATE_ROOM_ACK ack{};
 
-    // GSUserRoomCommon.cpp:105+: RT_DUNGEON is refused (single play goes via
-    // CREATE_TUTORIAL_ROOM or the party game-start open); RT_PVP (=0,
-    // XSLRoom.h:15) is the real lobby path (ERM_OPEN_PVP_ROOM_REQ, Phase 5).
-    if( req.m_RoomInfo.m_RoomType == 0 /* RT_PVP */ )
+    // source GSUserRoomCommon.cpp: IsSinglePlayDungeon(dungeonID) via
+    // CREATE_ROOM -> ERR_ROOM_30 (single play goes via CREATE_TUTORIAL_ROOM
+    // or the party game-start open instead).
+    {
+        const int did = req.m_RoomInfo.m_iDungeonID;
+        if( did == 30040 || did == 30041 || did == 30042 ||
+            ( did >= 39000 && did <= 39999 ) )
+        {
+            ack.m_iOK = P4_ERR_ROOM_30;
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+            SendEvent( out );
+            return;
+        }
+    }
+
+    // source switch on room type (GSUserRoomCommon.cpp): RT_PVP validates
+    // below, RT_DUNGEON via this packet -> ERR_ROOM_46, default -> ERR_ROOM_00
+    switch( req.m_RoomInfo.m_RoomType )
+    {
+    case 0:                             // RT_PVP (XSLRoom.h:15)
     {
         // original VERIFY_STATE( S_FIELD_MAP ) -- strict gate
         if( m_state != GS_S_FIELD_MAP )
@@ -3414,16 +3624,7 @@ void Session::HandleCreateRoom( KEvent& ev )
                      (unsigned long long)m_id, m_state );
             return;
         }
-        if( m_roomUID != 0 )
-        {
-            ack.m_iOK = P4_ERR_ROOM_46;
-            KEvent out;
-            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
-            SendEvent( out );
-            return;
-        }
-        // GetPVPChannelClass + PCC_NONE check (ERR_ROOM_30); PCC_PLAY skips
-        // the win-kill / play-time validation (GSUserRoomCommon.cpp:134).
+        // GetPVPChannelClass + PCC_NONE check (ERR_ROOM_30)
         if( req.m_RoomInfo.m_iPVPChannelClass == -1 /* PCC_NONE */ )
         {
             ack.m_iOK = P4_ERR_ROOM_30;
@@ -3434,71 +3635,144 @@ void Session::HandleCreateRoom( KEvent& ev )
                      (unsigned long long)m_id );
             return;
         }
-
-        KRoomInfo info = req.m_RoomInfo;
-        info.m_uiRoomListID = m_roomListID;  // original: GetRoomListID() (GSUserRoomCommon.cpp:70)
-        info.m_RoomState = (char)RS_WAIT;
-        if( info.m_RoomName.empty() )
-            info.m_RoomName = L"pvp";
-        if( info.m_MaxSlot <= 0 )
-            info.m_MaxSlot = 4;
-
-        const uint64_t roomUID = RoomManager::Get().Create( info );
-        Room* room = RoomManager::Get().Find( roomUID );
-
-        KRoomUserInfo ui{};
-        ui.m_iGSUID = m_id;
-        ui.m_iOwnerUserUID = m_accountUid;
-        ui.m_sServerGroupID = 0;
-        ui.m_cAuthLevel = (char)m_authLevel;
-        ui.m_nUnitUID = m_charUID;
-        ui.m_cUnitClass = (char)m_charClass;
-        ui.m_wstrNickName = m_charName;
-        ui.m_wstrIP = PeerIp();
-        ui.m_usPort = 0;
-        ui.m_ucLevel = (unsigned char)m_charLevel;
-        // Phase 11: CalculatePvpUnitStat dispatch (GSUserFunction.cpp:11671).
-        FillRoomUserStat( ui.m_kGameStat, 0 /* RT_PVP */,
-                          req.m_RoomInfo.m_iPVPChannelClass );
-
-        const int slot = room->Enter( m_id, m_charUID, ui );
-        if( slot < 0 )
+        // GSUserRoomCommon.cpp:136 -- PCC_PLAY skips the win-kill /
+        // play-time validation; otherwise CXSLRoom::IsValidWinKillNum
+        // (XSLRoom.cpp:11: TEAM kill==0, TEAM_DEATH {4..28 step 4},
+        // SURVIVAL {3,6,9,12}; bad type -> false) and IsValidPvpPlayTime
+        // (XSLRoom.cpp:72: TEAM {50,200,300,400}, TEAM_DEATH/SURVIVAL
+        // {50,200,500,800,1100}).
+        if( req.m_RoomInfo.m_iPVPChannelClass != 11 /* PCC_PLAY */ )
         {
-            RoomManager::Get().Destroy( roomUID );
+            const char gt = req.m_RoomInfo.m_PVPGameType;
+            const int kill = req.m_RoomInfo.m_WinKillNum;
+            bool okKill = false;
+            if( gt == 0 )      okKill = ( kill == 0 );
+            else if( gt == 1 ) okKill = ( kill == 4 || kill == 8 ||
+                                          kill == 12 || kill == 16 ||
+                                          kill == 20 || kill == 24 ||
+                                          kill == 28 );
+            else if( gt == 2 ) okKill = ( kill == 3 || kill == 6 ||
+                                          kill == 9 || kill == 12 );
+            if( !okKill )
+            {
+                ack.m_iOK = P4_ERR_ROOM_47;
+                KEvent out;
+                out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+                SendEvent( out );
+                return;
+            }
+            const int ptime = static_cast<int>( req.m_RoomInfo.m_fPlayTime );
+            bool okTime = false;
+            if( gt == 0 )      okTime = ( ptime == 50 || ptime == 200 ||
+                                          ptime == 300 || ptime == 400 );
+            else if( gt == 1 || gt == 2 )
+                okTime = ( ptime == 50 || ptime == 200 || ptime == 500 ||
+                           ptime == 800 || ptime == 1100 );
+            if( !okTime )
+            {
+                ack.m_iOK = P4_ERR_ROOM_30;
+                KEvent out;
+                out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+                SendEvent( out );
+                return;
+            }
+        }
+        if( m_roomUID != 0 )
+        {
             ack.m_iOK = P4_ERR_ROOM_46;
             KEvent out;
             out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
             SendEvent( out );
             return;
         }
-        room->Opened();
 
-        ack.m_iOK = P4_NET_OK;
-        ack.m_RoomInfo = room->Info();
-        ack.m_vecSlot = room->SlotWireList();
-        ack.m_wstrCNIP = L"";
+        break;
+    }
+    case 1: // RT_DUNGEON via CREATE_ROOM (source switch case -> ERR_ROOM_46)
+        ack.m_iOK = P4_ERR_ROOM_46;
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+            SendEvent( out );
+        }
+        fprintf( stderr, "[sess %llu] CREATE_ROOM RT_DUNGEON refused\n",
+                 (unsigned long long)m_id );
+        return;
+    default:                            // source switch default -> ERR_ROOM_00
+        ack.m_iOK = P4_ERR_ROOM_00;
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+            SendEvent( out );
+        }
+        fprintf( stderr, "[sess %llu] CREATE_ROOM unsupported type=%d\n",
+                 (unsigned long long)m_id, (int)req.m_RoomInfo.m_RoomType );
+        return;
+    }                                   // switch
+
+    // post-switch create path (source: after the type dispatch) --
+    // create failed -> ERR_ROOM_35, enter failed -> ERR_ROOM_46
+    KRoomInfo info = req.m_RoomInfo;
+    info.m_uiRoomListID = m_roomListID;  // original: GetRoomListID() (GSUserRoomCommon.cpp:70)
+    info.m_RoomState = (char)RS_WAIT;
+    if( info.m_RoomName.empty() )
+        info.m_RoomName = L"pvp";
+    if( info.m_MaxSlot <= 0 )
+        info.m_MaxSlot = 4;
+
+    const uint64_t roomUID = RoomManager::Get().Create( info );
+    Room* room = RoomManager::Get().Find( roomUID );
+    if( room == nullptr )           // source: create failed -> ERR_ROOM_35
+    {
+        ack.m_iOK = P4_ERR_ROOM_35;
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
         SendEvent( out );
-
-        m_roomUID = roomUID;
-        m_roomSlot = slot;
-        FieldLeave();                   // Phase 6: room entry leaves the field
-        m_state = GS_S_ROOM;
-        fprintf( stderr, "[sess %llu] CREATE_ROOM RT_PVP ok room=%llu slot=%d\n",
-                 (unsigned long long)m_id, (unsigned long long)roomUID, slot );
         return;
     }
 
-    ack.m_iOK = ( req.m_RoomInfo.m_RoomType == 1 /* RT_DUNGEON */ )
-                    ? P4_ERR_ROOM_46
-                    : P4_ERR_ROOM_47;
+    KRoomUserInfo ui{};
+    ui.m_iGSUID = m_id;
+    ui.m_iOwnerUserUID = m_accountUid;
+    ui.m_sServerGroupID = 0;
+    ui.m_cAuthLevel = (char)m_authLevel;
+    ui.m_nUnitUID = m_charUID;
+    ui.m_cUnitClass = (char)m_charClass;
+    ui.m_wstrNickName = m_charName;
+    ui.m_wstrIP = PeerIp();
+    ui.m_usPort = 0;
+    ui.m_ucLevel = (unsigned char)m_charLevel;
+    // Phase 11: CalculatePvpUnitStat dispatch (GSUserFunction.cpp:11671).
+    FillRoomUserStat( ui.m_kGameStat, 0 /* RT_PVP */,
+                      req.m_RoomInfo.m_iPVPChannelClass );
+
+    const int slot = room->Enter( m_id, m_charUID, ui );
+    if( slot < 0 )
+    {
+        RoomManager::Get().Destroy( roomUID );
+        ack.m_iOK = P4_ERR_ROOM_46;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+    room->Opened();
+
+    ack.m_iOK = P4_NET_OK;
+    ack.m_RoomInfo = room->Info();
+    ack.m_vecSlot = room->SlotWireList();
+    ack.m_wstrCNIP = L"";
     KEvent out;
     out.SetData( PI_GS_USER, nullptr, EGS_CREATE_ROOM_ACK, ack );
     SendEvent( out );
-    fprintf( stderr, "[sess %llu] CREATE_ROOM rejected type=%d -> %d\n",
-             (unsigned long long)m_id, (int)req.m_RoomInfo.m_RoomType,
-             ack.m_iOK );
+
+    m_roomUID = roomUID;
+    m_roomSlot = slot;
+    FieldLeave();                   // Phase 6: room entry leaves the field
+    m_state = GS_S_ROOM;
+    fprintf( stderr, "[sess %llu] CREATE_ROOM RT_PVP ok room=%llu slot=%d\n",
+             (unsigned long long)m_id, (unsigned long long)roomUID, slot );
+    return;
 }
 
 // GSUserRoomCommon.cpp:260 EGS_CREATE_TUTORIAL_ROOM_REQ -- the solo-run
@@ -3523,18 +3797,37 @@ void Session::HandleCreateTutorialRoom( KEvent& ev )
 
     KEGS_CREATE_TUTORIAL_ROOM_ACK ack{};
 
-    // IsSinglePlayDungeon(dungeonID) gate (XSLDungeon.cpp:1164): the dungeon
-    // entry UI only offers DI_EL_FOREST_GATE_NORMAL (30040) for solo play.
+    // source switch: only RT_DUNGEON is accepted via this packet (default
+    // -> ERR_ROOM_00); inside the case IsSinglePlayDungeon(dungeonID)
+    // (XSLDungeon.cpp:1164) must hold -> ERR_ROOM_30 (the dungeon entry UI
+    // only offers DI_EL_FOREST_GATE_NORMAL (30040) for solo play).
     const int dungeonID = req.m_RoomInfo.m_iDungeonID;
-    if( dungeonID != 30040 && dungeonID != 30041 && dungeonID != 30042 &&
-        ( dungeonID < 39000 || dungeonID > 39999 ) )   // DI_TUTORIAL_* range
+    switch( req.m_RoomInfo.m_RoomType )
     {
-        ack.m_iOK = P4_ERR_ROOM_30;
-        KEvent out;
-        out.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_ACK, ack );
-        SendEvent( out );
-        fprintf( stderr, "[sess %llu] CREATE_TUTORIAL_ROOM dungeon=%d -> ERR_ROOM_30\n",
-                 (unsigned long long)m_id, dungeonID );
+    case 1:                             // RT_DUNGEON
+    {
+        if( dungeonID != 30040 && dungeonID != 30041 && dungeonID != 30042 &&
+            ( dungeonID < 39000 || dungeonID > 39999 ) )   // DI_TUTORIAL_*
+        {
+            ack.m_iOK = P4_ERR_ROOM_30;
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_ACK, ack );
+            SendEvent( out );
+            fprintf( stderr, "[sess %llu] CREATE_TUTORIAL_ROOM dungeon=%d -> ERR_ROOM_30\n",
+                     (unsigned long long)m_id, dungeonID );
+            return;
+        }
+        break;
+    }
+    default:
+        ack.m_iOK = P4_ERR_ROOM_00;
+        {
+            KEvent out;
+            out.SetData( PI_GS_USER, nullptr, EGS_CREATE_TUTORIAL_ROOM_ACK, ack );
+            SendEvent( out );
+        }
+        fprintf( stderr, "[sess %llu] CREATE_TUTORIAL_ROOM unsupported type=%d\n",
+                 (unsigned long long)m_id, (int)req.m_RoomInfo.m_RoomType );
         return;
     }
 
@@ -3637,8 +3930,16 @@ void Session::HandleJoinRoom( KEvent& ev )
 
     KEGS_JOIN_ROOM_ACK ack{};
     Room* room = RoomManager::Get().Find( (uint64_t)req.m_iRoomUID );
-    if( room == nullptr || m_roomUID != 0 )
+    if( room == nullptr )               // source: !GetRoomInfo -> ERR_ROOM_16
     {
+        ack.m_iOK = P4_ERR_ROOM_16;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_ACK, ack );
+        SendEvent( out );
+        return;
+    }
+    if( m_roomUID != 0 )                // already in a room (ours; mgr-side
+    {                                   // check in the original)
         ack.m_iOK = P4_ERR_ROOM_46;
         KEvent out;
         out.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_ACK, ack );
@@ -3655,6 +3956,15 @@ void Session::HandleJoinRoom( KEvent& ev )
         fprintf( stderr, "[sess %llu] JOIN_ROOM rejected: room list=%u viewer list=%u\n",
                  (unsigned long long)m_id,
                  room->Info().m_uiRoomListID, m_roomListID );
+        return;
+    }
+    // source switch: RT_DUNGEON via JOIN_ROOM -> ERR_ROOM_46 (party path)
+    if( room->Info().m_RoomType == 1 /* RT_DUNGEON */ )
+    {
+        ack.m_iOK = P4_ERR_ROOM_46;
+        KEvent out;
+        out.SetData( PI_GS_USER, nullptr, EGS_JOIN_ROOM_ACK, ack );
+        SendEvent( out );
         return;
     }
 
@@ -3795,6 +4105,10 @@ void Session::HandleLeaveRoom( KEvent& ev )
 // no auto-ready, so the testclient sends ready=true before GAME_START.
 void Session::HandleChangeReady( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "CHANGE_READY", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "CHANGE_READY", RS_WAIT ) )
         return;
 
@@ -3809,6 +4123,16 @@ void Session::HandleChangeReady( KEvent& ev )
         return;
     }
     ks.EndReading();
+
+    if( m_tradeUID != 0 )               // GSUserPvp.cpp: 거래 중 ·레디 변화
+    {
+        KEGS_CHANGE_READY_ACK ack32{};
+        ack32.m_iOK = P4_ERR_ROOM_32;   // ERR_ROOM_32: trade in progress
+        KEvent out32;
+        out32.SetData( PI_GS_USER, nullptr, EGS_CHANGE_READY_ACK, ack32 );
+        SendEvent( out32 );
+        return;
+    }
 
     Room* room = GetRoom();
     room->SetReady( m_id, req.m_bReady );
@@ -3830,6 +4154,10 @@ void Session::HandleChangeReady( KEvent& ev )
 // GSUserRoomCommon.cpp:1114 ERM_GAME_START_REQ (S_WAIT + host + all ready).
 void Session::HandleGameStart( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "STATE_CHANGE_GAME_START", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "GAME_START", RS_WAIT ) )
         return;
 
@@ -3920,6 +4248,10 @@ void Session::HandleGameStart( KEvent& ev )
 // GSUserRoomCommon.cpp:1259 EGS_GAME_LOADING_REQ (S_LOAD/S_PLAY gate).
 void Session::HandleGameLoading( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "GAME_LOADING", { GS_S_ROOM } ) )
+        return;
     Room* room = GetRoom();
     if( room == nullptr ||
         ( room->State() != RS_LOAD && room->State() != RS_PLAY ) )
@@ -4322,6 +4654,10 @@ void Session::HandleDungeonPlayInfoNot( KEvent& ev )
 // START_POS, uid issue + InsertSubStageNpcList (DungeonRoom.cpp:3400+).
 void Session::HandleStageLoad( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "DUNGEON_STAGE_LOAD", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "STAGE_LOAD", RS_PLAY ) )
         return;
 
@@ -4475,6 +4811,10 @@ void Session::HandleStageLoadComplete( KEvent& ev )
 // GSUserDungeon.cpp:184 EGS_DUNGEON_SUB_STAGE_OPEN_REQ -> ACK + OPEN_NOT.
 void Session::HandleSubStageOpen( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "DUNGEON_SUB_STAGE_OPEN", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "SUB_STAGE_OPEN", RS_PLAY ) )
         return;
 
@@ -4508,6 +4848,10 @@ void Session::HandleSubStageOpen( KEvent& ev )
 // GO_NEXT_ALL_NOT.
 void Session::HandleSubStageGoNext( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "DUNGEON_SUB_STAGE_GO_NEXT", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "SUB_STAGE_GO_NEXT", RS_PLAY ) )
         return;
 
@@ -4540,6 +4884,10 @@ void Session::HandleSubStageGoNext( KEvent& ev )
 // when everyone is loaded -> DungeonSubStageStartProcess: RESET + SUB_START_NOT.
 void Session::HandleSubStageLoadComplete( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "DUNGEON_SUB_STAGE_LOAD_COMPLETE", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "SUB_STAGE_LOAD_COMPLETE", RS_PLAY ) )
         return;
 
@@ -4578,6 +4926,10 @@ void Session::HandleSubStageLoadComplete( KEvent& ev )
 // the real dungeon script table (room.cpp Table()).
 void Session::HandleSubStageClear( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "DUNGEON_SUB_STAGE_CLEAR", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "SUB_STAGE_CLEAR", RS_PLAY ) )
         return;
 
@@ -4618,6 +4970,10 @@ void Session::HandleSubStageClear( KEvent& ev )
 // SendID -> client ClearDungeonGame).
 void Session::HandleKillAllNpcCheck( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "DUNGEON_KILLALLNPC_CHECK", { GS_S_ROOM } ) )
+        return;
     (void)ev;
     if( !RoomGate( "KILLALLNPC_CHECK", RS_PLAY ) )
         return;
@@ -4697,6 +5053,10 @@ void Session::HandleEndGame( KEvent& ev )
 // RESULT_NOT.
 void Session::HandleStateChangeResult( KEvent& ev )
 {
+    // VERIFY_STATE( (n, KGSFSM::S_...) ): wrong-state replies
+    // ERR_WRONG_STATE_00 (531) on this req's ACK (support_FSM.h)
+    if( !CheckState( "STATE_CHANGE_RESULT", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "STATE_CHANGE_RESULT", RS_RESULT ) )
         return;
 
@@ -9525,6 +9885,7 @@ static const RoomListTempl* FindRoomListTempl( unsigned int id )
     return nullptr;
 }
 static constexpr int P5_ERR_ROOM_16        = 67;   // room not found
+static constexpr int P5_ERR_ROOM_26        = 76;   // self ban (source BAN)
 static constexpr int P5_ERR_ROOM_30        = 80;   // bad channel class
 static constexpr int P5_ERR_ROOM_43        = 89;   // not a PVP room
 static constexpr int P5_ERR_ROOM_46        = 92;   // already in a room
@@ -9540,7 +9901,11 @@ static constexpr int P5_ERR_PARTY_26       = 225;  // not the party host
 static constexpr int P5_ERR_PARTY_32       = 231;  // host cannot ready up
 static constexpr int P5_ERR_PARTY_42       = 769;  // invitee busy
 static constexpr int P5_ERR_TRADE_00       = 257;  // cannot create trade
-static constexpr int P5_ERR_TRADE_06       = 263;  // not enough ED
+static constexpr int P5_ERR_TRADE_01       = 258;  // not in a trade (break)
+static constexpr int P5_ERR_TRADE_02       = 259;  // not in a trade (update)
+static constexpr int P5_ERR_TRADE_04       = 261;  // ED over max / negative
+static constexpr int P5_ERR_TRADE_06       = 263;  // not enough ED (ours)
+static constexpr int P5_ERR_TRADE_13       = 268;  // self trade target
 static constexpr int P5_NOT_TRADE_REPLY_01 = 275;  // already trading
 static constexpr int P5_NOT_TRADE_REPLY_02 = 276;  // trade declined
 static constexpr int P5_ERR_BATTLEFIELD_09 = 1021; // party of 1 cannot start
@@ -9913,7 +10278,7 @@ void Session::HandleChangePartyReady( KEvent& ev )
     PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
     KPacketOK ack{};
     if( me == nullptr )
-        ack.m_iOK = P5_ERR_PARTY_00;
+        ack.m_iOK = P5_ERR_PARTY_03;    // source: GetPartyUID()==0 -> PARTY_03
     else if( me->host )
         ack.m_iOK = P5_ERR_PARTY_32;
     else
@@ -9954,7 +10319,7 @@ void Session::HandleChangePartyDungeon( KEvent& ev )
     PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
     KPacketOK ack{};
     if( me == nullptr )
-        ack.m_iOK = P5_ERR_PARTY_00;
+        ack.m_iOK = P5_ERR_PARTY_03;    // source: GetPartyUID()==0 -> PARTY_03
     else if( !me->host )
         ack.m_iOK = P5_ERR_PARTY_26;
     else if( req.m_iDungeonID <= 0 )
@@ -10042,13 +10407,22 @@ void Session::PartyGameStartCommon( KEvent& ev, uint16_t ackID, bool fromQuick )
     Party* p = GetParty();
     if( p == nullptr )
     {
-        sendAck( P5_ERR_PARTY_00, 0, L"" );
+        // source GAME_START: GetPartyUID()==0 -> ERR_PARTY_03 (the quick
+        // start path keeps our older PARTY_00 -- no source handler)
+        sendAck( fromQuick ? P5_ERR_PARTY_00 : P5_ERR_PARTY_03, 0, L"" );
         return;
     }
     PartyMember* me = p->Find( m_charUID );
     if( me == nullptr || !me->host )
     {
         sendAck( P5_ERR_PARTY_26, 0, L"" );
+        return;
+    }
+    // source: party dungeon id must be set (else branch of the
+    // require-dungeon lookup) -> ERR_PARTY_22
+    if( !fromQuick && p->Info().m_iDungeonID <= 0 )
+    {
+        sendAck( P5_ERR_PARTY_22, 0, L"" );
         return;
     }
     if( p->JoinedCount() < 2 )
@@ -10276,7 +10650,7 @@ void Session::HandleChangePartyHost( KEvent& ev )
     KPacketOK ack{};
     PartyMember* t = ( p != nullptr ) ? p->Find( targetUID ) : nullptr;
     if( me == nullptr )
-        ack.m_iOK = P5_ERR_PARTY_00;
+        ack.m_iOK = P5_ERR_PARTY_03;    // source: GetPartyUID()==0 -> PARTY_03
     else if( !me->host )
         ack.m_iOK = P5_ERR_PARTY_26;
     else if( t == nullptr || t == me )
@@ -10319,11 +10693,13 @@ void Session::HandleBanPartyUser( KEvent& ev )
     KPacketOK ack{};
     PartyMember* t = ( p != nullptr ) ? p->Find( targetUID ) : nullptr;
     if( me == nullptr )
-        ack.m_iOK = P5_ERR_PARTY_00;
+        ack.m_iOK = P5_ERR_PARTY_03;    // source: GetPartyUID()==0 -> PARTY_03
     else if( !me->host )
         ack.m_iOK = P5_ERR_PARTY_26;
-    else if( t == nullptr || t == me )
-        ack.m_iOK = P5_ERR_PARTY_07;
+    else if( t == me )
+        ack.m_iOK = P5_ERR_ROOM_26;     // source: self ban -> ERR_ROOM_26
+    else if( t == nullptr )
+        ack.m_iOK = P5_ERR_PARTY_07;    // target lookup: manager layer
     else
         ack.m_iOK = P5_NET_OK;
     P5Send( this, EGS_PARTY_BAN_USER_ACK, ack );
@@ -10391,7 +10767,7 @@ void Session::HandleChangePartyGetItemType( KEvent& ev )
     Party* p = GetParty();
     PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
     KPacketOK ack{};
-    if( me == nullptr )          ack.m_iOK = P5_ERR_PARTY_00;
+    if( me == nullptr )          ack.m_iOK = P5_ERR_PARTY_03; // src uid0->03
     else if( !me->host )         ack.m_iOK = P5_ERR_PARTY_26;
     else { ack.m_iOK = P5_NET_OK; p->Info().m_cGetItemType = v; }
     P5Send( this, EGS_PARTY_CHANGE_GET_ITEM_TYPE_ACK, ack );
@@ -10415,7 +10791,7 @@ void Session::HandleChangePartyNumOfPer( KEvent& ev )
     PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
     KPacketOK ack{};
     if( p == nullptr )           ack.m_iOK = P5_ERR_PARTY_03;  // orig
-    else if( me == nullptr )     ack.m_iOK = P5_ERR_PARTY_00;
+    else if( me == nullptr )     ack.m_iOK = P5_ERR_PARTY_03; // src uid0->03
     else if( !me->host )         ack.m_iOK = P5_ERR_PARTY_26;
     else if( v < 1 || v > 4 )    ack.m_iOK = P5_ERR_PARTY_22;
     else { ack.m_iOK = P5_NET_OK; p->Info().m_MaxSlot = v; }
@@ -10440,7 +10816,7 @@ void Session::HandleChangePartyLimitLevel( KEvent& ev )
     PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
     KPacketOK ack{};
     if( p == nullptr )       ack.m_iOK = P5_ERR_PARTY_03;  // orig
-    else if( me == nullptr ) ack.m_iOK = P5_ERR_PARTY_00;
+    else if( me == nullptr ) ack.m_iOK = P5_ERR_PARTY_03; // src uid0->03
     else if( !me->host )     ack.m_iOK = P5_ERR_PARTY_26;
     else { ack.m_iOK = P5_NET_OK; p->limitLevel = v; }
     P5Send( this, EGS_PARTY_LIMIT_LEVEL_ACK, ack );
@@ -10464,7 +10840,7 @@ void Session::HandleChangePartyCheckMinLevel( KEvent& ev )
     PartyMember* me = ( p != nullptr ) ? p->Find( m_charUID ) : nullptr;
     KPacketOK ack{};
     if( p == nullptr )       ack.m_iOK = P5_ERR_PARTY_03;  // orig
-    else if( me == nullptr ) ack.m_iOK = P5_ERR_PARTY_00;
+    else if( me == nullptr ) ack.m_iOK = P5_ERR_PARTY_03; // src uid0->03
     else if( !me->host )     ack.m_iOK = P5_ERR_PARTY_26;
     // deviation: original also runs CheckPartyMinLevel against the dungeon
     // min level (ERR_CHANGE_PARTY_MIN_LEVEL_CHECK_FAILE) -- dungeon data
@@ -10524,9 +10900,15 @@ void Session::HandleRequestTrade( KEvent& ev )
     ks.EndReading();
 
     KEGS_REQUEST_TRADE_ACK ack{};
-    if( m_tradeUID != 0 || req.m_iUnitUID <= 0 || req.m_iUnitUID == m_charUID )
+    if( m_tradeUID != 0 || req.m_iUnitUID <= 0 )
     {
         ack.m_iOK = P5_ERR_TRADE_00;
+        P5Send( this, EGS_REQUEST_TRADE_ACK, ack );
+        return;
+    }
+    if( req.m_iUnitUID == m_charUID )   // source: self target -> ERR_TRADE_13
+    {
+        ack.m_iOK = P5_ERR_TRADE_13;
         P5Send( this, EGS_REQUEST_TRADE_ACK, ack );
         return;
     }
@@ -10677,7 +11059,9 @@ void Session::HandleUpdateTradeItem( KEvent& ev )
     KPacketOK ack{};
     if( t == nullptr || t->BySession( static_cast<int64_t>( m_id ) ) == nullptr )
     {
-        ack.m_iOK = P5_ERR_TRADE_00;
+        // source UPDATE_TRADE_ITEM: GetTradeUID()==0 -> ERR_TRADE_02
+        // (the ED variant uses ERR_TRADE_00 for the same condition)
+        ack.m_iOK = P5_ERR_TRADE_02;
         P5Send( this, EGS_UPDATE_TRADE_ITEM_ACK, ack );
         return;
     }
@@ -10713,21 +11097,28 @@ void Session::HandleUpdateTradeEd( KEvent& ev )
     std::lock_guard<std::recursive_mutex> lk( tm.Mutex() );
     TradeSession* t = ( m_tradeUID != 0 ) ? tm.Find( m_tradeUID ) : nullptr;
     KPacketOK ack{};
+    // GSUserTrade.cpp:722 -- offer over UI_MAX_TRADE_ED (700000000, Enum.h:52)
+    if( static_cast<int64_t>( req.m_iED ) > 700000000 )
+    {
+        ack.m_iOK = P5_ERR_TRADE_04;
+        P5Send( this, EGS_UPDATE_TRADE_ED_ACK, ack );
+        return;
+    }
     if( t == nullptr || t->BySession( static_cast<int64_t>( m_id ) ) == nullptr )
     {
         ack.m_iOK = P5_ERR_TRADE_00;
         P5Send( this, EGS_UPDATE_TRADE_ED_ACK, ack );
         return;
     }
-    // ED gate (GSUserTrade.cpp:560): 0 <= offer <= own balance
+    // ED gate (GSUserTrade.cpp:560): 0 <= offer <= own balance -> ERR_TRADE_04
     UnitDB::UnitRow row{};
     if( req.m_iED < 0 || m_unitDB == nullptr ||
         !m_unitDB->GetUnit( m_charUID, m_accountUid, row ) ||
         static_cast<int64_t>( req.m_iED ) > row.ed )
     {
-        ack.m_iOK = P5_ERR_TRADE_06;
+        ack.m_iOK = P5_ERR_TRADE_04;
         P5Send( this, EGS_UPDATE_TRADE_ED_ACK, ack );
-        fprintf( stderr, "[sess %llu] UPDATE_TRADE_ED %d > %lld -> ERR_TRADE_06\n",
+        fprintf( stderr, "[sess %llu] UPDATE_TRADE_ED %d > %lld -> ERR_TRADE_04\n",
                  (unsigned long long)m_id, req.m_iED, (long long)row.ed );
         return;
     }
@@ -10885,6 +11276,12 @@ void Session::HandleBreakTrade( KEvent& ev )
     ks.EndReading();
 
     KPacketOK ack{};
+    if( m_tradeUID == 0 )               // GSUserTrade.cpp: GetTradeUID()==0
+    {
+        ack.m_iOK = P5_ERR_TRADE_01;    // ERR_TRADE_01: not in a trade
+        P5Send( this, EGS_BREAK_TRADE_ACK, ack );
+        return;
+    }
     ack.m_iOK = P5_NET_OK;
     P5Send( this, EGS_BREAK_TRADE_ACK, ack );
     DoBreakTrade( req.m_iReason, true );
@@ -10916,7 +11313,8 @@ void Session::HandleRoomList( KEvent& ev )
 
     if( m_roomListID == 0 )
     {
-        // original: GetRoomInfoPage skipped -> default ACK (0 pages)
+        // source: GetRoomInfoPage(listID==0, ...) == false -> ERR_UNKNOWN
+        ack.m_iOK = 1;                  // ERR_UNKNOWN
         P5Send( this, EGS_ROOM_LIST_ACK, ack );
         fprintf( stderr, "[sess %llu] ROOM_LIST: no channel list selected\n",
                  (unsigned long long)m_id );
