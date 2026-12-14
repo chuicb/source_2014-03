@@ -2203,11 +2203,11 @@ void Session::HandleCurrentTime( KEvent& ev )
 void Session::HandleGetServerSetData( KEvent& ev )
 {
     (void)ev;
-    // Client sends this immediately after entering X2StateServerSelect, so
-    // SERVER_SELECT must be accepted (original gate: LOGINED|FIELD_MAP --
-    // observed behaviour overrides the note in PORTING.md).
+    // original gate LOGINED|FIELD_MAP (GSUserSession.cpp:2086): the entry
+    // chain sends this BEFORE STATE_CHANGE_SERVER_SELECT (while LOGINED) --
+    // SERVER_SELECT is not accepted (testclient reordered to match).
     if( !CheckState( "GET_SERVER_SET_DATA",
-                     { GS_S_LOGINED, GS_S_SERVER_SELECT, GS_S_FIELD_MAP } ) )
+                     { GS_S_LOGINED, GS_S_FIELD_MAP } ) )
         return;
 
     KEGS_GET_SERVER_SET_DATA_ACK ack{};
@@ -2557,7 +2557,9 @@ void Session::HandleDisconnectForChannelChange( KEvent& ev )
 void Session::HandleMyUnitList( KEvent& ev )
 {
     (void)ev;
-    if( !CheckState( "MY_UNIT_LIST", { GS_S_SERVER_SELECT, GS_S_CHECK_SECOND_PW } ) )
+    // original gate (GSUserGameCommon.cpp:105): SERVER_SELECT only --
+    // CHECK_SECOND_PW is never entered (no assignment point in our FSM).
+    if( !CheckState( "MY_UNIT_LIST", { GS_S_SERVER_SELECT } ) )
         return;
     if( m_unitDB == nullptr )
     {
@@ -3407,11 +3409,11 @@ void Session::FieldSyncRelay( KEvent& ev )
 // for ERM_JOIN_FIELD_ACK from the field thread first -- PORTING.md).
 void Session::HandleFieldLoadingComplete( KEvent& ev )
 {
-    // GS_S_ROOM added: after LEAVE_ROOM the GS keeps S_ROOM until the
-    // client's field chain completes (HandleLeaveRoom comment; the original
-    // EGS_FIELD_LOADING_COMPLETE gate accepts S_ROOM as well).
+    // original gate (GSUserField.cpp:395, both ifdef branches):
+    // SERVER_SELECT|FIELD_MAP only -- no S_ROOM; every flow runs
+    // STATE_CHANGE_FIELD (-> S_FIELD_MAP) before this packet.
     if( !CheckState( "FIELD_LOADING_COMPLETE",
-                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP, GS_S_ROOM } ) )
+                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP } ) )
         return;
 
     KSerializer ks;
@@ -3577,8 +3579,8 @@ void Session::SendToRoomPeers( KEvent& ev, bool includeSelf )
 // ERR_ROOM_47; PVP/square/trade rooms are Phase-4 out of scope).
 void Session::HandleCreateRoom( KEvent& ev )
 {
-    if( !CheckState( "CREATE_ROOM",
-                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP, GS_S_ROOM } ) )
+    // original gate (GSUserRoomCommon.cpp:51): FIELD_MAP only.
+    if( !CheckState( "CREATE_ROOM", { GS_S_FIELD_MAP } ) )
         return;
 
     KSerializer ks;
@@ -3617,13 +3619,6 @@ void Session::HandleCreateRoom( KEvent& ev )
     {
     case 0:                             // RT_PVP (XSLRoom.h:15)
     {
-        // original VERIFY_STATE( S_FIELD_MAP ) -- strict gate
-        if( m_state != GS_S_FIELD_MAP )
-        {
-            fprintf( stderr, "[sess %llu] CREATE_ROOM RT_PVP wrong state %d\n",
-                     (unsigned long long)m_id, m_state );
-            return;
-        }
         // GetPVPChannelClass + PCC_NONE check (ERR_ROOM_30)
         if( req.m_RoomInfo.m_iPVPChannelClass == -1 /* PCC_NONE */ )
         {
@@ -3912,8 +3907,8 @@ void Session::HandleCreateTutorialRoom( KEvent& ev )
 // solo room -- kept for the multi-slot test).
 void Session::HandleJoinRoom( KEvent& ev )
 {
-    if( !CheckState( "JOIN_ROOM",
-                     { GS_S_SERVER_SELECT, GS_S_FIELD_MAP, GS_S_ROOM } ) )
+    // original gate (GSUserRoomCommon.cpp:449): FIELD_MAP only.
+    if( !CheckState( "JOIN_ROOM", { GS_S_FIELD_MAP } ) )
         return;
 
     KSerializer ks;
@@ -4095,9 +4090,14 @@ void Session::HandleLeaveRoom( KEvent& ev )
     m_tempItems.clear();
     m_tempNextUID = 0;
     m_itemTally.clear();
-    // GS stays in S_ROOM until the client's STATE_CHANGE_FIELD (the original
-    // FSM keeps S_ROOM here too; FIELD gate accepts ROOM).
-    fprintf( stderr, "[sess %llu] LEAVE_ROOM reason=%d\n",
+    // original FSM: ERM_LEAVE_ROOM_ACK (GSUserRoomCommon.cpp:907, verified
+    // in S_ROOM) runs the leave-success path -> StateTransition
+    // I_TO_FIELD_MAP (GSUserField.cpp:681) -- the FIELD_LOADING gate
+    // {SERVER_SELECT, FIELD_MAP} rejects S_ROOM, so the session must land
+    // in S_FIELD_MAP here (in-process collapse folds the ERM round-trip
+    // into this handler).
+    m_state = GS_S_FIELD_MAP;
+    fprintf( stderr, "[sess %llu] LEAVE_ROOM reason=%d (FSM -> FIELD_MAP)\n",
              (unsigned long long)m_id, req.m_iReason );
 }
 
@@ -4775,6 +4775,10 @@ void Session::HandleStageLoad( KEvent& ev )
 // LOAD_COMPLETE_NOT + STAGE_START_NOT.
 void Session::HandleStageLoadComplete( KEvent& ev )
 {
+    // original _VERIFY_STATE_REPEAT_FILTER (GSUserDungeon.cpp:111): session
+    // state S_ROOM answers ERR_WRONG_STATE_00 before the room-state gate.
+    if( !CheckState( "STAGE_LOAD_COMPLETE", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "STAGE_LOAD_COMPLETE", RS_PLAY ) )
         return;
 
@@ -5007,6 +5011,10 @@ void Session::HandleKillAllNpcCheck( KEvent& ev )
 // EndPlay: PLAY -> RESULT + END_GAME_NOT + RESULT_DATA_NOT.
 void Session::HandleEndGame( KEvent& ev )
 {
+    // original _VERIFY_STATE_REPEAT_FILTER (GSUserRoomCommon): session
+    // state S_ROOM answers ERR_WRONG_STATE_00 before the room-state gate.
+    if( !CheckState( "END_GAME", { GS_S_ROOM } ) )
+        return;
     if( !RoomGate( "END_GAME", RS_PLAY ) )
         return;
 
@@ -9958,7 +9966,9 @@ static void P5FillPartyUids( Party* p, std::vector<UidType>& out )
 // + EPM_PARTY_INVITE_REQ; the candidate becomes a member only on RR_ACCEPT).
 void Session::HandleInviteParty( KEvent& ev )
 {
-    if( !CheckState( "INVITE_PARTY", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
+    // original gate (GSUserParty.cpp:768 -- the compiled definition;
+    // GSUserNewParty.cpp's FIELD_MAP|ROOM is not in the vcxproj).
+    if( !CheckState( "INVITE_PARTY", { GS_S_FIELD_MAP } ) )
         return;
 
     KSerializer ks;
@@ -10346,7 +10356,9 @@ void Session::HandleChangePartyDungeon( KEvent& ev )
 // OPINION_CHECK broadcast; every accept opens the room (below).
 void Session::PartyGameStartCommon( KEvent& ev, uint16_t ackID, bool fromQuick )
 {
-    if( !CheckState( "PARTY_GAME_START", { GS_S_SERVER_SELECT, GS_S_FIELD_MAP } ) )
+    // original gate (FIELD_MAP|ROOM): host starts from the field or from
+    // an open room lobby -- SERVER_SELECT is not accepted.
+    if( !CheckState( "PARTY_GAME_START", { GS_S_FIELD_MAP, GS_S_ROOM } ) )
         return;
 
     KSerializer ks;

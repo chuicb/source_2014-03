@@ -273,13 +273,37 @@ def source_handlers():
                     r'SET_ERROR\(\s*(?:NetError::)?(\w+)\s*\)', body):
                 if sm.group(1) not in seterr:
                     seterr.append(sm.group(1))
+            # every VERIFY_STATE* gate form: bare VERIFY_STATE(...),
+            # VERIFY_STATE_{REPEAT,WARN}[_WARN]_FILTER, VERIFY_STATE_ACK
+            # (the GSUserField #else branch), and the leading-underscore
+            # _VERIFY_STATE_REPEAT_FILTER(cerr, ...) variant (15 sites in
+            # Dungeon/Guild/RoomCommon).  The lookbehind rejects the
+            # guild-only REMOVE_VERIFY_STATE* gate-removal macro.
+            st_re = re.compile(r'(?<![A-Za-z0-9_])_?VERIFY_STATE\w*')
+            states = None
+            for sm in st_re.finditer(body):
+                g = re.search(r'\(\s*\d+\s*,([^)]*)\)',
+                              body[sm.end():sm.end() + 300])
+                if not g:
+                    continue
+                toks = set()
+                for t in g.group(1).split(','):
+                    t = t.strip().split('::')[-1]
+                    t = re.sub(r'^S_', '', t)
+                    if t:
+                        toks.add(t)
+                if toks:
+                    states = (states or set()) | toks
             rec = {
                 'direct': direct,
                 'indirect': 'NetError::GetLastError' in body,
                 'seterr': seterr,
-                'state': bool(re.search(
-                    r'\bVERIFY_STATE(?:_REPEAT|_WARN_REPEAT|_WARN)?'
-                    r'_FILTER\b|\bVERIFY_STATE\b', body)),
+                'state': bool(st_re.search(body)),
+                # session-state set the original gate accepts (normalized:
+                # no S_ prefix).  Duplicate guarded definitions: last wins
+                # -- vcxproj compile truth (e.g. INVITE_PARTY lives in
+                # GSUserParty.cpp only; GSUserNewParty.cpp is not built).
+                'states': frozenset(states) if states else None,
                 # pure forwarder: real gates live in the room-side ERM
                 # handler (single-process collapse puts them in ours)
                 'relay': (not direct and 'SendToCnRoom' in body),
@@ -483,16 +507,36 @@ def our_handlers():
                 take(consts[arg])
         for sm in re.finditer(r'(?<!m_)\biOK\s*=\s*(\d+)', full):
             take(sm.group(1))
+        # gate-set axis (STATE v2): the session-state set(s) our
+        # CheckState calls accept (normalized, no GS_S_ prefix).  A
+        # CheckState guarded by `ev.m_usEventID == EGS_OTHER_REQ &&`
+        # (HandleChannelList's entry-point split) does not apply to this
+        # req and is skipped.
+        our_sets = set()
+        for sm in re.finditer(r'CheckState\(\s*"[^"]+"\s*,\s*\{([^}]*)\}',
+                              full):
+            pre = full[max(0, sm.start() - 160):sm.start()]
+            gm = re.search(r'm_usEventID\s*==\s*(EGS_\w+)', pre)
+            if gm and gm.group(1) != req:
+                continue
+            toks = set()
+            for t in sm.group(1).split(','):
+                t = re.sub(r'^GS_S_', '', t.strip())
+                if t:
+                    toks.add(t)
+            if toks:
+                our_sets |= toks
         out[req] = {
             'codes': codes,
             'state': bool(re.search(
                 r'\bm_state\s*!=|requireState|CheckState\s*\(|RoomGate\s*\(',
                 full)),
+            'states': frozenset(our_sets) if our_sets else None,
             'via': via,
         }
     for req in stubbed:
         out.setdefault(req, {'codes': [0], 'state': False, 'via': [],
-                             'stub': True})
+                             'states': None, 'stub': True})
         out[req]['stub'] = True
     return out
 
@@ -505,7 +549,8 @@ def main():
     ours = our_handlers()
 
     counts = {'OK': 0, 'EXTRA': 0, 'MISSING': 0, 'ORDER': 0, 'STATE': 0,
-              'STUB': 0, 'NO-SOURCE': 0, 'NO-OURS': 0, 'UNKNOWN': 0}
+              'SET': 0, 'STUB': 0, 'NO-SOURCE': 0, 'NO-OURS': 0,
+              'UNKNOWN': 0}
     problems = []
 
     def sym(n):
@@ -568,6 +613,19 @@ def main():
                      if (req, x) in TRIAGED_EXTRA]
         state_miss = state_gate and 'ERR_WRONG_STATE_00' not in our_syms
 
+        # gate-set axis (STATE v2): both sides gate -> the accepted
+        # state sets must match the original exactly; we gate where the
+        # source has no gate -> unsourced 531s.  Source-gates-but-we-
+        # don't is owned by the STATE axis above (no 531 in our codes).
+        set_bad = None
+        sst, ost = s.get('states'), o.get('states')
+        if ost and sst is None:
+            set_bad = ('SET extra gate ours=%s src=none'
+                       % sorted(ost))
+        elif sst and ost and sst != ost:
+            set_bad = 'SET mismatch src=%s ours=%s' % (
+                sorted(sst), sorted(ost))
+
         # gate-order smell: first-appearance sequence of shared codes
         # (the framework's wrong-state reply is positionless: our CheckState
         # body is appended after the handler, so exclude it from ordering)
@@ -608,12 +666,15 @@ def main():
             notes.append('STATE no ERR_WRONG_STATE_00 ack'
                          ' (original VERIFY_STATE* sends it; ours: %s)' %
                          ('state-check' if o['state'] else 'no check'))
+        if set_bad:
+            counts['SET'] += 1
+            notes.append(set_bad)
         if order_bad:
             counts['ORDER'] += 1
             notes.append('ORDER ours=%s src=%s' % (our_seq, src_seq))
 
         serious = (bool(unknown) or bool(extra_strict) or bool(missing)
-                   or state_miss or order_bad)
+                   or state_miss or order_bad or bool(set_bad))
         soft_pref = ('EXTRA(triaged', 'EXTRA(delegated', 'EXTRA(unknown',
                      'MISSING(triaged', 'NO-SOURCE', 'STUB', 'note:')
         if notes:
@@ -628,11 +689,12 @@ def main():
     for p in problems:
         print(p)
     print('behavior: OK=%(OK)d EXTRA=%(EXTRA)d MISSING=%(MISSING)d '
-          'ORDER=%(ORDER)d STATE=%(STATE)d STUB=%(STUB)d '
+          'ORDER=%(ORDER)d STATE=%(STATE)d SET=%(SET)d STUB=%(STUB)d '
           'NO-SOURCE=%(NO-SOURCE)d NO-OURS=%(NO-OURS)d '
           'UNKNOWN=%(UNKNOWN)d' % counts)
     bad = (counts['EXTRA'] + counts['MISSING'] + counts['UNKNOWN'] +
-           counts['ORDER'] + counts['STATE'] + counts['NO-SOURCE'])
+           counts['ORDER'] + counts['STATE'] + counts['SET'] +
+           counts['NO-SOURCE'])
     print('--- %d source handlers, %d our handlers, %d bad'
           % (len(src), len([v for v in ours.values() if not v.get('stub')]),
              bad))

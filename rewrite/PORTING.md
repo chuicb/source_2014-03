@@ -161,9 +161,10 @@ in `GSUserSession.cpp` / `GSUserGameCommon.cpp` / `GSUserField.cpp` /
 ```
 connect → verify → (FSM auto-hops UID_UPDATED→LOGINED in-process)
 → [UDP XPT echo: REQ17/ACK18 on --udp-port]
-→ STATE_CHANGE_SERVER_SELECT (gate LOGINED|FIELD_MAP|ROOM)
+→ GET_SERVER_SET_DATA (gate LOGINED|FIELD_MAP — sent while still LOGINED,
+  before server-select; 1 group, id=1, "솔레스", UCL_FREE)
+→ STATE_CHANGE_SERVER_SELECT (gate LOGINED|FIELD_MAP|ROOM) → FSM SERVER_SELECT
 → CURRENT_TIME (no gate)                      [format "%Y-%m-%d %H:%M:%S"]
-→ GET_SERVER_SET_DATA (1 group, id=1, "솔레스", UCL_FREE)
 → SELECT_SERVER_SET (gate SERVER_SELECT)      [blocked authLevel -2..-9 → 1365]
 → MY_UNIT (slot=5, DB rows, gate SERVER_SELECT)
 → CREATE_UNIT (gate SERVER_SELECT; class 1..8; nick 2..12 ACP-bytes)
@@ -176,7 +177,9 @@ connect → verify → (FSM auto-hops UID_UPDATED→LOGINED in-process)
 FSM states mirror `GSFSMState_def.h` (ZERO..ROOM); transitions implemented:
 `INIT→UID_UPDATED` (VERIFY ok, in-process ELG_REGISTER_USER_ACK), auto
 `UID_UPDATED→LOGINED`, `SERVER_SELECT→FIELD_MAP` (loading complete),
-`→SERVER_SELECT` (state-change-from-field), deselect on
+`→SERVER_SELECT` (state-change-from-field), `ROOM→FIELD_MAP` (leave-room
+success: the original runs it on `ERM_LEAVE_ROOM_ACK`, GSUserField.cpp:681
+— folded into our synchronous LEAVE_ROOM handler), deselect on
 `DISCONNECT_FOR_SERVER_SELECT`.
 
 UDP echo (`server/udpecho.*`): `[17][int64 uid][u32 internalIP][u16 port]` →
@@ -185,9 +188,12 @@ sender — matches `KTDNUDP.cpp:1914` + `LBSUdpEcho.cpp:241` field semantics.
 
 ### Deviations
 
-1. **GET_SERVER_SET_DATA gate includes `SERVER_SELECT`** — the note in the
-   research (LOGINED|FIELD_MAP) contradicts observed client behaviour: the
-   packet arrives right after entering server-select. Observed behaviour wins.
+1. **GET_SERVER_SET_DATA gate is exactly `LOGINED|FIELD_MAP`**
+   (GSUserSession.cpp:2086) — superseded 2026-12-13 by the STATE-v2 axis:
+   the original client sends the packet *before*
+   `STATE_CHANGE_SERVER_SELECT` (while still LOGINED), so our entry chain
+   was reordered (testclient: GET_SERVER_SET_DATA now precedes the
+   state-change) instead of widening the gate with `SERVER_SELECT`.
 2. **Nick length is UTF-16→ACP byte approximation** (ASCII=1, else 2) — the
    original uses `WideCharToMultiByte(CP_ACP)` with the TW codepage (Big5);
    no CP_ACP on Linux. Invalid-mark check uses the same approximation.

@@ -533,9 +533,27 @@ static void Test_EntryChain_ToVillage()
     // --- UDP XPT port check comes first in the real client (async) ---
     Test_UdpXpt_Echo();
 
+    // --- GET_SERVER_SET_DATA (BEFORE server-select: the original gate is
+    // LOGINED|FIELD_MAP -- GSUserSession.cpp:2086 -- so the packet goes
+    // out while still LOGINED, before StateTransition(I_TO_SERVER_SELECT)) ---
+    KEvent ev;
+    ok = SendSimple( fd, spi, EGS_GET_SERVER_SET_DATA_REQ );
+    ok = ok && RecvEvent( fd, spi, ev ) && ev.m_usEventID == EGS_GET_SERVER_SET_DATA_ACK;
+    if( ok )
+    {
+        KSerializer ks;
+        ks.BeginReading( &ev.m_kbuff );
+        KEGS_GET_SERVER_SET_DATA_ACK gack;
+        ks.Get( gack );
+        ks.EndReading();
+        CHECK( gack.m_iOK == 0 && gack.m_ServerSetList.size() == 1 &&
+               gack.m_ServerSetList[0].serverSetID == 1,
+               "GET_SERVER_SET_DATA: 1 set (id=1)" );
+    }
+    else CHECK( false, "GET_SERVER_SET_DATA ACK" );
+
     // --- STATE_CHANGE_SERVER_SELECT ---
     ok = SendSimple( fd, spi, EGS_STATE_CHANGE_SERVER_SELECT_REQ );
-    KEvent ev;
     ok = ok && RecvEvent( fd, spi, ev ) &&
          ev.m_usEventID == EGS_STATE_CHANGE_SERVER_SELECT_ACK;
     CHECK( ok, "STATE_CHANGE_SERVER_SELECT ACK" );
@@ -555,22 +573,6 @@ static void Test_EntryChain_ToVillage()
         printf( "    (time='%ls')\n", ack.m_wstrCurrentTime.c_str() );
     }
     else CHECK( false, "CURRENT_TIME ACK" );
-
-    // --- GET_SERVER_SET_DATA ---
-    ok = SendSimple( fd, spi, EGS_GET_SERVER_SET_DATA_REQ );
-    ok = ok && RecvEvent( fd, spi, ev ) && ev.m_usEventID == EGS_GET_SERVER_SET_DATA_ACK;
-    if( ok )
-    {
-        KSerializer ks;
-        ks.BeginReading( &ev.m_kbuff );
-        KEGS_GET_SERVER_SET_DATA_ACK ack;
-        ks.Get( ack );
-        ks.EndReading();
-        CHECK( ack.m_iOK == 0 && ack.m_ServerSetList.size() == 1 &&
-               ack.m_ServerSetList[0].serverSetID == 1,
-               "GET_SERVER_SET_DATA: 1 set (id=1)" );
-    }
-    else CHECK( false, "GET_SERVER_SET_DATA ACK" );
 
     // --- SELECT_SERVER_SET ---
     {

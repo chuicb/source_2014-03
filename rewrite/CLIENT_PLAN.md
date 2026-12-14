@@ -233,6 +233,29 @@ run) — the protocol and state machine are the contract; art is data.
   green, wire.ts clean. Note: repeat runs against one long-lived server
   advance the Phase22 lottery stream (P12 socket-roll golden can flip);
   fresh-server single runs are unaffected (8/8).
+- A1 behavior layer STATE v2 (fourth axis, 2026-12-13): `state_set`
+  comparison — the source gate's parsed session-state set (normalized)
+  must equal our `CheckState` set, per req, on top of the 531 axis.
+  Tool fixes: source `state` regex now catches the leading-underscore
+  `_VERIFY_STATE_REPEAT_FILTER(cerr,…)` and `VERIFY_STATE_ACK` forms
+  (was a blind spot); both sides expose a `states` set (source dup
+  defs last-wins = vcxproj truth; our event-ID-guarded conditional
+  gates, e.g. HandleChannelList's entry-point split); classify gained
+  a `SET` counter. 10 bad found and fixed from source text: 8 set
+  mismatches (CREATE_ROOM/JOIN_ROOM → FIELD_MAP only; FIELD_LOADING →
+  SERVER_SELECT|FIELD_MAP, the "original accepts S_ROOM" comment was
+  disproven; GET_SERVER_SET_DATA → LOGINED|FIELD_MAP with the testclient
+  entry chain reordered to send it before STATE_CHANGE_SERVER_SELECT;
+  INVITE_PARTY → FIELD_MAP per GSUserParty.cpp; MY_UNIT drops the dead
+  CHECK_SECOND_PW; PARTY_GAME_START/QUICK_START → FIELD_MAP|ROOM) and
+  2 missing gates (END_GAME / DUNGEON_STAGE_LOAD_COMPLETE gained
+  `CheckState({GS_S_ROOM})` before RoomGate). Narrowing FIELD_LOADING
+  exposed a real FSM hole: after LEAVE_ROOM the session stayed in
+  S_ROOM (SCF does not transition; FLC refused; inventory/tutorial
+  chained) — fixed by folding the original's ERM_LEAVE_ROOM_ACK
+  `I_TO_FIELD_MAP` (GSUserField.cpp:681) into HandleLeaveRoom. Final:
+  `a1_behavior` exit 0 with `STATE=0 SET=0`, audit 348/0, testclient
+  0 FAIL, tsc + full client suite green.
 - A1 dispatch-gap run: 278 client AddServerPacket expectations vs our
   switches -> 222 unhandled REQs; shipped 61 unblocking stub-ACKs
   (51 KPacketOK + 10 exe-verified layouts, `server/wire8.*` +
