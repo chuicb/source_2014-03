@@ -130,7 +130,55 @@ GetDashJumpSpeed() = m_AdditionalDashJumpPower.GetResultValue();
 
 ## 4. 待辦
 
-- [ ] `ProcessCanPushUnit / CheckPassUnit` 函式體。
-- [ ] 水中參數（buoyancy/resistance）實際公式與 `m_fWaterHeight` 來源（linemap 水域欄位）。
-- [ ] `bDisableGravity` 的 script 觸發點。
-- [ ] NPC 側 PhysicProcess（X2GUNPC 是否共用）。
+- [x] `ProcessCanPushUnit / CheckPassUnit` 函式體 —— 已解，見 §5.1。
+- [x] 水中參數（buoyancy/resistance）公式與 `m_fWaterHeight` 來源 —— 已解，見 §5.2。
+- [x] `bDisableGravity` 的 script 觸發點 —— 已解，見 §5.3。
+- [ ] NPC 側 PhysicProcess —— **各自 override**（X2GUNPC::PhysicProcess :23787 獨立實現，非共用），細讀仍待。
+
+## 5. 推擠/穿越、水域、重力開關（原待辦）
+
+### 5.1 `ProcessCanPushUnit` / `CheckPassUnit`（X2GUUser.cpp:33347/:33540/:33602）
+```
+ProcessCanPushUnit(other, vMyUnitMinMaxY={yMin,yMax}, OUT vMyPos, iDirection)：
+  ① Y 重疊：other 的 [y, y+height] 與我的 [Min,Max] 有交集
+  ② 水平接近：dist²(把 other 拉到我的 Y 平面) < ((w1+w2)/2)²
+  ③ 推開：iDirection==1/2 沿 dirVector 推 —— 間隙 = min(halfSumWidth−dist, fMarginMax)
+     快速攻擊例外（nowSpeed/passiveSpeed.x > MAGIC_SPEED_BOUND=800）：
+       fMarginMax = MAGIC_DEFALUT_UNIT_DISPLACE(15) × (myWidth/MAGIC_DEFAULT_UNIT_WIDTH=100)
+       上限 MAGIC_MAX_UNIT_DISPLACE=25（X2GUNPC.h:18-19；Raven Power Assault 推太遠修正）
+CheckPassUnit(other, IN/OUT vPos)（防穿越）：
+  若 other 仍在移動方向前方（dot < 0）且我移動投影距離 ≥ 到 other 的投影距離、
+  且碰撞 Y 範圍重疊 → 擋下：vPos = 原位、nowSpeed.x = 0（:20118-20122）
+  （非本機建置 return true 由呼叫端回滾；舊名 ProcessCanPassUnit）
+NPC 版：CX2GUNPC::ProcessCanPushUnit（X2GUNPC.cpp:30038，僅 3 參）
+呼叫點：PhysicProcess 單位互動步（user :20068-20139、NPC :24407）
+```
+
+### 5.2 水域公式（linemap → PhysicProcess）
+```
+LineData 欄位（KTDGLineMap.h:354-356，linemap lua 解析 KTDGLineMap.cpp:270-275）：
+  IS_UNDERWATER → m_bUnderWater（預設 false）
+  UNDERWATER_HEIGHT → m_fWaterHeight（世界絕對 Y，預設 0）
+  UNDERWATER_BUOYANCY → m_fBuoyancy（預設 0.6）
+  UNDERWATER_RESISTANCE → m_fResistance（預設 0.8）
+  UNDERWATER_ANIMSPEED → m_fAnimSpeed（0.9）、UNDERWATER_VARIANCEOXYEN → 氧氣（−1）
+套用（X2GUUser::PhysicProcess :19848-19930；NPC 同型 X2GUNPC:24093-24160）：
+  條件：m_bUnderWater && GetPos().y ≤ m_fWaterHeight
+  重力（Y）：fBuoyancy = m_fBuoyancy（否則 1.0）
+    nowSpeed.y −= fGAccel × dt × fBuoyancy；鉗制到 fMaxGSpeed × fBuoyancy
+    再 −= fDownAccel × dt（此項不乘浮力）；同鉗制
+  水平（X）：fSlowFactor ×= m_fResistance → position += dir × nowSpeed.x × fSlowFactor × dt
+  水面判定另見 :17113（頭頂過水面 → 水下狀態/特效 EffectSet_UnderWater_Change :1123）
+```
+
+### 5.3 重力開關（雙旗標）
+```
+m_bDisableGravity      —— C++ 硬編碼，技能狀態進出時 set（X2GUAdd.cpp:3911、
+                          X2GUAra.cpp:6678/7085/7819…、X2GUArme_VioletMage.cpp:5905…）
+m_bDisableGravityInScript —— lua 窗口：CommonStateStartFuture 解析
+  DISABLE_GRAVITY_TIME_START/END（:13562-13564 → m_vDisableGravityInScriptTime）
+  Future 每幀：animTime ∈ [start, end) → true 否則 false（:14736-14743）
+套用（PhysicProcess :19862-19896）：
+  !bLandConnect && !m_bDisableGravity && !m_bDisableGravityInScript && !m_bRidingMachine
+    → 套重力；else → nowSpeed.y = 0（懸停）
+```

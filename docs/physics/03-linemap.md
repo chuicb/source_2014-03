@@ -102,6 +102,6 @@ g_pLineMap:AddLine_LUA({
 
 - [ ] `TRIGGER_*` 結構與觸發流程逐欄位。
 - [ ] `LineAnimData / LineGroup` 與 `ReBuildLineGroup()`。
-- [ ] 水域（UnderWater）套用到 PhysicProcess 浮力的完整公式。
+- [x] 水域（UnderWater）套用到 PhysicProcess 浮力的完整公式 —— 已解，見 physics/02 §5.2（UNDERWATER_* 五欄位 + buoyancy×重力/terminal、resistance×水平）。
 - [ ] `GetLandPosition` 的 fallback 順序在原始碼逐行核對。
 - [ ] 全部 1,123 個 linemap 的欄位使用頻率普查（哪些欄位真的被用到）。
