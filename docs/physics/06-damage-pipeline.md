@@ -273,13 +273,13 @@ HIT_ADD_HP_PERCENT
 ---
 
 ## 7. TODO（本節未完）
-- [ ] DamageReact 8960–9440 細節：critical 倍率分支全文、HIT_ADD_MP/TECH_POINT、
-      傷害數字種類（一般/爆擊/反擊）。（×2 條件已解 = Double Attack，見 §3.2 表）
+- [x] DamageReact 8960–9440 細節 —— 已解，見 §10（critical 分支、HIT_ADD_MP、
+      TECH_POINT、傷害數字紅/黃）。×2 = Double Attack 見 §3.2 表。
 - [ ] DamageReact 9600–9930 收尾：受擊特效/音效/extra damage 套用順序。
 - [x] `CalcHitDodgePercent` 閃避公式 —— 已解，見 §2 末（命中−閃避、反擊窗必中、
       SRO_HIT_DODGE 擲骰、miss → RT_NO_DAMAGE + 逆轉公會技）。
 - [ ] `UnitToUnit` :1260–1594 完整碰撞迭代（含 `CollisionDataCheckFromUnitToUnit` :3256）。
-- [ ] `CalcLevelFactorForFinalDamage` / `CalcExtraAttackPower` / `GetItemAttackPower`。
+- [x] `CalcLevelFactorForFinalDamage` / `CalcExtraAttackPower` / `GetItemAttackPower` —— 已解，見 §9。
 - [ ] NPC 端 `CX2GUNPC::DamageReact` 與 user 端差異（NPC 無 SkillNote/骨盾等）。
 - [x] `SetExtraDamageData` 與 ExtraDamagePack —— 主體已解（下 §8）；剩各 EDT 型別的
       per-frame 行為細節表。
@@ -314,3 +314,125 @@ m_Damage, m_iLevel/m_iAddLevel, m_bIgnoreResist`（KProtectedType 包裝防竄�
 | 職業特化 | SMOKE_BLIND(Raven), FLASH_BANG(Eve), MARK_OF_COMMANDER(Chung), HEAD_SHOT, TRANSIT_DEBUFF, BLEEDING, START_OF_DELAYED_FIRING(Rena), … |
 
 （完整行為表 = `DamageReact_ExtraDamage` switch 逐案，:9972–11200 —— 待逐案。）
+
+## 9. 等級補正與附加攻擊力公式（原 TODO）
+
+（X2GameUnit.cpp；調用點 `GetFinalDamage` :1987 → :2261/:2262）
+
+### 9.1 `CalcLevelFactorForFinalDamage`（:1699–1854）
+```
+豁免 → 1.0：事件/兒童節/樹節/萬聖節/情人節/防禦地城、
+  Henir 挑戰模式（NEW_HENIR_DUNGEON 前）、Henir NPC↔NPC（:1714-1797）
+等級取值：GT_DUNGEON — user→npc：unit level vs monster HardLevel；
+                 npc→npc（召喚獸）：HardLevel vs HardLevel
+          GT_PVP — 不補正（levels=0 → 因子 1）
+fLvFactor：a==d → 1.0
+           a<d（攻擊者等級低）→ 1 − (a−d)×0.127   （>1，增防）
+           a>d                  → 1 − (a−d)×0.065   （<1，減防）
+           下限 0（:1850）
+```
+**套用**（`GetFinalDamage`）：僅進**防禦率**（:2500，GT_DUNGEON/GT_BATTLE_FIELD）：
+```
+fDefencePowerRate = (fDefencePower × fLvFactor) / fFullDefencePowerByAttackerLevel
+防禦曲線：MAGIC_DEFENCE_POWER_DELTA = 62/級，LV1 基準 = 410−62 = 348
+          fFull = 348 + 62 × attackerLevel（:2425-2436）
+GT_PVP（:2505）：fDefencePower / (348 + (fFull−348)×0.1)
+技能減防：SI_P_ADM/COMMON_SHADOW_DATH → SA_UNFIXED_DEFENSE_REL（:2455-2479）
+```
+
+### 9.2 `CalcExtraAttackPower`（:1860–1982，強擊系列附加）
+```
+AT_SPECIAL → 0；用攻擊者自己的 DamageData.m_MultipleExtraDamage（非入參）
+逐條：GetRandomFloat(SRO_ATTACK_EXTRA_DAMAGE_MULTIPLE+i) ≥ m_fRate → 跳過
+  基礎強擊力：user → GetItemAttackPower(武器)；NPC → AtkPhysic+AtkMagic
+  屬性抗性：FIRE_SMASH→ApplyEnchantResist(ET_BLAZE)、COLD→ET_WATER、
+            EVENT/CAMILLA/EVENT_SMASH_2/3→ET_DARK（:1920-1948）
+  係數：FIRE/COLD_SMASH ×0.2；EVENT/CAMILLA/… ×0.4（MAGIC_*_RATE，:1952-1975）
+累加 → return（GetFinalDamage :2262；併入 fAttackPower :2356-2400）
+```
+
+### 9.3 `GetItemAttackPower`（:1401+）
+```
+預設武器 = EP_WEAPON_HAND；damageType：DT_PHYSIC/MAGIC/WEAPON_* → 武器 stat
+  （SERV_NEW_ITEM_SYSTEM_2013_05 走 ItemStatCalculator.CalculateItemStat）
+  MIX → 武器物理+魔法；再 + 使用者 stat（fStatPhysicAtk/fStatMagicAtk）
+socket 連動等級（PVP_SEASON2_SOCKET，PVP 狀態）：
+  fItemAttackPower = (weaponPhysic+weaponMagic) × (unitLevel + socketAddLevel)（:1566）
+地城特例：Henir 挑戰 / 防禦地城 → 只算使用者 stat（fStatPhysic+fStatMagic，:1590-1608）
+```
+
+### 9.4 攻擊力合成（GetFinalDamage :2334-2400）
+```
+DT_PHYSIC：fAttackPower = fPhysicAttack + AddOnStat.m_fAtkPhysic + fExtraAttackPower
+DT_MAGIC： fAttackPower = fMagicAttack + AddOnStat.m_fAtkMagic  + fExtraAttackPower
+（:2384/:2392 路徑改用 GetItemAttackPower(DT_PHYSIC/DT_MAGIC) + extra）
+→ :2631/:2637 fAttackerPowerRateByMotion += fAttackPower × (物理|魔法) 係數
+```
+
+## 10. DamageReact 8960–9440：爆擊/背擊/吸血/受擊 MP（原 TODO）
+
+（X2GUUser::DamageReact :7596 起；本節行號 = 8960-9660 區段）
+
+### 10.1 爆擊判定與倍率
+```
+fCriticalRate = attacker.GetCriticalPercent(damageType, DamageData.m_fCriticalRate)   :8979
+  = GetCriticalRate()（= m_AdditionalCriticalRate.GetResultValue()，CX2AdditionalStatByBuff
+    buff/選項聚合，X2GameUnit.h:4485/:2619）+ fExtraCritical
+    + Raven 被動 m_fPassiveCriticalRate + 寵物應援 m_petCheer.m_fCriticalRate
+    + 魔法系傷害：GetAddMagicAttackCriticalRate + m_fShadowOfDisasterRate（:22866-22907）
+修正：WayOfSword SetCriticalPercent_WayOfSword（:8982）；背擊 ×1.5（ADD_BACKATTACK :8987）；
+  防禦方 m_fAntiCriticalRate 扣減下限 0（Chung :8993）
+擲骰：GetRandomFloat(SRO_ATTACK_CRITICAL) <= fCriticalRate
+  （Chung 現金技路徑：防禦方擲值 GetCriticalValueFromDefender() ≤ rate —— :10491，
+    其值 = rand − Panic.m_fCriticalRateToDefender − GetAntiCritialRate()）
+```
+**中爆後**（:9015-9077）：
+```
+bShowRedPicture = true
+fDefenderCriticalValue：Rena Stigma debuff → m_DamagePerSec（:9022）
+魔法系（EL）：rate = attacker.GetCriticalValue(def) + AddMagicAttackCriticalDamageRate
+              + m_fApplyCriticalDamage(memo)；× defender.GetCriticalDefence()；fFinalDamage *= rate
+  （GetCriticalValue 預設 = GetCriticalAttack() = m_AdditionalCriticalAttack.GetResultValue()；
+    Chung 另覆寫 :6973）
+物理系：fCritical = GetCriticalValue × GetCriticalDefence；**僅 fCritical ≥ 1.0 才乘**（:9068-9071）
+特效：粒子 CriticalHit01（位置 +20）、相機 ImpactForward(25,150,15,0.6,1)
+      （無背擊時 UpDownCrash(40,0.3)）、音效 Critical_Hit.wav、bCriticalHit
+```
+
+### 10.2 背擊（非爆擊時，ADD_BACKATTACK :9080-9091）
+`fFinalDamage × 1.1`、相機 UpDownCrash(50,0.3)、音效 HitKingNasod.wav、
+粒子 damage_backAttack_P01（頭骨 +110）。
+
+### 10.3 Double Attack 與吸血（:9093-9150）
+```
+AT_NORMAL && IsDoubleAttackByBuff → m_bDoubleAttack
+fFinalDamage × 2（紅字）；UI 顯示 ×0.5 再畫兩次（SetDoubleAttack，§3.2）
+吸血：m_fDrainHpRate > 0 && !AT_SPECIAL → drain = fFinal×rate；
+  PicCharGreen "HP+ n" + attacker.UpNowMp…（UpNowHp）（:9130-9146）
+  Battle Magician MP 吸取：m_fDrainMpByReact × rate，雙方 PicChar 綠/紅（:9150+）
+```
+
+### 10.4 受擊 MP（HIT_ADD_MP）與 TECH_POINT
+```
+HIT_ADD_MP：X2DamageManager.cpp:277 lua 表 → DamageData.fHitAddMP（預設 6.0）
+受擊 MP 結算（:9546-9660，m_bUpMPThisFrame 每幀一次）：
+  fIncreaseMpRate 初值 1.0
+    × CalcVigorMpUpOnDamageReact(WayOfSword)（Elsword 剑勢）
+    × 公會技 SA_MP_GAIN_GET_HIT_REL（精神集中）；fIncreaseSoulRate += SA_SOUL_GAIN_GET_HIT_REL（憤怒）
+    × SpiritualizedFury（:9602）；隊伍人數優勢 teamAdv、現金道具 m_fUpMPAtAttackOrDamage
+  GT_PVP：SetBasicStatValueChargeMpHitted((3.0 + 2×teamAdv) × fIncreaseMpRate)（:9657）
+TECH_POINT：DamageData.techPoint > 0 → g_pX2Game->AddTechPoint（:12483）；
+  另狀態 lua "TECH_POINT"（:13874-13878，Eve 召喚必殺）
+```
+
+### 10.5 傷害數字（:9310-9338）
+```
+fFinalDamageToShow = fFinalDamage（Double Attack ×0.5 分兩次顯示）
+紅字 PicCharRed：爆擊 bShowRedPicture / 背擊 / Double Attack
+黃字 PicChar（m_pPicChar）：一般傷害
+（數字渲染 = rendering/05 PicChar 粒子字）
+```
+其它同段：Quicken Guard（Ara）×0（:9190）、Elesis GM 挑釁反擊 → RT_SMALL_DAMAGE + 傷害0
+（:9215-9245）、`GetAdditionalDefence` 減免 / `GetAdditionalAttackDamage` 加成
+（Double Attack 加兩次，:9260-9290）、死亡技能 SoftBody/Resurrection 檢查（:9370+）、
+`UpNowHp(-fFinalDamage)`（:9488）。
