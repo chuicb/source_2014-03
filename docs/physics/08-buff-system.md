@@ -3,7 +3,8 @@
 > 對應原始碼：`X2BuffTemplet.{h,cpp}`（1145/1398 行）、`X2BuffFactor.{h,cpp}`（859/2690）、
 > `X2BuffBehaviorTemplet`（1004/…）、`X2BuffFinalizerTemplet`（587/1753）、
 > `X2BuffDisplayerTemplet`（478/1143）、`X2BuffTempletManager`（50/193）、`X2PremiumBuffManager`。
-> 資料檔：`data036/BuffTemplet.lua`、`data036/BattleFieldBuffTemplet.lua`、`BuffFactor` 相關 lua。
+> 資料檔（data036，已反編譯）：**`BattleFieldBuffTemplet.lua`（323KB，319 條主 templet）**、
+> `BattleFieldBuffFactor.lua`（364 條 factor）、`BuffTemplet.lua`（56 條，**PremiumBuff 用**，見 §1）。
 
 ---
 
@@ -30,10 +31,21 @@ CX2BuffTemplet::OnFrameMove：Behavior → FinalizerAndCheckFinish → Displayer
 
 - 藍圖克隆（copy ctor 深拷三條 vector + identity/accumulation），因為**同 id 可多份並存**
   （`m_uiUniqueNum` 區分重複套用）。
-- 載入：`BuffTemplet.lua`（`X2StateLoading.cpp:674` 經 `PremiumBuffManager::OpenScriptFile`）、
-  `BattleFieldBuffTemplet.lua`（`X2BuffTempletManager.cpp:22`）。
+- **載入鏈（已核對，三檔三管理者）**：
+  1. `X2StateStartUp.cpp:181` → `CX2BuffTempletManager::OpenScriptFileForTemplet()`
+     （X2BuffTempletManager.cpp:22）→ `BattleFieldBuffTemplet.lua` →
+     `g_pBuffTempletManager:AddBuffTemplet_LUA({...})` ×**319** → `ParsingScript` →
+     `m_mapBuffTempletPtr`（AddBuffTemplet_LUA :52）。
+  2. `X2StateStartUp.cpp:182` → `OpenScriptFileForFactor()` → `BattleFieldBuffFactor.lua` →
+     `AddBuffFactor_LUA` ×**364**：`BUFF_FACTOR_ID` 必須 = `m_vecBuffFactorPtr.size()+1`
+     （**ID 即 vector 序**，:79 驗證）→ `ParsingBuffFactor` → push_back。
+  3. `X2StateLoading.cpp:674` → `PremiumBuffManager::OpenScriptFile("BuffTemplet.lua")`
+     （decl 綁 `BuffManager`）→ `BuffManager:AddBuffInfo{...}` ×**56** →
+     `AddBuffInfo_LUA`（X2PremiumBuffManager.cpp:976）→ `CX2PremiumBuffTemplet::ParsingScript`
+     → `m_mapPremiumBuffTempletMap`。**這是「高級 Buff」（寵物/套裝/稱號的圖示+時長+
+     socket option 列表），與主戰鬥 buff templet 是兩套系統**（TODO §6 分工已結）。
 
-## 2. BuffTemplet.lua 表結構（ParsingScript，:17–98）
+## 2. Templet 表結構（`BattleFieldBuffTemplet.lua` → ParsingScript，X2BuffTemplet.cpp:17–98）
 
 ```lua
 BUFF_TEMPLET_ID   = BUFF_TEMPLET_ID.BTI_xxx   -- 枚舉 → m_BuffIdentity.m_eBuffTempletID
@@ -104,9 +116,94 @@ class（:571）核心欄位：`m_fRate`（掛上機率）、`m_bIgnoreRegistForR
 - **抗性**：`REGIST_TYPE`（UCM）+ `m_bIgnoreRegistForRate` → 對 enchant resist 管線
   （06 §3.2 `ApplyEnchantResist`）。
 
-## 6. TODO
-- [ ] `BuffTemplet.lua` 實際條目抽樣（1–2 個 buff 的 BEHAVIOR/FINALIZER/DISPLAYER 子表全文）。
-- [ ] `CX2BuffBehaviorTemplet::ParsingScript` 各 BBT 子表 key 全表。
-- [ ] `OnFrameMoveBuff` 迭代細節（erase 時機、uniqueNum 查找、packet 同步）。
-- [ ] `CX2PremiumBuffManager` 與主 BuffTemplet 載入的確切分工。
-- [ ] X2SkillTree / X2UserSkillTree（技能樹資料與 SkillTemplet 欄位）——獨立文件。
+## 6. 實條目抽樣 + 迭代細節（原 TODO 1/3/4 已結）
+
+### 6.1 條目全文抽樣（BattleFieldBuffTemplet.lua）
+
+```lua
+-- 沉默 debuff（簡易型，行為無參數）
+g_pBuffTempletManager:AddBuffTemplet_LUA({
+	ACCUMULATION_LIMIT = 1,
+	BUFF_ICON_TEXTURE_KEY = "Debuff_Icon_SILENCE",
+	BUFF_ICON_TEXTURE_NAME = "DLG_UI_Common_Texture_Buff.tga",
+	BUFF_TEMPLET_ID = BUFF_TEMPLET_ID.BTI_DEBUFF_SILENCE,
+	IS_WORLD_BUFF = FALSE,  IS_DEBUF = TRUE,
+	REGIST_TYPE = ENCHANT_TYPE.ET_NONE,
+	BEHAVIOR = {
+		COMBINATION = { BUFF_BEHAVIOR_TYPE.BBT_ATTACK_IMPOSSIBLE,
+		                BUFF_BEHAVIOR_TYPE.BBT_DASH_IMPOSSIBLE },
+		BBT_ATTACK_IMPOSSIBLE = {},   -- 無參數行為：空子表即可
+		BBT_DASH_IMPOSSIBLE = {}
+	},
+	FINALIZER = {
+		COMBINATION = { BUFF_FINALIZER_TYPE.BFT_TIME },
+		BFT_TIME = { BUFF_DURATION_TIME_TYPE = BUFF_DURATION_TIME_TYPE.BDTT_NORMAL_TIME }
+	}
+})
+-- 攻擊增益（帶參數行為；全文照錄）
+g_pBuffTempletManager:AddBuffTemplet_LUA({
+	ACCUMULATION_LIMIT = 1,
+	BUFF_ICON_TEXTURE_KEY = "Buff_Icon_Reversal_Soldier",
+	BUFF_ICON_TEXTURE_NAME = "DLG_UI_Common_Texture_Buff.tga",
+	BUFF_TEMPLET_ID = BUFF_TEMPLET_ID.BTI_REVERSAL_SOLDIER,
+	IS_WORLD_BUFF = FALSE,
+	IS_DEBUF = FALSE,
+	REGIST_TYPE = ENCHANT_TYPE.ET_NONE,
+	BEHAVIOR = {
+		COMBINATION = {
+			BUFF_BEHAVIOR_TYPE.BBT_CHANGE_PHYSIC_ATTACK,
+			BUFF_BEHAVIOR_TYPE.BBT_CHANGE_MAGIC_ATTACK
+		},
+		BBT_CHANGE_PHYSIC_ATTACK = {
+			BUFF_CHANGE_TYPE = BUFF_CHANGE_TYPE.BCT_PERCENT,
+			BUFF_RELATION_TYPE = BUFF_RELATION_TYPE.BRT_END   -- 依 END 攻擊力取百分比
+		},
+		BBT_CHANGE_MAGIC_ATTACK = {
+			BUFF_CHANGE_TYPE = BUFF_CHANGE_TYPE.BCT_PERCENT,
+			BUFF_RELATION_TYPE = BUFF_RELATION_TYPE.BRT_END
+		}
+	},
+	FINALIZER = {
+		COMBINATION = { BUFF_FINALIZER_TYPE.BFT_PASS_HP },
+		BFT_PASS_HP = {
+			PASS_UP = TRUE,
+			BUFF_CHANGE_TYPE = BUFF_CHANGE_TYPE.BCT_PERCENT
+		}
+	},
+	BUFF_NAME = STR_ID_20612,
+	BUFF_DESC = STR_ID_20613
+})
+```
+
+結構定律：`BEHAVIOR/FINALIZER/DISPLAYER` 各含 `COMBINATION = {類型枚舉...}` 列表 +
+**與枚舉同名的子表**放參數（`BBT_*`/`BFT_*`/`BDT_*`）；Displayer 可省略（ParsingScript
+不對它 else 報錯）。
+
+### 6.2 `OnFrameMoveBuff` 迭代（X2GameUnit.cpp:12635）
+
+```cpp
+while (vItr != end) {
+    (*vItr)->OnFrameMove(this[, fElapsedTime]);   // Behavior → Finalizer 檢查 → Displayer
+    if ((*vItr)->GetDidFinish()) {
+        (IsDeBuff() ? SetNumOfDeBuff(n-1) : SetNumOfBuff(n-1));   // 計數器
+        UnSetSpecificValueByBuffTempletID(id);                    // 回收 UCM 特值
+        DoFinishBehavior(this);  DoFinishDisplayer(this);         // 結束鉤子
+        [BUFF_ICON_UI] CX2GageManager::EraseBuff(uid, id, isDeBuff);
+        vItr = m_vecBuffTempletPtr.erase(vItr);   // 安全：erase 回傳下一個
+    } else ++vItr;
+}
+```
+
+- `FinishAndClearAllBuff`（:12670+）：my unit 先 `GageManager::GetBuffFactorFromGameUnit`
+  快照 → 全部 DoFinish* → `clear()+swap()` 釋放 → `ClearBuffList`。
+- 結束來源 = `FinalizerAndCheckFinish`（時間/次數/狀態等，SetDidFinish）或外部
+  `ReserveToFinish`；**packet 同步**：套用側把 KBuffFactor 送給非主機端
+  `SetFactorFromPacket`（§4），幀內迭代本地執行，不逐幀同步。
+- `ApplyRenderParam`（:12714+）：`m_vecRenderParamByBuffPtr.back()` 最後一個
+  BDT_RENDER_PARAM 生效（renderType/cartoonTex/outLine/color/flicker）→ 接
+  `docs/rendering/01` §5 RENDER_TYPE。
+
+## 7. 剩餘 TODO
+- [ ] `CX2BuffBehaviorTemplet::ParsingScript` / `ParsingCombinationBehavior`
+      （X2BuffBehaviorTemplet.cpp:28）各 BBT 子表 key 全表（約70 類，逐類抄錄）。
+- [x] ~~X2SkillTree 獨立文件~~ → `docs/physics/09-skill-tree.md`。
