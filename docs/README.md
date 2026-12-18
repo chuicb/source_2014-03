@@ -52,4 +52,7 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 - ~~下一階段：**doc10 —— X2NPCAI / X2SimplePathFinder / X2Camera 精讀**（三份合併）~~ **已完成**（2026-09-23，`physics/10-ai-path-camera.md`，行號全 grep 複核）。
 - ~~長期項：資料表管線（xls → lua）與 ScriptData/*.xls~~ **已完成**（2026-09-23，
   `assets/05-data-table-pipeline.md`）。
-- 長期項：KOM 續下（manifest 探測法見 assets/03 §4；尚 107 個未下載）。
+- ~~長期項：KOM 續下~~ **內容定位完成**（2026-09-23）：173 個 KOM 全部定位
+  （`InitNewFolderPaths.lua` 主對照表 data001-097 + `tools/kom_manifest.py`
+  實掃 data098-150 與 datai001-023），已下載 90/173（1,049MB）；
+  餘 83 個（1,240MB）僅待批量取檔（用途已知，見 assets/03 §4）。
