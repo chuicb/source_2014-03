@@ -275,12 +275,12 @@ HIT_ADD_HP_PERCENT
 ## 7. TODO（本節未完）
 - [x] DamageReact 8960–9440 細節 —— 已解，見 §10（critical 分支、HIT_ADD_MP、
       TECH_POINT、傷害數字紅/黃）。×2 = Double Attack 見 §3.2 表。
-- [ ] DamageReact 9600–9930 收尾：受擊特效/音效/extra damage 套用順序。
+- [x] DamageReact 9600–9930 收尾 —— 已解，見 §11（受擊音效矩陣、相機 shake、Double Attack 延遲特效、ForceDown、EffectSet 清理、PostProcessEnchantDamage）。
 - [x] `CalcHitDodgePercent` 閃避公式 —— 已解，見 §2 末（命中−閃避、反擊窗必中、
       SRO_HIT_DODGE 擲骰、miss → RT_NO_DAMAGE + 逆轉公會技）。
-- [ ] `UnitToUnit` :1260–1594 完整碰撞迭代（含 `CollisionDataCheckFromUnitToUnit` :3256）。
+- [x] `UnitToUnit` :1260–1594 完整碰撞迭代 —— 已解，見 §13。
 - [x] `CalcLevelFactorForFinalDamage` / `CalcExtraAttackPower` / `GetItemAttackPower` —— 已解，見 §9。
-- [ ] NPC 端 `CX2GUNPC::DamageReact` 與 user 端差異（NPC 無 SkillNote/骨盾等）。
+- [x] NPC 端 `CX2GUNPC::DamageReact` 與 user 端差異 —— 已解，見 §12。
 - [x] `SetExtraDamageData` 與 ExtraDamagePack —— 主體已解（下 §8）；剩各 EDT 型別的
       per-frame 行為細節表。
 
@@ -436,3 +436,119 @@ fFinalDamageToShow = fFinalDamage（Double Attack ×0.5 分兩次顯示）
 （:9215-9245）、`GetAdditionalDefence` 減免 / `GetAdditionalAttackDamage` 加成
 （Double Attack 加兩次，:9260-9290）、死亡技能 SoftBody/Resurrection 檢查（:9370+）、
 `UpNowHp(-fFinalDamage)`（:9488）。
+
+
+## 11. DamageReact 9600–9930 收尾（原 TODO）
+
+### 11.1 受擊音效與相機（:8186-8260）
+```
+GetDamageSound(hitType, hittedType)（X2DamageManager.cpp:2649）：
+  m_DamageSoundName[hitType][hittedType] → [hitType][HTD_DEFAULT] → [HT_DEFAULT][HTD_DEFAULT] → NULL
+  （HT_NO_SOUND / HTD_NO_SOUND 直接無聲）
+RT_NO_DAMAGE / RT_SENSOR 不播；RT_REVENGE 亦不播（:8187）
+播出後存 wstrHitSound（Double Attack 延遲用）
+相機：FocusUnit 才抖 —— m_eCameraShakeType（DECT_UP_DOWN→UpDownCrashCamera、
+  DECT_LEFT_RIGHT→ShakeLeftRight、*_NO_RESET 變體，:8214+；間隔/時間 = fCameraCrashGap/Time）
+```
+
+### 11.2 Double Attack 延遲演出（SetDoubleAttack :5387 / DamageDoubleAttack :9926）
+```
+DamageReact 中：SetDoubleAttack(wstrHitSound, fFinalDamageToShow, impactPoint)
+  （存 m_wstrHitSound/m_fFinalDamage/m_vImpactPoint，m_fDoubleAttackTime=0）
+OnFrameMove：m_fDoubleAttackTime += dt；≥0.2s && m_bDoubleAttack → DamageDoubleAttack()（X2GUUser.cpp:6727-6730）
+DamageDoubleAttack：
+  播 wstrHitSound；頭骨 +70 畫紅字（m_fFinalDamage 整數）
+  impactPoint 加 ±10 隨機抖動 → 4 粒子：RevengeImpact / DamageImpact / DamageImpactCore /
+    DamageImpactSlash（各 SetScaleFactor 1.5）；UpDownCrashCamera(20)
+```
+
+### 11.3 MP/覺醒結算尾（:9645-9700）
+```
+PVP：(3+2×teamAdv)×fIncreaseMpRate；地城/戰場：×0.8（SetBasicStatValueChargeMpHitted
+  → CheckAndUpdateAdditionalChargeMpHitted → UpNowMp(GetChargeMpHitted())）
+覺醒：HyperModeCount<3 且非 HpPercentUp → UpNowSoul((2×(1+HyperChargeSpeed)+2×teamAdv)×fIncreaseSoulRate)
+m_bUpMPThisFrame=true；寵物 pPet->DamageReact(fMpPet)
+```
+
+### 11.4 攻擊者記錄與 ForceDown（:9703-9830）
+```
+AddToDamagedMap + SetGameUnitWhoAttackedMe：user 直接記；召喚獸（NAT_ALLY）記主人；
+  PvPBot/ally team 記 owner（:9707-9775）
+ForceDown：fForceDownValue − m_fDecreaseForceDown；penetrate → −10（:9790-9800）；
+  Elesis 上級騎士熟練 ×SA_FORCE_DOWN_REL；AddForceDownDelay；
+  自身 UI：CrashMyStateGageUI（紅閃）
+```
+
+### 11.5 其它收尾
+```
+公會技 無盡體力：受擊時計數回血 + InfiniteStrengthLight 粒子（:9820-9850）
+統計：m_fRealDamage、m_iTotalAttackedDamage（地城 Rank）
+Raven 怒氣：fFinalDamage/MaxHp×500 → AddRageGuage（Hyper 中）；Eve 同型 AddManuverGauge（:9870-9895）
+EffectSet 清理：非超甲/非無敵/非 dummy → DeleteEffectSetOnDamageReact
+  （X2GameUnit.cpp:5744：StopEffectSet(m_vecEffectSetToDeleteOnDamageReact)；
+   開關 = 狀態 lua DELETE_EFFECT_SET_ON_DAMAGE_REACT :5714）
+PVP_ZOOM_CAMERA SetSubZoomCameraTimer；laughter damage 表情
+PostProcessEnchantDamage（X2GameUnit.cpp:14983）＝僅 m_bPenetrate=false（連擊穿透修正）
+```
+
+
+## 12. NPC 端 DamageReact 差異（CX2GUNPC.cpp:8399–10025，原 TODO）
+
+| 面相 | user（§3/§10/§11） | NPC |
+|------|---------------------|-----|
+| 網路模擬 | 本機直接執行 | **非本機網關**（X2OPTIMIZE_NPC_NONHOST_SIM Simulation）：`bLocalUnit ∥ bDamageReactStateChange` 才做擊退/狀態（:8547/:9049）；受非本機攻擊時以攻擊者 `AvgPingTime(+Std)` 做 lag 補償（`X2GUNPC_NONHOST_SIM_MINIMUM_DELAY`，:8486-8510）；狀態切換失敗回滾 `nowSpeed.x`（:9275）；`KNonHostReaction` 分析回報（:1314/:9266） |
+| 擊退速度 | 同 reActType switch | 同 + `bArrangedFly` 分視角方向、`RT_THROW` 抓取專案（:9055-9105）；前置條件：非超甲/非 guard/非冰結 |
+| Guard | （使用者技能） | **NPC 格擋**：`m_bUseGuardCollisionBox` + `DamageGuardPercent` + `bGuardFront`（:8979-9015）→ `m_bGuard` 擋掉音效/extra damage（m_bDrainMana 例外） |
+| 受擊音效 | GetDamageSound 矩陣 | 同 + guard 時不播（:9135）；SHOW_ONLY_MY_DAMAGE 選項可關（:9115-9128） |
+| 爆擊 | §10.1 全套 | **同公式**（:9392-9458：GetCriticalPercent、WayOfSword、背擊×1.5、anti-crit、Stigma、魔法/物理倍率分支） |
+| 受擊 MP/TECH_POINT | §10.4 | **無**（NPC 無 MP/覺醒/tech） |
+| Double Attack | §3.2/§11.2 | `m_eDoubleAttack=DOUBLE_ATTACK_NONE` 重置（:8418）；NPC 版 DamageDoubleAttack :10025 |
+| ExtraDamage | §8 管線 | + `EDT_DULL` 對非 NCT_BASIC 豁免（:9210）；`ProcessEnchant` 用2顆 RNG（SRO_ATTACK_EXTRA_DAMAGE_ENCHANT+0/1，:9217）；`LevelCorrectionExtraDamage`（:10269，以怪物等級補正）；`bApplyExtraDamageOfAttacker=true` + bAttackedByMe 顯示旗標 |
+| Buff 代理 | 同 | `DoCustomFunctionByBuffInDamageReact` → `ApplyBuffToGameUnitInDamageReact` → `PlayEffectSetHittedByBuff` → `DoDelegateProcess*`（:9226-9232） |
+| StopTime/受擊光 | （見04） | `SetStopTime(fStopTimeDef)+SetStop2Time(0)+m_fCoolTime=0`（非超甲/非 dummy/非 NO_DAMAGE，:9240）；`m_DamageLightTime=0.2` |
+| 死亡飛出 | — | `DIE_FLY`：RT_UP/FLY/DRAG_UP → m_bDieFly（:9152） |
+| 獨有 | SkillNote/骨盾/WayOfSword 消耗/選項數值化/公會技/怒氣槽/挑釁反擊（§10.5） | `DamageReact_HitCount`（:11369 連擊計數）、`DamageReact_Rage`（:11461）、`Process_ReflectDamage`（:10414 反傷）、`DamageReactStateChange_CheckOnly`（:12357）、BBT_STUN 受擊解除（:9180） |
+| 收尾 | PostProcessEnchantDamage（§11.5） | 同（:10018） |
+
+狀態切換：`DamageReactStateChange(pDamageData, iAttackerUnitIndex)`（:11547，帶攻擊者 index
+供 NPC AI 朝向/仇恨）；user 端為 `DamageReactStateChange`（X2GUUser.cpp:11233，帶 iRevengeAttack）。
+
+
+## 13. UnitToUnit 碰撞迭代（X2DamageManager.cpp:1260–1594，原 TODO）
+
+```
+UnitToUnit(pDamageData, bAttackOnlyThisUnit, attackUnitUID)
+  attacker = optrAttackerGameUnit；NULL → false
+  [GRAPPLING] RT_THROW → 目標 = 被抓單位（GetUnitGrappledByMe），直接 DamageReact
+      + hitUnit{fHitGap} push + AttackResult，return true（不走迴圈）
+  迴圈 i = 0..GetUnitNum()：
+    過濾器（依序）：
+      ① defender NULL → skip
+      ② m_bOnlyAttackBasic → 只打 NCT_BASIC（UPGRADE_RAVEN）
+      ③ RT_GRAPPLE → 已被抓者不可再抓（GetUnitGrapplingMe）
+      ④ 隊伍：m_bAttackOurTeam（地城道具）→ 同隊才打 / 指定 UID；
+ !m_bAttackAllTeam → 敵隊才打（bAttackOnlyThisUnit 時僅限 attackUnitUID）；
+         TrappingRanger 同盟隊 skip；m_bAttackAllTeam → 只排除自己
+      ⑤ GUSI_DIE → skip
+      ⑥ hitUnitList 已含此 defender → skip（firstHit=false；fHitGap 由外部遞減允許再擊）
+      ⑦ m_pCollision NULL → skip
+    碰撞：CollisionDataCheckFromUnitToUnit（:3256）：
+      attacker.GetAttackListSet() vs defender set → 否則 SubAttackListSet →
+      否則逐個 pair sub-attack set；命中 → collType（CT_GUARD → m_bGuard=true）
+    命中骰：fHitPercent = CalcHitDodgePercent（§2）；m_bNoMiss → 1.0；
+      HP/MP 回復型（m_fHpPercentUp/m_fMpPercentUp/m_fIncreaseMP）→ 永不 miss；
+      擲 SRO_HIT_DODGE > fHitPercent → miss
+    命中：[ADD_RENA_SYSTEM] attacker 為 user → AdjustDamageDataBeforeDamageReact；
+      defender->DamageReact（§3）
+    miss：頭骨+70 粒子 EvasionHit01 → reActResult = RT_NO_DAMAGE；
+      兩側 GuildSkillProcess(SI_GP_COMMON_CHANCE_TO_REVERSE)（逆轉機會）；
+      m_eFirstAttack = FAC_FIRST_ATTACK（Rena 首擊判定）；仍 push hitUnit（記 gap）
+    hit 成立：retval=true；push hitUnit{fRemainGap=fHitGap}；
+      attacker->AttackResult()；AttackResultByType（user/NPC）；TrappingRanger ProcessVPP
+    RT_GRAPPLE → 一次只抓一隻，直接 return
+  return retval
+```
+- `hitUnitList` = 本次傷害已命中名單（防同幀重複 + 提供 fHitGap 再擊間隔，
+  與 §2 Hit Gap 配對）；`reActResult` 每目標由 `reActType` 重設（:1440）。
+- `CollisionDataCheckFromUnitToUnit`（:3256-3284）＝三層 attack set 掃描；
+  防禦方用 `GetCollisionListSet()`（碰撞資料定義見 physics/03 linemap/碰撞資料）。
