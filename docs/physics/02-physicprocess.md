@@ -133,7 +133,7 @@ GetDashJumpSpeed() = m_AdditionalDashJumpPower.GetResultValue();
 - [x] `ProcessCanPushUnit / CheckPassUnit` 函式體 —— 已解，見 §5.1。
 - [x] 水中參數（buoyancy/resistance）公式與 `m_fWaterHeight` 來源 —— 已解，見 §5.2。
 - [x] `bDisableGravity` 的 script 觸發點 —— 已解，見 §5.3。
-- [ ] NPC 側 PhysicProcess —— **各自 override**（X2GUNPC::PhysicProcess :23787 獨立實現，非共用），細讀仍待。
+- [x] NPC 側 PhysicProcess 細讀 —— 已解，見 §6。
 
 ## 5. 推擠/穿越、水域、重力開關（原待辦）
 
@@ -182,3 +182,55 @@ m_bDisableGravityInScript —— lua 窗口：CommonStateStartFuture 解析
   !bLandConnect && !m_bDisableGravity && !m_bDisableGravityInScript && !m_bRidingMachine
     → 套重力；else → nowSpeed.y = 0（懸停）
 ```
+
+## 6. NPC 側 PhysicProcess 細讀（原待辦）
+
+### 6.1 分派（X2GUNPC.cpp:18176-18214，單位幀內）
+```
+state == m_CommonState.m_LinkJumpState → LinkJumpPhysicProcess(:23175)
+  （m_fLinkJumpTime>0：speed += accel*dt、pos += speed*dt、time 歸零清向量；
+    LinkJumpStart(:23205+)：當前線 GetRandomLinkedLineIndex → 目標線上最近點）
+MARIO_LIKE_BLOCK：m_bNeverMove ∧ NCT_THING_WORLD_BLOCK → NeverMovingPhysicProcess(:23673)
+  （只做 anim-move 位移 + dirDegree 朝向，不做落地/推擠）
+GRAPPLING_TEST：IsGrappled → GrappledPhysicProcess(:23624)
+  （position = grappler 的 GrapplingPosition + 本體偏移；同步 line/dir/land）
+else → PhysicProcess()（:23787，主體）
+尾：PhysicProcess_Bungee(pLineMap)（:25034→:25107）
+```
+
+### 6.2 主體 `CX2GUNPC::PhysicProcess`（:23787-25042，~1250 行）
+```
+① 起點：position = m_NPCFrameData.syncData.position；lineMap NULL → return
+   RIDING_MONSTER RT_RIDER：lastTouchLineIndex/landPosition 跟乘載 NPC
+   LineData NULL → InitPosition(false,0) 重取
+   X2OPTIMIZE_NPC_NONHOST_SIMULATION：positionOrg=GetPositionBackup()、
+     pLineDataOrg（備份線）/ pLineDataReserved（收包保留線）三線並行
+② X 速度：fReloadAccel 迴歸 0（EnchantShock 關 ∧ passiveSpeed.x≠-1 → 迴歸
+   passiveSpeed.x）；ADAPTIVE_FRAME_MOVE 用 m_iFrameAccumCounter ×
+   m_fOneShotElapsedTime 子步快進（:23880+，公式與 user 同）
+③ Frozen ∧ AI_FLY：nowSpeed/passive 全 0（FIX_FROZEN01 備份-還原）
+④ Y：REVERSE_GRAVITY_TEST 分支（±200 門檻、±2000 夾、踩線 → y+=LINE_RADIUS×1.5
+   + StateChange(m_UpDamage)）；否則重力（m_bDisableGravity /
+   m_bDisableGravityInScript 同 user §5.3，:23970+ 註解 DMLEE_NOTE）
+   水域同型（24093-24160，見 §5.2）
+⑤ 動畫位移：bApplyAnimMove → position 沿 dirVector × MotionOffset.x（±）
+⑥ 單位互動：ProcessCanPushUnit（:24407 呼叫，函式體同 §5.1）
+⑦ physic_RECT_collision：矩形碰撞失敗 → position.z = positionOrg.z（:24540+）
+⑧ 落地：GetLandPosition / CanDown / bFootOnLine 三分支（同 §2 步13-14；
+   :24580-24860 多處 position.z = landPosition.z、bCanDown 否 → 還原 z）
+⑨ dirDegree：bIsRight ? dir : dir+180（ROBUST_NPC_ROTATION）
+⑩ 寫回：m_NPCFrameData.syncData.position = position
+   （X2OPTIMIZE_ROBUST_NPC_FINAL_STATE：m_bClientHoldPosition 且 local → 跳過）
+   position.y==landPosition.y → bFootOnLine=true
+尾：PhysicProcess_Bungee +（非 ADAPTIVE）NonHost PhysicProcess_UpdateRelativePos
+```
+
+### 6.3 與 user 版差異（改寫對照）
+| 面 | user（§2 十五步） | NPC |
+|---|---|---|
+| 資料 | FrameDataFuture/Now 雙軌 | m�_NPCFrameData 單軌（nonhost 另有 backup/reserved） |
+| 輸入 | 鍵盤 → nowSpeed（§3） | AI/state 設 passiveSpeed → fReloadAccel 迴歸 |
+| 子步 | 無 | ADAPTIVE_FRAME_MOVE 累加器快進 |
+| 分派 | 尾步 _Jumping/_Bungee/_Portal | 前置 LinkJump/Grappled/NeverMoving + 尾 Bungee |
+| 騎乘 | RIDING_SYSTEM | RIDING_MONSTER（跟乘載線） |
+| 相同 | 推擠/穿越、水域、重力開關、GetLandPosition、矩形碰撞 | 同左（函式體共用或同型複製） |
