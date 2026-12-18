@@ -3,8 +3,9 @@
 > 資料來源：https://github.com/forfun5134/Els_HK_2014-03-13（HK 2014-03-13，`data/` 下 173 個 .kom）。
 > 樹狀清單：session 內 `/tmp/els/client_tree.json`（GitHub git/trees API 回應，取 `tree` 陣列）。
 > **注意：`/tmp` 為 session 儲存，重跑請依 `docs/assets/01/02` 的工具重新下載解壓。**
-> 已下載 **90 / 173** 個 KOM（1,049 MB，manifest 全掃）；解壓 10,794 檔、lua 反編譯合計 **4,477 檔**。
-> **173 個 KOM 的內容已全部定位**（§1d 主對照表 97 + §1e/§1f manifest 實掃 76）。
+> **173 / 173 個 KOM 全部下載完成**（2.2 GB，manifest 全掃 97,893 檔；
+> 全量普查見 [`03-kom-census.tsv`](03-kom-census.tsv)）；解壓 10,794 檔、
+> lua 反編譯合計 **4,477 檔**。§1d 主對照表 97 包已逐一與實掃交叉驗證（97/97 吻合）。
 
 ## 1. 下載並解壓完成的 KOM（按用途分組）
 
@@ -233,24 +234,25 @@
 - 其他：`World_*.lua`、`World_WorldTool_Default_linemap.lua`、`MonsterTestWorld.lua`、
   `Square_LineMap.lua`。
 
-## 4. 尚未下載的部分（83 個，1,240 MB）—— 內容已全部定位
+## 4. 下載與驗證狀態（全數完成）
 
-- 已下載 **90 / 173**（1,049 MB）：14 個 data\* 解壓 + 23 個 datai 全掃 + 53 個
-  data098–150 只掃 manifest（`tools/kom_manifest.py`）。
-- 未下載 83 個（全為 data001–097 區段，1,240 MB）；**用途已由 §1d 主對照表定位**：
-  最大者 data033(101.8MB, Motion)、data052(64MB, DLG_Class_Change 貼圖)、
-  data012(60MB, Event NPC)、data057(56.8MB, DLG_UI_Common_Texture)、
-  data015(52.3MB, Aisha PC)、data017–020(各 ~50MB, Elsword/Eve/Rena/Raven PC)、
-  data014(44MB, UI_NPC)、data044(37.8MB, CutIn 貼圖)、data063(33.5MB, NewUI ETC)…
-- **未解壓**（manifest 已掃）：data043/044/046/047/048/050/053（貼圖）、
-  data072/079/089（ogg）、data098–150（只掃未解壓，見 §1e）。
-- 本地檔列檔名：`python3 tools/kom_manifest.py <kom> [--tsv]`（檔頭 72+XML，免解壓）。
-  遠端探測（未下載時）：`gh api … | head -c 6000000 > probe.bin` 抓前 6MB 讀 XML。
+- **173 / 173 KOM 全部下載**（2.2 GB；逐檔 gh api + size 驗證，0 失敗）。
+- **manifest 全掃**：97,893 個檔案條目 → `docs/assets/03-kom-census.tsv`
+  （`kom	條數	副檔名:數量…`；重現：`python3 tools/kom_manifest.py <kom>`）。
+- **§1d 主對照表交叉驗證：97/97 吻合** —— 依前綴規則（Script→.lua、
+  sound→.ogg、Model/Motion→.x/.y、Texture/System→貼圖系）逐包比對，
+  無一例外（data041 `System\Fx`→4×`.fx` 屬正確）。
+- 抽樣：data005=281（Ruben NPC）、data017=3,694（Elsword PC mesh）、
+  data033=129 全 `.x`、data036=167、data069=889 ogg、data097=140 ogg。
+- **未解壓**（manifest 已掃、未抽檔）：data043/044/046/047/048/050/053（貼圖）、
+  data072/079/089（ogg）、data098–150（見 §1e）—— 需要時
+  `python3 tools/kom_extract.py <kom> <out_dir>`。
+- 遠端探測（不整包下載時）：`gh api … | head -c 6000000 > probe.bin` 抓前 6MB 讀 XML。
 - 下載方式（raw 主機被沙箱封鎖，用 GitHub API）：
   ```sh
   gh api repos/forfun5134/Els_HK_2014-03-13/contents/data/<name>.kom \
     -H 'Accept: application/vnd.github.raw' > <name>.kom
-  # 完整性：比對 remote_kom.tsv size；parallel 易截斷，需逐一驗 size
+  # 完整性：比對 remote size；parallel 易截斷，需逐一驗 size
   ```
 
 ## 5. 檔式速查
