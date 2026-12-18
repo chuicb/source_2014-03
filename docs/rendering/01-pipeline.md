@@ -140,5 +140,5 @@ UI 設計解析度固定 **1024×768**（ortho）；3D FOV 90°。
 - [x] `03-particle.md`：**已完成** — 4 系統載入、token-stream 檔式（Fade so From…語法）、EVENT_TYPE/RunEvent 觸發語義、CreateSequence/emit/特效鏈、XMeshPlayer。
 - [x] `04-ui-dialog.md`：**已完成** — Dialog/Manager 樹、919 DLG lua 語法+Create* 統計、控制項 14 型、KM_UI_CONTROL_CUSTOM_EVENT 路由、X2_DIALOG_LAYER、TGA/TET key。
 - [x] `05-font-picchar.md`：**已完成** — FreeType/FontArticle 佇列（SHADOW/SHELL/spread）、PicChar PC_<ascii>.dds+粒子序列、傷害數字用法。
-- [ ] `06-cartoon-shader.md`：Effect 檔（.fx？）與卡通/描邊/流光 pass 全參數。
+- [x] `06-cartoon-shader.md`：**已完成** — XRenderer.fx 21 techniques（卡通/外框/流光/ADD/FADE）、RenderParam 參數表、Cartoon ramp 貼圖、單位 renderType 決策、PostEffect DOF。
 - [ ] 背景載入線程優先序（EPriority）與記憶體策略（bAlwaysHigh）。
