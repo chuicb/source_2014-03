@@ -40,8 +40,9 @@ def decompile_one(args):
             os.remove(tmp_in)
             return (src, 'ljd timeout')
         if r.returncode != 0 or not os.path.isfile(tmp_out):
-            try: os.remove(tmp_in)
-            except OSError: pass
+            for p in (tmp_in, tmp_out):
+                try: os.remove(p)
+                except OSError: pass
             return (src, 'ljd rc %s: %s' % (r.returncode, r.stderr.decode('utf-8','replace')[-200:]))
         if not os.path.isfile(tmp_out):
             os.remove(tmp_in)
@@ -57,7 +58,7 @@ def main():
     jobs = []
     for root, d, fs in os.walk(in_dir):
         for fn in fs:
-            if fn.endswith('.lua'):
+            if fn.lower().endswith('.lua'):
                 src = os.path.join(root, fn)
                 rel = os.path.relpath(src, in_dir)
                 dst = os.path.join(out_dir, rel)

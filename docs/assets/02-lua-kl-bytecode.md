@@ -1,7 +1,8 @@
 # 資產管線 02 — Lua：KL bytecode（1B 4B 4C 81）與反編譯
 
-> 已驗證：本資料集 **全部 2,705 個 .lua 都是 `1B 4B 4C 81`**（KL magic + 版本 0x81），
-> 經 header 置換 + LJD 反編譯 **2,705/2,705 成功**。
+> 已驗證：173 個 KOM 中含 lua 的 **13 個包、manifest 共 4,498 個 .lua 全部為
+> `1B 4B 4C 81`**（KL magic + 版本 0x81），經 header 置換 + LJD 反編譯
+> **4,498/4,498 = 100% 成功**（4,478 標準跑 + 7 個降級恢復 + 20 個大寫 `.LUA` 補跑）。
 > 工具：`tools/kl_decompile.py`（本 repo）。
 
 ## 1. 事實總覽
@@ -44,6 +45,12 @@ LJD_ROOT=/path/to/els0114/elstools/vendor/ljd \
 
 - 8 佇列實測：2,572 檔 ≈ 400 秒、0 失敗；data036 的 132 檔（含 2.8 MB 巨型表）全數成功
   （巨型表單檔可達 ~150–300 秒，逾時可調）；data037 的 1,772 檔亦 100% 成功。
+- **全量終跑（2026-09-23，13 包 4,498 檔）**：Pool(8) 主跑 19m26s → 4,471 ok / 7 fail；
+  失敗全部恢復 —— 4 檔提高 recursionlimit（含 data036/ManufactureItem.lua 124s，
+  歷史頑敵）、3 檔 `--no-unwarp`（`Spriggan_Small` 等，unwarper deepcopy 在
+  極深 AST 上無限膨脹→OOM，輸出帶 `--- BLOCK #` 標記仍可讀）、
+  20 檔副檔名為大寫 `.LUA`（原 filter `endswith('.lua')` 漏抓，已修為 `.lower()`）。
+  最終 **4,498/4,498**，輸出 125 MB。
 - **失敗降級法**（data037 實測，3 種症狀）：
   | 症狀 | 解法 |
   |------|------|

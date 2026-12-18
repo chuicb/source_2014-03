@@ -8,7 +8,7 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | 文件 | 內容 | 狀態 |
 |------|------|------|
 | [assets/01-kom-format.md](assets/01-kom-format.md) | KOM V.0.3 格式、Algorithm 0/2、XORCRCDecrypt 解密（實測 100%） | ✅ |
-| [assets/02-lua-kl-bytecode.md](assets/02-lua-kl-bytecode.md) | KL 0x81 bytecode 反編譯管線（4,477 檔全成功）、lua 腳本架構 | ✅ |
+| [assets/02-lua-kl-bytecode.md](assets/02-lua-kl-bytecode.md) | KL 0x81 bytecode 反編譯管線（4,498/4,498 全成功 = 100%）、lua 腳本架構 | ✅ |
 | [assets/03-data-inventory.md](assets/03-data-inventory.md) | 66/173 KOM 庫存、**★角色/NPC 戰鬥模型 KOM 地圖**（data033/136/140…）、NPC 動作覆蓋 714/723 | ✅ 持續 |
 | [assets/04-ksm-motion-format.md](assets/04-ksm-motion-format.md) | `Motion_*.x` = KSM v0x200 + KAC v0x100（frame 樹/FVF 0x112/增量 keyframe、compressed=D3DX blob、sidecar .xET、KSM vs D3DX 分布），`tools/ksm_parse.py` 實測 | ✅ |
 | [assets/05-data-table-pipeline.md](assets/05-data-table-pipeline.md) | ★資料表管線：ScriptData 34 檔 xls{,m,x}/mdb 庫存、xls↔lua 1:1 實證（xlrd vs 反編譯）、轉換工具不在 repo 三證據、AnsiToUTF8 header 注入、ServerResource 75+5 區表、localization SQL 管線 | ✅ |

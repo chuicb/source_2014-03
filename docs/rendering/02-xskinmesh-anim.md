@@ -52,7 +52,7 @@ bDirectChange / bTransitionChange==false / TRANSITION==false → ChangeAnim(name
 ChangeAnim 成功 → Play(playType)
 ```
 - `ParseAnimNameFromList`（X2GameUnit.cpp:7199）：lua `ANIM_NAME_LIST = { ANIM_NAME0={名,權重},
-  ANIM_NAME1={…} … }` 累加權重配 `GetRandomIntFuture()`——**當前 4,477 個 lua 中0 使用**
+  ANIM_NAME1={…} … }` 累加權重配 `GetRandomIntFuture()`——**當前全量 4,498 個 lua 中 0 使用**
   （機制預留）。
 - 取消巨集/技能鍵的動畫切換也走同一 ChangeAnim（`physics/07` §2.4）。
 
