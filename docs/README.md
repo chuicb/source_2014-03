@@ -42,7 +42,6 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 
 ### 主要待辦
 - `physics/06 §8`：ExtraDamage 各 EDT 型別的 per-frame 行為細節表（§7 其餘全結）
-- `physics/07 §6`：CommonFrameMove 逐段、各系連段門檻總表（X/冲刺/跳躍）
 - `physics/02–04` 待辦項（PhysicProcess 細步、linemap 精讀、NPC 狀態回調全表）
 - X2NPCAI / X2SimplePathFinder / X2Camera 精讀（SkillTree 已立 09）
 

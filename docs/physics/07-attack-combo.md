@@ -215,12 +215,111 @@ CommonEventProcess()
 6. 職業/形態變體透過**同 stateID 覆蓋 table 引用與 callback**（InitState 內按 class 分支重註冊）。
 
 ## 6. TODO
-- [ ] `CommonFrameMove`（15194–17870）逐段：speed factor 推進、invincible 序列、SPEED_TIME 套用。
+- [x] `CommonFrameMove`（15194–17870）逐段 —— 已解，見 §7（SPEED_TIME 推進、
+      invincible 序列、SPEED_FACTOR 為註解掉的舊系統）。
 - [x] `SpecialAttackEventProcess` 全文 —— 已解，見 §2.4（按鍵→slot→條件/CD/MP→
       `USI_SPECIAL_ATTACK_*` 狀態）。
-- [ ] X 系列/冲刺/跳躍連段各段 EventProcess 門檻值總表（目前僅 Z1/Z2）。
+- [x] X 系列/冲刺/跳躍連段各段 EventProcess 門檻值總表 —— 已解，見 §8。
 - [x] `DamageDoubleAttack` 與 `m_bDoubleAttack` 觸發條件 —— 已解（06 §3.2 Double Attack 表）：
       觸發 = buff `m_vecDoubleAttack` 概率（DamageReact :9113）或 `EDT_DOUBLE_ATTACK`
       extra damage（:10524）；OnFrameMove 尾 `≥0.2s` → `DamageDoubleAttack()`（:9926）
       顯示第二段紅字（傷害本體已於 :9123 ×2）。
-- [ ] `EVENT_PROCESS_TIME` → `m_fEventTime[10]` 的消費點。
+- [x] `EVENT_PROCESS_TIME` → `m_fEventTime[10]` 消費點 —— 已解，見 §7.3（宏 IF/ELSE_IF_STATE_CHANGE_ON_EX_STRUCT）。
+
+
+## 7. CommonFrameMove 逐段（X2GUUser.cpp:15194–17870，原 TODO）
+
+### 7.1 分段地圖（行號錨點）
+```
+:15194 起 —— DoDelegateProcessInCommonFrameMove、騎乘習慣動作、
+  DIALOG 開關（HeadMarker/Emblem 粒子顯示）、技能冷卻（SkillTree.OnFrameMove）、
+  SuperArmorByItem 計時、Drain 粒子黑洞、寵物應援 m_petCheer 回血
+:15349-15353 CommonFrameMove_EffectSet(nowAnimTime)（騎乘用坐騎動畫時間）
+:15361+ 裝備/縮放/strip；:15784+ 舊式 Blaze 與 EDT 表情/疊層表情
+:16068 CommonFrameMove_Particle()
+:16149-16628 附魔 Frozen（Emoticon_Second 粒子、疊層 0/1/2、m_fTime 遞減、
+  m_bFrozenSlowApplied 慢速套用）與舊 Blaze 每幀 tick
+:17066 Rena 延遲信號彈 EDT 表情；:17106 移動速度變化套用；
+  :17185-17191 動畫速度比率（SkillNote）；:17204 AddOn 狀態套用
+:17248 CommonFrameMove_Invincible()
+:17386 AfterImage.OnFrameMove
+:17486 閘：bInvincible ∥ IsSuperArmor（其後段落僅在非無敵時跑）
+:17675 CommonFrameMove_TimedEvent()（§2.1 攻擊判定窗）
+:17859 ChangeWorldColorByHyperMode
+尾 —— DamageDataChangeProcess、DamageReact_ExtraDamage 相關收尾
+```
+（Future 側：`CommonFrameMoveFuture` :14611 —— ExtraDamage :15034、TimedEvent :15109、
+SPEED_TIME 推進 :14690。）
+
+### 7.2 SPEED_TIME 推進（Future :14690-14720）
+```
+lua "SPEED_TIME" 表（CommonStateStart :13542）→ m_vecSpeedFactor: TIME_SPEED
+  [1]=vSpeed.x [2]=vSpeed.y [3]=套用動畫時刻 vSpeed.z [4]=iFlag
+每幀（Future）：若 iFlag>0 且 0 ≤ vSpeed.z ≤ fNowAnimTime：
+  iFlag 1 → nowSpeed.x/y += vSpeed；2 → nowSpeed = vSpeed；
+  3 → passiveSpeed = vSpeed（Ara）
+  套用後 erase（一次性）
+```
+- **SPEED_FACTOR 系統已廢**：`CommonFrameMoveAnimSpeedFactor/MoveSpeedFactor/
+  JumpSpeedFactor`（X2GameUnit.cpp:6906/7463/7552）**整函式被註解**；
+  `SPEED_FACTOR_ID`（SFI_SPEED_1 綁圈減速…）與 SetVecJumpSpeedFactor 亦全註解 ——
+  移植時忽略，只實作 SPEED_TIME。
+- 同段 lua 另有 `SPEED_X/Y`（進即設 nowSpeed）、`PASSIVE_SPEED_X/Y`、
+  `DISABLE_GRAVITY_TIME_START/END`（重力關窗）、`IGNORE_LINE_TIME_*`（Aisha）。
+
+### 7.3 EVENT_PROCESS_TIME 消費點
+```
+解析：CommonStateStart :13702 / Future :14551 —— while BeginTable("EVENT_PROCESS_TIME", index)
+  → m_fEventTime[index]{keyInputStart=0, keyInputEnd=9999, stateChange=9999}
+  （h:3837 EventProcessTime；上限 10 組 h:3837 `m_fEventTime[10]`）
+消費：宏（X2GUUser.h:245-253，NEW_CHARACTER_EL 版）：
+  IF_STATE_CHANGE_ON_EX_STRUCT(iEventFlagIndex, iEventTImeIndex, bCondition, iStateID)
+    if (bEventFlagList[i] && nowAnimTime > m_fEventTime[t].stateChange)
+        → StateChange(iStateID)；flag = false
+    else if (bCondition && keyInputStart ≤ nowAnimTime < keyInputEnd)
+        → bEventFlagList[i] = true
+  ELSE_IF_* 同型（else 鏈）；舊版 IF_STATE_CHANGE_ON_EX_ 帶顯式三時刻
+  全庫使用：IF_STRUCT 78 處、ELSE_IF_STRUCT 77 處（X2GUEL 連段 :5408+ 即其例）
+```
+- 語義：**輸入窗 [start,end) 內按鍵 → 立 flag；flag + 動畫過 stateChange → 換狀態**
+  —— 連段取消窗與自動接續的統一機制（§2.2/§2.3 的門檻即此三時刻）。
+
+
+## 8. Elsword 連段門檻總表（原 TODO）
+
+兩套門檻來源：**C++ 事件函式內硬編碼**（輸入窗/自動接續）＋ **狀態 lua
+`EVENT_PROCESS_TIME{n} = {keyInputStart, keyInputEnd, stateChange}`**（§7.3 宏）。
+
+### 8.1 C++ 硬編碼（X2GUElsword_SwordMan.cpp EventProcess）
+| 狀態（函式 :行） | 輸入窗 | 自動接續 | 收尾 |
+|---|---|---|---|
+| ComboZ1（:7476） | oneZ ≤ **0.27** → flag；0.27–**0.4** 直接接 | flag && >0.27 → Z2 | 動畫盡 → USI_WAIT + CanNotAttack 0.1 |
+| ComboZ2（:7537） | oneZ ≤ **0.366** → flag | >0.366 → Z3（ETK 系 → ESSI_ETK_COMBO_ZZZ） | IsAnimationEnd → WAIT |
+| ComboZ3（:7608） | — | >**0.333** → Z4 | 動畫盡 → WAIT |
+| ComboZ4（:7682） | — | — | >**0.7** → WAIT |
+| ComboX1（:7758） | — | >**0.43** → X2 | >**0.6** → WAIT |
+| ComboX2（:7830） | oneX ≤**0.5**→flag0；oneZ ≤**0.5**→flag1 | >0.5→X3；flag0>0.5→**ESSI_ELK_XXX**；flag1>0.5→**X3a** | >**0.7** → WAIT |
+| ComboX3（:7935） | — | — | >0.7 → WAIT |
+| DashComboZ1（:7996） | oneZ ≤ **0.36** → flag | flag>0.36 → **DASH_COMBO_Z2**（ETK：>0.3666 → ETK_DASH_COMBO_ZZ） | >**0.9** → WAIT |
+| DashComboZ2（:8069） | — | IsAnimationEnd → WAIT/JUMP_DOWN | |
+| DashJumpComboZ1/Z2（:8540/:8577） | oneZ → flag | IsAnimationEnd → **DJ_COMBO_Z2/Z3**；離地 → DASH_JUMP_LANDING | |
+| DashJumpComboX1（:8723） | oneX/oneZ/… → flag0/1/2 | IsAnimationEnd → **DJ_COMBO_X2**（分支 X2a / ERS_DASH_JUMP_XZ） | |
+| DashEventProcess（:5854） | 鍵序：Z→DASH_COMBO_Z1、X→DASH_ATTACK_X、前+Z→GRAB/THROW、跳→DASH_JUMP… | | 無力 → DASH_END（4 變體） |
+| DashJumpEventProcess（:6073） | Z→**DJ_COMBO_Z1**、X→**DJ_COMBO_X1**、著地/爬牆/牆落分支 | | |
+
+### 8.2 狀態 lua EVENT_PROCESS_TIME（data036/Elsword_SwordMan.lua）
+| 狀態 | {start, end, stateChange} |
+|---|---|
+| ESSI_COMBO_Z2 | {0, 0.366, 0.366} |
+| ESSI_COMBO_Z3 | {0.2, 0.5, 0.33}（組0/組1 同值） |
+| ESSI_COMBO_X1 | {0, 0.3666, 0.3666} |
+| ESSI_COMBO_X2 | {0.4, 0.8, 0.5}（×3 組） |
+| ESSI_ETK_COMBO_ZZZ | {0.266, 0.6, 0.6} |
+| ESSI_ETK_COMBO_ZZZZ | {0.266, 0.533, 0.533} |
+| ESSI_ETK_COMBO_XX | {0, 0.666, 0.666}（×2） |
+| ESSI_ETK_COMBO_XXX_LOOP | {0, 0.433, 0.433}（×2） |
+| ESSI_EIS_DASH_COMBO_XX | {0, 0.86, 0.86} |
+
+（其餘職業 lua：data036 13 檔含 EVENT_PROCESS_TIME —— Chung_Iron_Cannon/
+Eve_Nasod/Ara_Martial_Artist/Lire_ElvenRanger/ELESIS_KNIGHT/Add_NasodRuler +
+data037 NPC 3 檔。）
