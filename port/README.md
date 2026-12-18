@@ -13,6 +13,7 @@
 | physics/03 KTDGLineMap（線型/線組/查詢） | `src/game/linemap.ts` | ✅ 骨架 |
 | physics/10 §4 X2SimplePathFinder（貪心狀態機） | `src/game/pathfinder.ts` | ✅ 地面核心 |
 | physics/04 狀態機（StateParam/USI/StateChange/連段鏈） | `src/game/stateMachine.ts` | ✅ 遷移與回調核心 |
+| physics/06 傷害管線（防禦率/乘算鏈/爆擊背擊/HitGap） | `src/game/damage.ts` | ✅ 公式與計時器核心 |
 | physics/04 狀態機 SCT_AI_* 訊息 | `src/game/stateMachine.ts` | ⬜ 路線 |
 | physics/05–07 碰撞/傷害/連段 | `src/combat/*` | ⬜ 路線 |
 | physics/08–09 Buff/技能樹 | `src/progress/*` | ⬜ 路線 |
