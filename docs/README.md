@@ -33,12 +33,14 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | 文件 | 內容 | 狀態 |
 |------|------|------|
 | [rendering/01-pipeline.md](rendering/01-pipeline.md) | ★幀繪製鏈、32 圖層組、RenderHint 批次、StateManager、RENDER_TYPE 卡通管線、設備資源（Texture+TET/XET/XMesh/XSkinMesh）、子系統全景、投影 1024×768 | ✅ |
+| [rendering/02-xskinmesh-anim.md](rendering/02-xskinmesh-anim.md) | 狀態→動畫綁定（ANIM_NAME…）、ChangeAnim 雙軌混合、播放型/速度鏈、XET AniData、RENDER_HINT 掛接 | ✅ 基本 |
 
 ### 主要待辦
-- `physics/06 §7`：DamageReact critical 細節、CalcHitDodgePercent、UnitToUnit 迭代、
-  CalcLevelFactor/CalcExtraAttackPower、NPC DamageReact 差異、ExtraDamagePack 行為表
-- `physics/07 §6`：CommonFrameMove 逐段、SpecialAttackEventProcess、各系連段門檻總表
+- `physics/06 §7`：DamageReact critical 細節、UnitToUnit 迭代、
+  CalcLevelFactor/CalcExtraAttackPower、NPC DamageReact 差異、ExtraDamage 各型別行為
+- `physics/07 §6`：CommonFrameMove 逐段、各系連段門檻總表（X/冲刺/跳躍）
+- `physics/02–04` 待辦項（PhysicProcess 細步、linemap 精讀、NPC 狀態回調全表）
 - X2NPCAI / X2SimplePathFinder / X2Camera 精讀（SkillTree 已立 09）
-- 渲染深入：XSkinMesh/Anim、粒子、UI DLG lua、字型、卡通 shader（rendering/01 §8）
+- 渲染深入：粒子、UI DLG lua、字型、卡通 shader、背景載入優先序（rendering/01 §8）
 - 資料表管線（xls → lua）與 ScriptData/*.xls
-- 角色戰鬥模型所在 KOM（見 assets/03 §4）
+- KOM 續下（66/173；manifest 探測法見 assets/03 §4）、KSM compressed KAC / Load_LuaData（assets/04 §7）

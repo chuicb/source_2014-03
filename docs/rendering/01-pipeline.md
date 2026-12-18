@@ -136,7 +136,7 @@ ortho:       D3DXMatrixOrthoLH(1024, 768, Near, Far)   // BUBBLE_BOBBLE_TEST: 10
 UI 設計解析度固定 **1024×768**（ortho）；3D FOV 90°。
 
 ## 8. TODO（渲染深入篇）
-- [ ] `02-xskinmesh-anim.md`：.x 蒙皮格式、XET 幀序列、XSkinAnim 混合/transition 精讀。
+- [x] `02-xskinmesh-anim.md`：**已完成** — 狀態 lua key 綁定（ANIM_NAME/PLAY_TYPE/TRANSITION）、ChangeAnim 雙軌混合、OnFrameMove 播放型、速度鏈、XET AniData、RENDER_HINT 掛接（KSM 二進位見 assets/04）。
 - [ ] `03-particle.md`：ParticleSystem 事件模型 + Game_*Particle.txt 資料格式。
 - [ ] `04-ui-dialog.md`：DLG_*.lua 版面語言 + controls 欄位。
 - [ ] `05-font-picchar.md`：字型檔與 PicChar 跳字。
