@@ -105,5 +105,24 @@ do {
 
 ## 6. 待辦
 
-- [ ] `OnFrameMove_PostProcess / BackupPosition` 內容未讀（呼叫點 X2Game.cpp:3127/3129 已定位）。
+- [x] `OnFrameMove_PostProcess / BackupPosition` 內容 —— 已讀：
+      - **BackupPosition**（`X2GUUser.h:1556`，`X2OPTIMIZE_NPC_NONHOST_SIMULATION`）：
+        備份 **future** syncData 的 `position/lastTouchLineIndex/bFootOnLine` →
+        `m_vPositionBackup/m_iPositionBackup_LineIndex/m_bPositionBackup_FootOnLine`，
+        `m_bPositionBackup=true`（狀態切換時 :1551/:1738/:2336/:2556 清旗，下次取用時
+        `GetPositionBackup()` 懶重建 — X2GameUnit.h:2382）。
+      - **OnFrameMove_PostProcess**：user = `{ BackupPosition(); }`（X2GUUser.h:1567）；
+        NPC（X2GUNPC.cpp:25046, `X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE`）=
+        `m_kNonHostReaction.PhysicProcess_UpdateRelativePos(...)`（非主機端反應預測）
+        + BackupPosition。
+      - 呼叫點 X2Game.cpp:3127/3129 = 每單位幀移後備份；消費端 = NPC 碰撞/方向判定
+        （X2GUNPC.cpp:29460+ 用彼此的 backup 比對）、`X2GUUser.cpp:33621` 攝影/瞄準。
+      - **相關：`PhysicProcess_UpdateRelativePos`**（X2GUUser.cpp:36759，my unit 於
+        OnFrameMove `PushFrameData` 前呼叫 :6662；`X2OPTIMIZE_USER_USER_PUSH_PASS_SYNC`）：
+        以 **future 位置**算與各使用者單位的相對方位（dot(dirVector, 他−我) →
+        1/2=左/右、3/4=下/上），比對主機端 `GetRelativePos`，存
+        `m_acLocalRelativePos[]`+`m_afLocalRelativePosTimers[]`——**非主機端 unit push/
+        穿越（bCanPassUnit）的本地預測**。NPC 端對稱實作
+        `KNonHostReaction::PhysicProcess_UpdateRelativePos`（X2GUNPC.cpp:1492，
+        local/非 local 兩分支），於 NPC PostProcess 內呼叫。
 - [ ] 遠端同步包 `FrameUDPPack` 編解碼（X2ServerPacket）未讀。

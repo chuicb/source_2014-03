@@ -180,5 +180,8 @@ CommonEventProcess()
 - [ ] `CommonFrameMove`（15194–17870）逐段：speed factor 推進、invincible 序列、SPEED_TIME 套用。
 - [ ] `SpecialAttackEventProcess` 全文（技能鍵判定/CD/MP）。
 - [ ] X 系列/冲刺/跳躍連段各段 EventProcess 門檻值總表（目前僅 Z1/Z2）。
-- [ ] `DamageDoubleAttack` 與 `m_bDoubleAttack` 觸發條件。
+- [x] `DamageDoubleAttack` 與 `m_bDoubleAttack` 觸發條件 —— 已解（06 §3.2 Double Attack 表）：
+      觸發 = buff `m_vecDoubleAttack` 概率（DamageReact :9113）或 `EDT_DOUBLE_ATTACK`
+      extra damage（:10524）；OnFrameMove 尾 `≥0.2s` → `DamageDoubleAttack()`（:9926）
+      顯示第二段紅字（傷害本體已於 :9123 ×2）。
 - [ ] `EVENT_PROCESS_TIME` → `m_fEventTime[10]` 的消費點。

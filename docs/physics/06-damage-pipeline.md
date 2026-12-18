@@ -84,7 +84,14 @@ fFinalDamage = GetFinalDamage(pDamageData)                     :8841
 ×      致命一擊 critical（:9046–9070，倍率分支；GetFinalDamage 尾註：
        「critical ×2 的程式碼在本函式之外」）
 ×1.1   attacker endurance attack（SkillNote）— 在 GetFinalDamage 內
-×2     defender 某些狀態（:9121，需讀 9100–9140 上下文 — TODO）
+×2     **Double Attack**：`AT_NORMAL` 且 `IsDoubleAttackByBuff()`（:9113–9116，
+      隨機 = `m_vecDoubleAttack` 各 buff 的 rate，X2GameUnit.cpp:12410）
+      或 ExtraDamage `EDT_DOUBLE_ATTACK`（:10524）→ `m_bDoubleAttack` →
+      `fFinalDamage *= 2`（:9123，紅色顯示）。二次顯示 = OnFrameMove 尾部
+      `m_fDoubleAttackTime ≥ 0.2s` → `DamageDoubleAttack()`（:6726–6731 → :9926：
+      紅字+四顆粒子+鏡頭震動，純顯示；UI 分割點 :9262/:9299/:9320）。
+      buff 增刪 `Add/RemoveDoubleAttack`（X2GameUnit.cpp:12388/:12399），
+      react 起點 :7610 清旗、:9928 清計時
 drain  fDrainDamage = fFinalDamage × m_fDrainHpRate → attacker UpNowHp(+)  :9145
 扣血   UpNowHp(-fFinalDamage)                                    :9485
 下限   XS_TRAINING_GAME：HP≤0 → SetNowHp(1)                      :9490
@@ -251,7 +258,7 @@ HIT_ADD_HP_PERCENT
 
 ## 7. TODO（本節未完）
 - [ ] DamageReact 8960–9440 細節：critical 倍率分支全文、HIT_ADD_MP/TECH_POINT、
-      傷害數字種類（一般/爆擊/反擊）、:9121 ×2 的確切條件。
+      傷害數字種類（一般/爆擊/反擊）。（×2 條件已解 = Double Attack，見 §3.2 表）
 - [ ] DamageReact 9600–9930 收尾：受擊特效/音效/extra damage 套用順序。
 - [ ] `CalcHitDodgePercent`（X2DamageManager.cpp:2688）閃避公式全文。
 - [ ] `UnitToUnit` :1260–1594 完整碰撞迭代（含 `CollisionDataCheckFromUnitToUnit` :3256）。
