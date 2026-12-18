@@ -139,6 +139,6 @@ UI 設計解析度固定 **1024×768**（ortho）；3D FOV 90°。
 - [x] `02-xskinmesh-anim.md`：**已完成** — 狀態 lua key 綁定（ANIM_NAME/PLAY_TYPE/TRANSITION）、ChangeAnim 雙軌混合、OnFrameMove 播放型、速度鏈、XET AniData、RENDER_HINT 掛接（KSM 二進位見 assets/04）。
 - [x] `03-particle.md`：**已完成** — 4 系統載入、token-stream 檔式（Fade so From…語法）、EVENT_TYPE/RunEvent 觸發語義、CreateSequence/emit/特效鏈、XMeshPlayer。
 - [x] `04-ui-dialog.md`：**已完成** — Dialog/Manager 樹、919 DLG lua 語法+Create* 統計、控制項 14 型、KM_UI_CONTROL_CUSTOM_EVENT 路由、X2_DIALOG_LAYER、TGA/TET key。
-- [ ] `05-font-picchar.md`：字型檔與 PicChar 跳字。
+- [x] `05-font-picchar.md`：**已完成** — FreeType/FontArticle 佇列（SHADOW/SHELL/spread）、PicChar PC_<ascii>.dds+粒子序列、傷害數字用法。
 - [ ] `06-cartoon-shader.md`：Effect 檔（.fx？）與卡通/描邊/流光 pass 全參數。
 - [ ] 背景載入線程優先序（EPriority）與記憶體策略（bAlwaysHigh）。
