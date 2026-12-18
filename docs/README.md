@@ -10,7 +10,7 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [assets/01-kom-format.md](assets/01-kom-format.md) | KOM V.0.3 格式、Algorithm 0/2、XORCRCDecrypt 解密（實測 100%） | ✅ |
 | [assets/02-lua-kl-bytecode.md](assets/02-lua-kl-bytecode.md) | KL 0x81 bytecode 反編譯管線（4,477 檔全成功）、lua 腳本架構 | ✅ |
 | [assets/03-data-inventory.md](assets/03-data-inventory.md) | 66/173 KOM 庫存、**★角色/NPC 戰鬥模型 KOM 地圖**（data033/136/140…）、NPC 動作覆蓋 714/723 | ✅ 持續 |
-| [assets/04-ksm-motion-format.md](assets/04-ksm-motion-format.md) | `Motion_*.x` = KSM v0x200 + KAC v0x100（frame 樹/FVF mesh/增量 keyframe），`tools/ksm_parse.py` 實測 | ✅ 基本 |
+| [assets/04-ksm-motion-format.md](assets/04-ksm-motion-format.md) | `Motion_*.x` = KSM v0x200 + KAC v0x100（frame 樹/FVF 0x112/增量 keyframe、compressed=D3DX blob、sidecar .xET、KSM vs D3DX 分布），`tools/ksm_parse.py` 實測 | ✅ |
 
 工具（repo 內，可重跑）：`tools/kom_extract.py`、`tools/kl_decompile.py`。
 
@@ -33,17 +33,20 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | 文件 | 內容 | 狀態 |
 |------|------|------|
 | [rendering/01-pipeline.md](rendering/01-pipeline.md) | ★幀繪製鏈、32 圖層組、RenderHint 批次、StateManager、RENDER_TYPE 卡通管線、設備資源（Texture+TET/XET/XMesh/XSkinMesh）、子系統全景、投影 1024×768 | ✅ |
-| [rendering/02-xskinmesh-anim.md](rendering/02-xskinmesh-anim.md) | 狀態→動畫綁定（ANIM_NAME…）、ChangeAnim 雙軌混合、播放型/速度鏈、XET AniData、RENDER_HINT 掛接 | ✅ 基本 |
-| [rendering/03-particle.md](rendering/03-particle.md) | 4 粒子系統（UI/Game×Major/Minor）、GameMajorParticle23 檔 8,645 sequences、token 文法、事件 Fade/單發語義、emit/特效鏈、XMeshPlayer | ✅ 基本 |
-| [rendering/04-ui-dialog.md](rendering/04-ui-dialog.md) | CKTDGUIDialog/Manager、919 個 DLG lua 版面腳本語法、控制項 14 型、KM_UI_CONTROL_CUSTOM_EVENT、X2_DIALOG_LAYER、TGA+TET | ✅ 基本 |
-| [rendering/05-font-picchar.md](rendering/05-font-picchar.md) | FontManager/CUKFont（FreeType GULIM+JhengHeiBold）、FontArticle 佇列與 spread 跳字、PicChar 點陣字（PC_<ascii>.dds+粒子序列、傷害數字） | ✅ 基本 |
-| [rendering/06-cartoon-shader.md](rendering/06-cartoon-shader.md) | XRenderer.fx 21 techniques（CARTOON_*/LIGHT_FLOW/ADD/FADE）、反面外殼外框、Cartoon ramp 貼圖、RenderParam、PostEffect DOF | ✅ 基本 |
-| [rendering/07-background-loading.md](rendering/07-background-loading.md) | EPriority 三階佇列（BLOCKING/HIGH/LOW）、背景執行緒 512KB 片預算、ProcessForegroundQueue 每4幀1個、DETAIL_LEVEL 降級與 bAlwaysHigh/DLG_/HQ_ 白名單 | ✅ 基本 |
+| [rendering/02-xskinmesh-anim.md](rendering/02-xskinmesh-anim.md) | 狀態→動畫綁定（ANIM_NAME…）、ChangeAnim 雙軌混合、播放型/速度鏈、XET AniData、RENDER_HINT 掛接 | ✅ |
+| [rendering/03-particle.md](rendering/03-particle.md) | 4 粒子系統（UI/Game×Major/Minor）、GameMajorParticle23 檔 8,645 sequences、token 文法、事件 Fade/單發語義、emit/特效鏈、XMeshPlayer | ✅ |
+| [rendering/04-ui-dialog.md](rendering/04-ui-dialog.md) | CKTDGUIDialog/Manager、919 個 DLG lua 版面腳本語法、控制項 14 型、KM_UI_CONTROL_CUSTOM_EVENT、X2_DIALOG_LAYER、TGA+TET | ✅ |
+| [rendering/05-font-picchar.md](rendering/05-font-picchar.md) | FontManager/CUKFont（FreeType GULIM+JhengHeiBold）、FontArticle 佇列與 spread 跳字、PicChar 點陣字（PC_<ascii>.dds+粒子序列、傷害數字） | ✅ |
+| [rendering/06-cartoon-shader.md](rendering/06-cartoon-shader.md) | XRenderer.fx data041 版 19 techniques（0 pixel shader、vsArray*11 變體）、反面外殼外框、Cartoon ramp 貼圖、RenderParam 全表、FOG_WORLD、PostEffect DOF | ✅ |
+| [rendering/07-background-loading.md](rendering/07-background-loading.md) | EPriority 三階佇列（BLOCKING/HIGH/LOW）、背景執行緒 512KB 片預算、ProcessForegroundQueue 每4幀1個、DETAIL_LEVEL 降級與 bAlwaysHigh/DLG_/HQ_ 白名單 | ✅ |
 
 ### 主要待辦
-- **物理子系全數歸零（0 項）**：03 普查（515 檔 17,776 線 key 頻率）、09 SA 全量 142 值 + lua 對照（data036 重解）+ SkillNote/SocketGroup —— 全書剩 33 項（渲染 29 + 資產 4）
-- X2NPCAI（已讀 §10）/ X2SimplePathFinder / X2Camera 精讀 → 擬立 doc10
-- physics/04 §8-§10 已全解 → 06/07/04 三份歸零；全書 TODO 40 項（2026-09-18）
-
-- 資料表管線（xls → lua）與 ScriptData/*.xls
-- KOM 續下（66/173；manifest 探測法見 assets/03 §4）、KSM compressed KAC / Load_LuaData（assets/04 §7）
+- **全書 §-級 TODO 歸零（0 項，2026-12-18）**：physics 01-09、rendering 01-07、assets 01-04 全部
+  `- [x]`；細讀證據補在各檔尾章（§5-§10「細讀補完（原待辦）」，全 assert-gated 寫入）。
+  本段收尾補完重點：rendering/03 十六事件語義 + EffectSet 2,923 templet 普查、
+  rendering/04 TET 雙格式 + eventID base 表、rendering/05 **PC_*.dds = data049.kom**、
+  rendering/06 XRenderer 19 technique（0 PS）+ FOG_WORLD、assets/04 KAC compressed
+  讀寫端 + Load_LuaData=sidecar .xET + FVF 0x112 全抽樣 + KSM/D3DX 分布普查。
+- 下一階段：**doc10 —— X2NPCAI / X2SimplePathFinder / X2Camera 精讀**（三份合併）。
+- 長期項：資料表管線（xls → lua）與 ScriptData/*.xls；KOM 續下
+  （manifest 探測法見 assets/03 §4）。

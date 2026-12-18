@@ -12,7 +12,7 @@
   在 :254 依 magic 分流：`KSM ` → `LoadKSkinnedMesh`，否則走 `D3DXLoadMeshHierarchyFromXInMemory`（標準 X）。
 - 版本 `KOGSKINNEDMESH_FORMAT_VERSION = 0x0200`（`KTDXDeviceXSkinMesh.h:24-25`）。
 - 所有動畫檔在 `data033.kom`（使用者129檔）與各 NPC 包（`docs/assets/03` §1b 地圖）。
-- 載入後還會 `Load_LuaData`（:1365，檔內嵌 lua 資料）與 `ComputeCollisionData`（:568，
+- 載入後還會 `Load_LuaData`（:1365，**開啟 sidecar `<檔名>.xET`**，非檔尾嵌入；見 §8.2）與 `ComputeCollisionData`（:568，
   以 `m_fBoundingRadius > 0` 的 frame 做碰撞球——見 §5 實證）。
 
 ## 2. 結構（全部 `#pragma pack(1)`，offset 均為**絕對檔案位移**）
@@ -115,14 +115,108 @@ mesh[67] (空名)        V=9   F=8    → 攻擊盒 dummy（frame bound>0）
 | frame 樹 + TransformationMatrix | joint層級（bone palettes 由 `offBones` 的 offset matrix + `iIndex_BoneFrame` 組裝） |
 | FVF 頂點陣列 | 依 `m_dwFVF` 展開 interleaved buffer（位置/法線/UV/blend weight/blend index） |
 | KAC keyframed tracks | CPU 關鍵幀插值（scale/translation/rotation 分離、增量還原）→ 產 joint matrix |
-| KAC compressed type | 需實作量化解碼（`X2OPTIMIZE_ANIMATION_LOSSY_COMPRESSION`，本 repo 未見寫入端，暫遇不到） |
+| KAC compressed type | blob = D3DX `GetCompressedData` 原生輸出，讀端 `D3DXCreateCompressedAnimationSet` 還原（repo 內有 writer，見 §8.1） |
 | mesh 按部位分片 | 服裝換裝 = 換 mesh 子集的貼圖/幾何（對應 data015+ 部件 KOM） |
 | AttackBox frames | 骨骼掛點 → 對應 physics 06 的傷害判定框 |
 
 ## 7. TODO
 
-- [ ] `KACCompressedAnimationSet`（type=1）量化格式：找 writer（_WriteToFileSerializer :20）
-      或實測哪個檔用到（本輪抽樣全為 type=0）。
-- [ ] `Load_LuaData`（XSkinMesh.cpp:1365）：檔尾嵌入 lua 的確切位置/格式。
-- [ ] FVF 位元組布局逐 bit（`m_dwFVF` 值抽樣 + `D3DXGetFVFVertexSize` 對表）。
-- [ ] 標準 `.x`（非 KSM）檔的分布（`LoadD3DXSkinnedMesh` 路徑）——哪些 KOM 用。
+- [x] `KACCompressedAnimationSet`（type=1）格式 —— writer/reader 均在 repo，見 §8.1。
+- [x] `Load_LuaData`（KTDXDeviceXSkinMesh.cpp:1365）—— **非檔尾嵌入**，為 sidecar `.xET`，見 §8.2。
+- [x] FVF 位元組布局（54 檔/329 mesh 抽樣全為 0x112），見 §8.3。
+- [x] 標準 `.x`（非 KSM）分布 —— 已實測 4 個 KOM 魔數普查，見 §8.4。
+
+## 8. 細讀補完（原待辦）
+
+### 8.1 `KACCompressedAnimationSet`（type=1）—— writer/reader 皆在 repo
+```
+enum（KTDXAnimationController.cpp:27-28）：EAC_KEYFRAMED=0、EAC_COMPRESSED=1
+struct（:73-77）：KACCompressedAnimationSet : KACAnimationSet{offName,type,tps,playback}
+                  + DWORD m_dwCompressedDataSize + BYTE m_abCompressedData[]
+writer `_WriteToFileSerializer`（:1811-1941，_KSMTOOL 建置）：
+  keyframed 路徑（:1816-1888）：ID3DXKeyframedAnimationSet → _OptimizeKeys +
+    _PackKeys（KACKey{float m_fTime; BYTE m_byType} :51-55 + float 載荷，
+    KACKeyframedAnimation{frameIdx, numKeys, keys[]} :58-63）
+  compressed 路徑（:1893-1939）：pCompressed->GetCompressedData(&buf) →
+    struct + CopyMemory(m_abCompressedData, buf) —— **blob 即 D3DX 壓縮動畫集
+    原生位元組，無自訂量化**（`ID3DXCompressedAnimationSet` = D3DX Bink-style 內部格式）
+reader `_ReadFromMemoryDeserializer`（:1737-1790）：
+  AccessData(struct) + AccessData(payload, size) → D3DXCreateBuffer →
+  D3DXCreateCompressedAnimationSet(name, tps, (D3DXPLAYBACK_TYPE)playback,
+    pBuffer, 0, NULL, &set) → RegisterAnimationSet
+→ 移植結論：type=1 不需自寫解碼器，直接等價實現 D3DX compressed set 或
+  全部轉產 keyframed（writer 端可選 keyframed 分支）。
+（抽樣檔全 type=0 —— 見 §5；type=1 檔未實見，但讀寫路徑完整。）
+```
+
+### 8.2 `Load_LuaData` —— **sidecar `.xET`，非檔尾嵌入**
+```
+KTDXDeviceXSkinMesh.cpp:1365-1380：
+  XETFileName = m_DeviceID + L"ET"   （Motion_NPC_RUBEN_ANNE.x → …xET）
+  m_pXET = DeviceManager::OpenXET(XETFileName)   （載入鏈 :274 proxy.Load_LuaData(0L)）
+實測（data013 解壓 249 檔）：13 個 Motion_NPC_*.XET 與同名 .x 成對存在
+  （motion_npc_ruben_anne.x/.xet、belder_grail、all_camilla 三對全中）
+XET 內容雙格式（同 TET 模式）：
+  二進位（KTDXDeviceXET_Preprocessing.h:5-97）：magic 'XET '、version 0x0100、
+    KXETFormatHeader{numChangeTexture, numAniData, numAniEventTexChange,
+      KXETFormatMultiStage1/2{offBlendTexName, colorOP}} +
+    KXETFormatChangeTexture[]{offOrg, offChange} +
+    KXETFormatAniData[]{offAniName, fTransitionTime, fAniMaxTime,
+      wNum/wIndexAniEventTexChange} +
+    KXETFormatAniTexChangeEvent[]{offOrg, offChange, fStart, fEnd} + 字串表
+    （offset 欄位法：GetChangeTextureOffset=sizeof(Header) 依次推進 :88-91）
+  Lua 源檔：decl g_pXET=XETProxy → DoMemoryNotEncrypt
+    （Preprocessing.cpp:142-144/:185-187；proxy API：AddChangeTexture、
+      SetMultiTexStage1/2、AddAniData、AddAniDataByFrame、AniData.SetTexChangeEvent
+      —— RegisterLuabind :10-27）
+用途：換貼圖表（ChangeTextureMap）+ 動畫貼圖切換（NameAniDataMap），
+  由 ParticleSystem（KTDGParticleSystem.cpp:5317-5332 m_pChangeTexXET/m_pMultiTexXET/
+  m_pAniXET）、SkyDome（:132/140）、XMesh（:1390/1396）等持用 —— 與 doc03 的
+  CHANGETEXXET/MULTITEXXET/ANIXET 同族。
+（CKTDXDeviceXMesh 同樣 LoadXET → OpenXET，:150/:1390。）
+```
+
+### 8.3 FVF 抽樣與逐 bit 布局
+```
+抽樣（tools/ksm_parse.py，本輪實測）：
+  data002：4 個 KSM / 35 mesh containers —— 全 0x112
+  data013：44 個 KSM / 288 mesh —— 全 0x112（含 28 骨/20 palette 蒙皮 mesh）
+  data021：6 個 KSM / 6 mesh —— 全 0x112
+  合計 54 檔、329 mesh，FVF 唯一值 = 0x112
+0x112 = D3DFVF_XYZ(0x002) | D3DFVF_NORMAL(0x010) | D3DFVF_TEX1(0x100)
+  → D3DXGetFVFVertexSize(0x112) = 12 + 12 + 8 = 32 B/mesh vertex：
+    +0  float3 position
+    +12 float3 normal
+    +24 float2 texcoord0
+  loader 嚴格斷言：vertex stride == D3DXGetFVFVertexSize(m_dwFVF)
+    （KTDXDeviceXSkinMesh.cpp:1645-1651，不符 → KEM_ERROR264）
+  m_dwOptions 只存 D3DXMESH_32BIT（writer :1953 GetOptions() & D3DXMESH_32BIT）
+**蒙皮權重不在 FVF/頂點緩衝**：
+  KSMBone[]{m_d3dmBoneOffset(64B), m_iIndex_BoneFrame, m_dwNumInfluences,
+            m_dwOffset_Influences}（:73-80）
+  influences blob = DWORD vertexIndex[numInfluences] + float weight[numInfluences]
+    → pSkinInfo->SetBoneInfluence（:1804-1814）
+  即 **per-bone 影響清單（骨主序）**，與頂點分離；執行期再由
+  D3DXGenerateSkinnedMesh（:2243 註）打包成 BLENDWEIGHT/BLENDINDEX 順序聲明
+  （XRenderer.fx VS_SKIN_INPUT：float3 BlendWeights:BLENDWEIGHT +
+    float4 BlendIndices:BLENDINDICES，:43-44；UBYTE4 解碼 :143）
+```
+
+### 8.4 標準 `.x`（非 KSM）分布 —— 4 KOM 魔數普查
+```
+分派（KTDXDeviceXSkinMesh.cpp:254-263）：
+  *pData == 'KSM ' → LoadKSkinnedMesh（:975 起）
+  else            → LoadD3DXSkinnedMesh（:1231）→ D3DXLoadMeshHierarchyFromXInMemory
+                    （:1247，標準 D3DX .x 層級模板；失敗訊息含前 4 字元魔數）
+魔數實測（kom_extract 全解 + 首 4B 統計）：
+  data002（1,171 檔）：xof 645（497 .x + 152 .y）／KSM 4（Effect_* 動作檔）
+    → 部件網格 MESH_*、特效 .x/.y = 標準 D3DX（binary `xof 0303bzip0032`）
+  data013（249 檔）  ：KSM 44（Motion_NPC_*.x）／xof 6／XET 13
+  data016（1,705 檔）：xof 876（Hyper_Mesh_*/服裝部件 .X/.Y）／KSM 0／XET 104
+    → 服裝/造型部件 KOM 全為標準 D3DX .x
+  data021（35 檔）   ：KSM 6（Mesh_*_Base_SD）／xof 3（Mesh_*_Base_SD.X 同名混裝）
+  data033/data136    ：Motion_*.x = KSM（§5 已證）
+→ 結論：**KSM 只出現在動作包**（data033/136/013 + data002 的 4 個 Effect_ 檔）；
+  網格部件/服裝/特效包（data002/016/021，及 assets/03 所列 data003/004/099 的
+  .y）走 LoadD3DXSkinnedMesh —— 移植時兩條 loader 都要備。
+```
