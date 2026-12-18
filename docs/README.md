@@ -25,12 +25,19 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [physics/06-damage-pipeline.md](physics/06-damage-pipeline.md) | ★DamageCheck 分派、HitGap/群組傷害、DamageReact 扣血鏈、**GetFinalDamage 公式**（防禦率 348/62 常數、完整乘算鏈）、SetDamageDataFromLUA 全 key | ✅ 部分 |
 | [physics/07-attack-combo.md](physics/07-attack-combo.md) | ★狀態表載入（CommonStateStart/Future 全 key）、ATTACK_TIME 攻擊窗、連段鏈（預輸入+硬編 0.27/0.4 視窗）、取消巨集、DAMAGE_DATA_NEXT、Combo UI 三件套 | ✅ 部分 |
 | [physics/08-buff-system.md](physics/08-buff-system.md) | ★Buff 三件套（Behavior/Finalizer/Displayer）、全部枚舉（BBT/BFT/BDT…）、BuffFactor 三進路、與速度/傷害公式掛鉤 | ✅ 部分 |
+| [physics/09-skill-tree.md](physics/09-skill-tree.md) | ★SkillTemplet 欄位與 AddSkillTemplet_LUA 全 key、SA_* 能力表、SkillTreeTemplet 樹節點、載入管線（SkillData 先行+Trans 校驗）、與傷害/取消掛鉤 | ✅ 部分 |
+
+## 渲染（WebGPU 重寫依據）
+
+| 文件 | 內容 | 狀態 |
+|------|------|------|
+| [rendering/01-pipeline.md](rendering/01-pipeline.md) | ★幀繪製鏈、32 圖層組、RenderHint 批次、StateManager、RENDER_TYPE 卡通管線、設備資源（Texture+TET/XET/XMesh/XSkinMesh）、子系統全景、投影 1024×768 | ✅ |
 
 ### 主要待辦
 - `physics/06 §7`：DamageReact critical 細節、CalcHitDodgePercent、UnitToUnit 迭代、
   CalcLevelFactor/CalcExtraAttackPower、NPC DamageReact 差異、ExtraDamagePack 行為表
 - `physics/07 §6`：CommonFrameMove 逐段、SpecialAttackEventProcess、各系連段門檻總表
-- X2SkillTree / X2UserSkillTree 精讀（Buff 已立 08）、X2NPCAI / X2SimplePathFinder / X2Camera 精讀
-- 渲染管線（KTDXDevice*、XSkinMesh、粒子、TET/XET、UI Dialog、字型、音訊）
+- X2NPCAI / X2SimplePathFinder / X2Camera 精讀（SkillTree 已立 09）
+- 渲染深入：XSkinMesh/Anim、粒子、UI DLG lua、字型、卡通 shader（rendering/01 §8）
 - 資料表管線（xls → lua）與 ScriptData/*.xls
 - 角色戰鬥模型所在 KOM（見 assets/03 §4）
