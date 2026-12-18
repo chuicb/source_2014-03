@@ -41,7 +41,7 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [rendering/07-background-loading.md](rendering/07-background-loading.md) | EPriority 三階佇列（BLOCKING/HIGH/LOW）、背景執行緒 512KB 片預算、ProcessForegroundQueue 每4幀1個、DETAIL_LEVEL 降級與 bAlwaysHigh/DLG_/HQ_ 白名單 | ✅ 基本 |
 
 ### 主要待辦
-- 物理子系 7 項：01（FrameUDPPack）、02（NPC PhysicProcess）、03（linemap 普查）、08（ParsingScript）、09（SA 枚舉 + 3）
+- 物理子系 5 項：02（NPC PhysicProcess）、03（linemap 普查）、09（SA 枚舉 + SkillNote + 2）；01/06/07/04/08 已歸零（全書 38 項）
 - X2NPCAI（已讀 §10）/ X2SimplePathFinder / X2Camera 精讀 → 擬立 doc10
 - physics/04 §8-§10 已全解 → 06/07/04 三份歸零；全書 TODO 40 項（2026-09-18）
 

@@ -204,6 +204,48 @@ while (vItr != end) {
   `docs/rendering/01` §5 RENDER_TYPE。
 
 ## 7. 剩餘 TODO
-- [ ] `CX2BuffBehaviorTemplet::ParsingScript` / `ParsingCombinationBehavior`
-      （X2BuffBehaviorTemplet.cpp:28）各 BBT 子表 key 全表（約70 類，逐類抄錄）。
+- [x] `ParsingCombinationBehavior` + 各 BBT 子表 key —— 已解，見 §8。
 - [x] ~~X2SkillTree 獨立文件~~ → `docs/physics/09-skill-tree.md`。
+
+## 8. ParsingCombinationBehavior 與 BBT 子表 key（原待辦）
+
+### 8.1 機制（X2BuffBehaviorTemplet.cpp:28-160）
+```
+CX2BuffTempletManager::GetCombination（X2BuffTempletManager.cpp:126）：
+  BeginTable("COMBINATION") → 1-based 數值序列 = behavior type 列表
+ParsingCombinationBehavior（cpp:28）：對每個 type switch：
+  CASE_BEHAVIOR_TEMPLET(Class, BBT_xxx) 宏（cpp:10-18）：
+    new Class → ParsingBehaviorTemplateMethod(lua, STRINGIZE(BBT_xxx))
+      （cpp:172-185：BeginTable(子表名) → virtual ParsingBehavior(lua)）
+    失敗 → DISPLAY_ERROR
+  BBT_EMPTY → return true（停止）；default → "Unknown Behavior Templet Type"
+  EXCEPTION_BUFF_FACTOR_VER2：BBT_REFLECT_MAGIC 非 Ara build 跳過
+```
+
+### 8.2 BBT → 實作類別（switch 全表，cpp:52-146）
+| 類別 | BBT |
+|---|---|
+| ChangeNowHpPerSecond / ChangeNowMpPerSecond | BBT_CHANGE_NOW_HP/MP_PER_SECOND |
+| ReverseLeftRight | BBT_REVERSE_LEFT_RIGHT |
+| Identity（共用） | DASH/ATTACK/SUPER_ARMOR/ATTACK_ALL_TEAM/DOWN/SKILL_ATTACK/ZX/Z/X_ATTACK_IMPOSSIBLE |
+| ChangeStat（最大宗） | MAX_HP/MAX_MP、PHYSIC/MAGIC_ATTACK、PHYSIC/MAGIC_DEFENCE、ANIM_SPEED、WALK_RUN_SPEED、JUMP_POWER、ACCURACY、AVOIDANCE、CRITICAL_RATE/ATTACK/ANTI_CRITICAL_RATE/DEFENCE、ADDITIONAL_ATTACK/DEFENCE、CHARGE_MP_HIT_MELEE/HIT_RANGE/HITTED、FINAL_DAMAGE_MULTIPLIER_MELEE/RANGE、FINAL_DEFENCE_MULTIPLIER、FORCE_DOWN_MULTIPLIER_MELEE/RANGE、ATTRIBUTE_{BLAZE,WATER,NATURE,WIND,LIGHT,DARK,EVERY}_DEFENCE、DRAIN_HP_NORMAL_ATTACK、HYPER_CHARGE_SPEED |
+| CreateBuffFactort / AbsorbEffectAttack / ChangeHyperMode / ResetSkillCoolTime / ChangeUnitScale / CustomFunction / EffectSetWithDamage / Stun / FinishOtherBuffDebuff / Freeze / CanPassUnit / NeverMove / ChangeAttackByType / ChangeEncahntAttackRate / DoubleAttack / ChangeAttackSphereScale / AddSkillLevel / ReflectMagic / ChangeConsumeMpRate | 各自單一 BBT（見 switch 原文） |
+
+### 8.3 各類 ParsingBehavior lua key（18 個定義逐抄）
+```
+ChangeNowHp/MpPerSecond : BUFF_CHANGE_TYPE(enum), TIME_INTERVAL, DRAW_TEXT
+ReverseLeftRight         : TIME_INTERVAL
+ChangeStat               : BUFF_CHANGE_TYPE, BUFF_RELATION_TYPE
+ResetSkillCoolTime       : BUFF_CHANGE_TYPE, SKILL_TYPE
+ChangeUnitScale          : SCALE_X, SCALE_Y, SCALE_Z, USE_TIME_TO_RETURN
+Freeze                   : IS_DOWN
+CanPassUnit              : CAN_PASS_UNIT
+NeverMove                : IS_GRAVITY
+ChangeAttackByType / ChangeEncahntAttackRate / DoubleAttack / ReflectMagic /
+ChangeConsumeMpRate      : BUFF_CHANGE_TYPE
+ChangeAttackSphereScale  : ATTACK_SPHERE_NAME, SCALE
+EffectSetWithDamage      : 序列子表（GetValue(i, wstrEffectSetName) 1-based）
+FinishOtherBuffDebuff    : 序列子表（GetValue(i, uiBuffTempletID)）
+（Identity/Stun/CustomFunction/AddSkillLevel 等以 inline/特殊解析，
+  無標準 LUA_GET_VALUE key —— 觀其 ParsingBehavior 原文）
+```

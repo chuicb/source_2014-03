@@ -125,4 +125,58 @@ do {
         穿越（bCanPassUnit）的本地預測**。NPC 端對稱實作
         `KNonHostReaction::PhysicProcess_UpdateRelativePos`（X2GUNPC.cpp:1492，
         local/非 local 兩分支），於 NPC PostProcess 內呼叫。
-- [ ] 遠端同步包 `FrameUDPPack` 編解碼（X2ServerPacket）未讀。
+- [x] 遠端同步包 `FrameUDPPack` 編解碼 —— 已解，見 §7。
+
+## 7. FrameUDPPack 編解碼（原待辦）
+
+### 7.1 容器（X2FrameUDPPack.h / .cpp）
+```
+XPT_UDP_PACKET_PACK_PREFIX { UidType m_iUnitUID; DWORD m_dwFrameMoveCount; }  // X2UDPPacket.h:230
+CX2FrameUDPPack（X2FrameUDPPack.h:4-54）：
+  m_pidUnitUID, m_dwFrameMoveCount, m_wUDPMaxSize（CKTDNUDP_MTU_MAX=508，
+  KTDXLIB/KTDNUDP.h:11）, m_wFrameUDPPackCurOffset/CurIDOffset/EndOffset,
+  m_abFrameUDPPack[508]
+ResetFrameUDPPack（cpp:434-445）：寫 prefix{unitUID, frameMoveCount}，
+  三 offset = sizeof(prefix)；可選 UpdateUDPMaxSize()
+每幀：X2Game.cpp:2469 IncreaseFrameMoveCount() → :2691 ResetFrameUDPPack(true)
+```
+
+### 7.2 編碼（兩種 record）
+```
+AddFrameUDPPack(ID, data, size)（cpp:55-142）record = [WORD size][ID][payload]：
+  已有 record → 放不下 → zlib compress（成功且變小 → size|0x8000 就地壓縮）
+    或 Flush 後重試；放得下 → size += 1+wSize，寫 ID+payload
+  空包 → 需 size+WORD+1+wSize ≤ MTU 才開新 record
+AddFrameUDPPack_IDPack（cpp:144+）同 ID 合併：record = [WORD size][ID][count<255][payload×count]
+  同 ID 且 count<255 且裝得下 → count++、size += wSize；否則壓縮/Flush 同上
+FlushFrameUDPPack（cpp:362-429）：尾 record 未壓縮過 → 嘗試壓縮（|0x8000）；
+  size&0x7fff=0 → 截尾；送包（X2Game.cpp:3352 pCX2GUNPC->SendPacket(m_kFrameUDPPack,…)
+  / :3364 SendMiniSyncPacket / :2995 SendPacketImmediateForce）
+
+### 7.3 解碼（X2Game.cpp:1210-1340+）
+```
+prefix = (XPT_UDP_PACKET_PACK_PREFIX*)buf → pidUnitUID, dwFrameMoveCount
+for wOffset = sizeof(prefix); wOffset+2 < packSize; wOffset += 2+wSize:
+  wSize = WORD；bCompressed = wSize&0x8000；wSize &= 0x7fff
+  compressed → uncompress 到 [508]（失敗 continue）
+  內層：byID = data[..]（byID ≤ XPT_UDP_PACKET_PACK → break）
+    switch: XPT_UNIT_NPC_SYNC_PACK / XPT_UNIT_NPC_MINISYNC_PACK /
+            XPT_UNIT_PET_SYNC_PACK / XPT_UNIT_USER_SYNC_PACK
+    各 case：byNumPack = 下一位元組 → Handler_P2P_UnitNpcSyncPack /
+      UnitNpcMiniSyncPack / UnitPetSyncPack / UnitUserSyncPack
+      (payload, byNumPack, remain, hostUID?(pidUnitUID:0), dwFrameMoveCount)
+    return 0 → 該 record 捨棄（wDataOffset = wDataSize）
+
+### 7.4 User sync 序列化（X2GUUser.cpp:21500-21546）
+```
+m_SendSyncDataList 每筆 → kXPT_UNIT_USER_SYNC.Reset() →
+  nowState/nowAction/stateChangeNum、PosY + _EncodeUserSyncPos(PosX,PosZ,lineIndex)、
+  lastTouchLineIndex、NowHp/NowMp、m_cEncodedData 位元組
+  （isRight|frameStop|directChange|stateChangeNum3bit|hyperModeCount 2bit）、
+  cannonBallCount、randomTableIndex、hitCount/hittedCount、numOfDeBuff、
+  m_dwRelativePos
+Serialize(bySerialized, &kLastSync)（增量 delta；失敗/滿 → Serialize(..., NULL)
+全量重試 :21537-21541）→ AddFrameUDPPack_IDPack(XPT_UNIT_USER_SYNC_PACK, …)
+  → kLastSync = 本次（下次增量基準）
+dwFrameMoveCount 寫入 syncData（:14889）供對端幀序對齊。
+```
