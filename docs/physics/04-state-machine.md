@@ -151,8 +151,73 @@ ESSI_HYPER_MODE = {
 CommonEventProcess、Walk/Jump/Dash/Damage handlers（25420–25700）、
 Elsword InitState 節選（918–990）。
 
-- [ ] `GUStateCBFunc` 931–964 與 `USI_*` 完整枚舉對照表。
-- [ ] `m_StateList` 初始化全貌（X2GUUser InitStateCommonRandom:28741）。
+- [x] `GUStateCBFunc` 與 `USI_*` 完整枚舉對照表 —— 已解，見 §8。
+- [x] `m_StateList` 初始化全貌 —— 已解，見 §8。
 - [ ] X2ComboManager / X2ComboTree / X2ComboGuide（連段驅動）。
 - [ ] X2SkillTree、X2Buff 系統（buff 如何掛到 StateParam/PhysicParam）。
 - [ ] X2NPCAI 狀態機（NPC 側）。
+
+## 8. StateCB 對照表 + USI 枚舉 + m_StateList 初始化全貌（原待辦）
+
+### 8.1 GUStateCBFunc 與 UserUnitStateData（X2GUUser.h）
+```
+typedef srutil::delegate0<void> GUStateCBFunc;            // X2GUUser.h:3
+#define SET_CB_FUNC(classname,funcname)
+    GUStateCBFunc::from_method<classname,&classname::funcname>(this)  // X2GameUnit.h:43
+UserUnitStateData（h:928-975）欄位：
+  stateID, m_SPLevel, m_fPowerRate(NEW_SKILL_TREE), m_eSkillID, m_bHyperState,
+  m_ptrComboAndSkillChainInfo
+  9 個回呼（依序）：StateInit / StateStartFuture / StateStart /
+    OnFrameMoveFuture / OnFrameMove / OnCameraMove / OnEventProcess /
+    StateEndFuture / StateEnd   （OnCustomRender 已註解）
+  Init()：stateID=GUSI_NONE、各 delegate 清空
+m_StateList：UserUnitStateDataMap（map<stateID, UserUnitStateData>，h:3352）
+
+每幀分發（X2GUUser.cpp）：
+  遷移時 StateEndFuture :6289 → StateEnd :6335 → 取新 m_NowStateData :6348
+    + m_LuaManager.BeginTableByReference(stateID) :6356+ → StateStart :6356-6357
+  幀中 OnFrameMoveFuture :6375-6376 → OnFrameMove → OnEventProcess（各 !NULL 才呼叫）
+  StateChange 文檔見 §3（:7298-7460）
+
+### 8.2 USI_*（USER_STATE_ID，X2GUUser.h:296-405）
+USI_BASE=GUSI_END+1，成員 ~87 個，分組：
+  結局：DIE_FRONT/BACK、START、START_INTRUDE、WIN、LOSE
+  基礎：WAIT、WALK、JUMP_READY/UP/DOWN/LANDING、DASH、DASH_END、DASH_JUMP、
+        DASH_JUMP_LANDING、HYPER_MODE
+  受擊：DAMAGE_{GROGGY, SMALL_FRONT/BACK, BIG_FRONT/BACK, DOWN_FRONT/BACK,
+        STANDUP_FRONT/BACK, AIR_SMALL, AIR_DOWN, AIR_DOWN_INVINCIBLE,
+        AIR_DOWN_LANDING, AIR_FALL, AIR_UP, AIR_FLY_FRONT/BACK, REVENGE,
+        GRAPPLED_FRONT}、RIDING_HYPER_MODE
+  PEPPER_RUN_{READY,RUN,END,JUMP_UP,JUMP_DOWN}
+  技能：SPECIAL_ATTACK_{1..4}、SPECIAL_ATTACK_HYPER_{1..4}、
+        SPECIAL_ATTACK_SLOTB_{1..4}、SPECIAL_ATTACK_SLOTB_HYPER_{1..4}
+  道具：THROW_ITEM、INSTALL_ITEM
+  騎乘：RIDING_{START,ON,OFF,WAIT_HABIT,WAIT,WALK,JUMP_UP,JUMP_DOWN,
+        JUMP_LANDING,DASH,DASH_END,DASH_JUMP,JUMP_LANDING,
+        DAMAGE_FRONT/BACK,DIE,ATTACK_Z,JUMP_ATTACK_Z,ATTACK_X,
+        SPECIAL_ATTACK,SPECIAL_MOVE}
+  尾 USI_END；緊鄰 SPECIAL_ATTACK_KEY_PRESSED{SAKP_NONE,A,S,D,C,Q,W,E,R}
+  （NEW_SKILL_TREE）、USER_ACTION_ID{UAI_*}
+狀態 ↔ lua 表：註冊時 MakeTableReference("ESSI_*", stateID)
+（X2GUElsword_SwordMan.cpp:1330 等）→ §8.1 的 BeginTableByReference。
+
+### 8.3 m_StateList 初始化全貌
+```
+單元建構（X2GUUser.cpp:1510-1516）：
+  ParseCommonRandomState() → InitState()
+角色 InitState（例 X2GUElsword_SwordMan.cpp:866）：
+  先註冊角色專屬狀態（skill/combo states：
+    stateData.Init(); stateData.stateID=USI_xxx;
+    m_LuaManager.MakeTableReference("ESSI_*", stateData.stateID);
+    State*/OnFrameMove*/OnEventProcess = SET_CB_FUNC(子類, XxxHandler);
+    m_StateList[stateData.stateID]=stateData;）
+  → CX2GUUser::InitStateCommon()（:1322）→ 子類 InitStateCommon()（:1325）
+    以同模式註冊全部 USI_* 基礎狀態（可共用 CX2GUUser 的 handler，如 WALK 的
+    OnFrameMoveFuture=WalkFrameMoveFuture）
+  → CX2GUUser::InitState()（:5347）：遍歷 m_StateList，逐一呼叫 StateInit()
+InitStateCommonRandom（X2GUUser.cpp:28741-28782）：
+  對 Start/Win/Lose 三張表各做 rand()%100 累加百分比選一
+  （m_vecRandomStartState/Win/LoseState，來自 ParseCommonRandomState，
+   CommonRandomState{m_StateName,m_iPercent}）→ 動態決定進場/勝/敗動畫表
+  （ASSERT 非空）
+```
