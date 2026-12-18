@@ -1,0 +1,136 @@
+# 物理 02 — PhysicProcess（角色移動物理，逐步 1:1）
+
+> 對應原始碼：`X2Lib/X2GameUnit.cpp`（PhysicParam、OnFrameMove）、
+> `X2Lib/X2GUUser.cpp:19542 PhysicProcess()` / `20598 _Jumping` / `20690 _Bungee` /
+> `20760 _Portal` / `20835 _PortalInBattleField`。
+> **本文件是 TS 重寫移動核心的藍本** —— 步驟順序、判定閾值都必須逐條照抄。
+
+## 1. PhysicParam（X2GameUnit.h:1025）
+
+```cpp
+struct PhysicParam {
+    D3DXVECTOR2 nowSpeed;      // 目前速度 (x=水平, y=垂直)
+    D3DXVECTOR2 passiveSpeed;  // 持續修正速度；(-1,-1)=停用（lua: PASSIVE_SPEED_X/Y）
+    float fDownAccel;          // 下壓加速度（長按↓的額外重力）
+    float fReloadAccel;        // 水平速度衰減率（鬆鍵減速）
+    float fGAccel;             // 重力加速度
+    float fMaxGSpeed;          // 最大下落速度（負值）
+    float fWalkSpeed, fRunSpeed, fJumpSpeed, fDashJumpSpeed;
+    void OnFrameMove(double, float) { /* 本 build 全部被註解 —— 空 stub */ }
+};
+```
+
+- **lua 載入**：`X2GameUnit.cpp:3179` 讀 `RELOAD_ACCEL, G_ACCEL, MAX_G_SPEED, WALK_SPEED,
+  RUN_SPEED, JUMP_SPEED, DASH_JUMP_SPEED`；`ResetPhysicParam:3198` 還原
+  `m_OrgPhysicParam`（坐騎覆寫、×fScale，其中 `fGAccel/fMaxGSpeed` 再 ×
+  `MAGIC_GRAVITY_SCALE`，:3226–3233）。
+- 來源表：單位 lua 的 `INIT_PHYSIC`（例 Elsword：`RUN_SPEED=740, WALK_SPEED=500,
+  JUMP_SPEED=1500, DASH_JUMP_SPEED=2300, RELOAD_ACCEL=2000, G_ACCEL=4000,
+  MAX_G_SPEED=-2000`，data036/Elsword_SwordMan.lua:27–35）。
+
+### 1.1 速度取用鏈（★ 實際生效的 GetWalkSpeed）
+
+`PhysicParam::GetWalkSpeed()` 等在本 build 因倍率程式碼被註解而回傳裸值；
+**真正被呼叫的是 CX2GameUnit 層的版本**（X2GameUnit.h:2612–2615）：
+
+```cpp
+GetWalkSpeed()     = m_AdditionalWalkSpeed.GetResultValue()  * m_fRunJumpSpeedRate;
+GetDashSpeed()     = m_AdditionalDashSpeed.GetResultValue()  * m_fRunJumpSpeedRate;
+GetJumpSpeed()     = m_AdditionalJumpPower.GetResultValue();
+GetDashJumpSpeed() = m_AdditionalDashJumpPower.GetResultValue();
+```
+
+- `m_Additional*` 是 `CX2AdditionalStatByBuff`（X2BuffTemplet.h:761）：
+  - `SetBasicStatValue(m_PhysicParam.GetWalkSpeed())`（X2GameUnit.cpp:12582 —— base 來自 lua）
+  - buff factor：`CreateAndInsertStatFactor(BCT_SWAP/FIX/RELATION/PERCENT, …)`（11490+）
+  - socket 選項 %：`SetOptionValue(m_SocketData.m_fMoveSpeed)`（12428）+
+    `CheckAndUpdateResultValueWithOptionData(&GetFinalMoveSpeedPercent, level, 0.5f)`（12067）
+  - 結果公式（X2BuffTemplet.h:909）：
+    `result = (option + FIX + RELATION)` 依 `func(level)` 轉 %，
+    `× (1+PassiveSum) × PassiveMultiple × PERCENT`，PERCENT≥1 時增量部分再 ×fModifier
+    （速度類 modifier=0.5，`ADJUST_BUFF_CALCULATE`：debuff 不打 0.5 折）。
+- `m_fRunJumpSpeedRate`：武器屬性 enchant freeze 臨時倍率，預設 1.0（X2GameUnit.cpp:184）。
+- **改寫對應**：`base(lua) → buff 加/乘 → socket% → rate` 四層，缺一不可。
+
+### 1.2 TIME_SPEED（狀態表動畫時間點改速）
+
+- `m_vecSpeedFactor`（X2GameUnit.h:4294，僅使用者單位）：狀態 lua 表中
+  `SPEED_X/Y = {時間, dx, dy, flag}` → 讀入 `TIME_SPEED{vSpeed, iFlag}`（X2GUUser.cpp:13544–13549）。
+- 執行於 `CommonFrameMoveFuture`（14694–14711）：動畫時間越過 `vSpeed.z` 時
+  `iFlag=1` → `nowSpeed += vSpeed.xy`；`iFlag=2` → `=`；`iFlag=3` → 設 `passiveSpeed`。
+- `passiveSpeed` 重置點：X2GameUnit.cpp:4360/6050、X2GUUser.cpp:10553/10722/11717。
+
+## 2. PhysicProcess() 十五步（X2GUUser.cpp:19542，逐步照抄）
+
+每幀（Future 相位後、DoFrameMove 前）執行。`pos` = 單位位置，`dt = fElapsedTime`。
+
+1. **依上次接觸線還原**：用 `lastTouchLineIndex` 取線；線被停用/不存在 →
+   `GetNearestLine` + 傳送到線上 + 速度清零。
+2. **水平衰減**：`nowSpeed.x` 依 `fReloadAccel*dt` 向 0 衰減。
+3. **垂直**：`pos.y ≤ m_fWaterHeight` → 浮力模式；否則重力（除非
+   `bLandConnect` 或 `bDisableGravity(bInScript)`）：
+   `nowSpeed.y -= fGAccel*dt*buoy`，夾到 `≥ fMaxGSpeed*buoy`；再
+   `nowSpeed.y -= fDownAccel*dt` 同樣夾（fDownAccel=長按下壓）。
+4. **水平位移**：方向向量 `dirVector`（離地時 y=0）；
+   `pos ±= dirVector * nowSpeed.x * fSlowFactor * dt`
+   （`fSlowFactor` = 水中阻力；方向由 `bIsRight` 決定正負）。
+5. **傳送帶**：`bFootOnLine && 線有 m_fSpeed` → `pos += dirVector * m_fSpeed * dt`。
+6. **動畫位移**：`bApplyAnimMove && m_bApplyMotionOffset` →
+   `pos += GetDirVector()*offset.x + GetZVector()*offset.z`（y=0；朝左取負）。
+7. **推擠/穿越**：`bCanPassUnit=false` → `ProcessCanPushUnit / CheckPassUnit`；
+   發生碰撞 → 位置回滾到 `positionOrg`、`nowSpeed.x=0`。
+8. **垂直位移**：上升中且 `!CanPassUp` → 夾住 y、垂直速度=0；否則
+   `pos.y += nowSpeed.y*dt`；之後加上並清空 `m_vDisplaceUnitPosition`。
+9. **穿牆檢查**：`CrossedWall(...)` 成立 → x,z 回滾 `positionOrg`。
+10. **LINEMAP_RECT**（區域限制矩形）：在內 → 推到邊或回滾，清上升速度。
+11. **落地判定**（最複雜）：
+    - `bTouch = IsOnLine(pos, LINE_RADIUS=30)`（Eve Seraph dash 例外 51）；
+    - 上升中 → 只同步 x,z；下落/靜止 → 完整吸附、`nowSpeed.y=0`、`fDownAccel=0`；
+    - 不在線上 → `bLandConnect && IsOnLineConnect` 再吸附；
+    - 端點特例：`landPos` 距線起/終點在半徑內且 `beforeLine/nextLine==-2`
+      → 夾 y + 重新 `GetLandPosition`；`CanDown==true` → 吸附 x,z + 夾 y；
+      `false` → x,z 回滾（**穿過平台的下落**）；
+    - `LT_WALL / LT_MONSTER_ROAD` 跳過端點特例。
+12. **強制位移覆寫**：never-move / grab 指針直接覆蓋 pos；糾纏（entangle）強制
+    `m_vEntangledPosition`。
+13. **還原接觸線**：`lastTouchLineIndex` 無效 → `GetNearestLine`；刷新線資料；
+    `dirDegree = 線方向角`（朝左 +180°）。
+14. **腳踏線**：`bFootOnLine = |pos.y − landPos.y| < 1.0 && nowSpeed.y ≤ 0`。
+15. **分支**：`PhysicProcess_Jumping / _Bungee / _Portal`（見 §3）。
+
+### 2.1 分支細節
+
+- **_Jumping（20598）**：踩到 `LT_JUMP_UP_REL/ABS`（非倒地/墜落中）→ 播 HighJump.ogg、
+  `m_bSteppedJumpLinemap=true`、`m_vAddJumpSpeed = 線的 JumpSpeed`
+  （ABS：x 依 `bIsRight` 鏡像；REL：強制 `bIsRight` = 線方向 + `SetCanNotInputTime_LUA(m_fKeyStopTime)`）；
+  純下鍵且 `CanDown` → 直接下穿（`pos.y -= LINE_RADIUS*1.1`）。
+  `CommonEventProcess` 處理 `m_bSteppedJumpLinemap`：
+  `StateChange(USI_JUMP_UP[+坐騎/pepper變體])`、`pos.y += LINE_RADIUS`、
+  `nowSpeed.x += m_vAddJumpSpeed.x`、`nowSpeed.y = m_vAddJumpSpeed.y`。
+- **_Bungee（20690）**：2 秒等待 + 鎖輸入 → `USI_DAMAGE_AIR_DOWN`、扣 15% 最大 HP、
+  `InitPosByLineData(m_iTeleportLineIndex)`。
+- **_Portal（20760）**：`LT停留 0.7s` → 傳送；BattleField 為 2.3s 且不換狀態。
+
+## 3. 輸入 → 速度（State FrameMoveFuture，X2GUUser.cpp:25420–25560）
+
+| 狀態 | 行為 |
+|------|------|
+| Walk（25420） | `bIsRight` 定方向；`nowSpeed.x = GetWalkSpeed()` |
+| Jump 空中（25443） | 空中操縱 = 走速；純下非上 → 再 `- fGAccel*dt` |
+| Dash（25511） | **本幀與前幀都按住**才成立（用 `m_BeforeInputData` pureDouble 判定）；`nowSpeed.x = GetDashSpeed()` |
+| DashStartFuture | `nowSpeed.x = 0` |
+| DashJumpLandingStartFuture | `nowSpeed.x *= 0.5` |
+| DamageAirSmallStartFuture | `nowSpeed.y += 700`；`nowSpeed.x ∓= GetWalkSpeed()*0.33`（依 `bAttackerFront`） |
+| 全部結尾 | `CommonFrameMoveFuture()` |
+
+- 受傷位移常數：`DECREASE_WALK_SPEED_FACTOR = 0.33`（25566）。
+- 其他常數：`MAGIC_SPEED_BOUND=800`、`MAGIC_MAX_UNIT_DISPLACE=25`、
+  `MAGIC_DEFAULT_UNIT_DISPLACE=15`、`MAGIC_DEFAULT_UNIT_WIDTH=100`（X2GUNPC.h:18–21）、
+  `MAGIC_LINE_TOUCH_BOUND=1.0`（PhysicProcess 步 14）。
+
+## 4. 待辦
+
+- [ ] `ProcessCanPushUnit / CheckPassUnit` 函式體。
+- [ ] 水中參數（buoyancy/resistance）實際公式與 `m_fWaterHeight` 來源（linemap 水域欄位）。
+- [ ] `bDisableGravity` 的 script 觸發點。
+- [ ] NPC 側 PhysicProcess（X2GUNPC 是否共用）。

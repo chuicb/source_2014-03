@@ -1,0 +1,36 @@
+# Elsword 2014-03 重寫專案 — 文件索引
+
+目標：以 TypeScript 7.1 + Bun 1.4.5 重寫 Client（WebGPU，1:1 還原原版物理/渲染/玩法）與
+Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 Physics/Asset，再動工。**
+
+## 資產管線（已完成提取驗證）
+
+| 文件 | 內容 | 狀態 |
+|------|------|------|
+| [assets/01-kom-format.md](assets/01-kom-format.md) | KOM V.0.3 格式、Algorithm 0/2、XORCRCDecrypt 解密（實測 100%） | ✅ |
+| [assets/02-lua-kl-bytecode.md](assets/02-lua-kl-bytecode.md) | KL 0x81 bytecode 反編譯管線（4,477 檔全成功）、lua 腳本架構 | ✅ |
+| [assets/03-data-inventory.md](assets/03-data-inventory.md) | 48/173 KOM 庫存、關鍵檔案位置、未下載清單 | ✅ 持續 |
+
+工具（repo 內，可重跑）：`tools/kom_extract.py`、`tools/kl_decompile.py`。
+
+## 物理 / 玩法（提取與理解中）
+
+| 文件 | 內容 | 狀態 |
+|------|------|------|
+| [physics/01-frame-loop.md](physics/01-frame-loop.md) | 幀管線：CX2Game → 單位 → Future/Now 相位、同步語義 | ✅ |
+| [physics/02-physicprocess.md](physics/02-physicprocess.md) | PhysicProcess 15 步、跳躍/蹦極/傳送、速度取用鏈 | ✅ |
+| [physics/03-linemap.md](physics/03-linemap.md) | KTDGLineMap 線型、AddLine_LUA 鍵、查詢語義 | ✅ |
+| [physics/04-state-machine.md](physics/04-state-machine.md) | 狀態機、StateParam/UnitCondition、NPC INIT_STATE/AI | ✅ |
+| [physics/05-collision-damage.md](physics/05-collision-damage.md) | 碰撞原語、攻擊/受擊盒、DamageData 與枚舉 | ✅ |
+| [physics/06-damage-pipeline.md](physics/06-damage-pipeline.md) | ★DamageCheck 分派、HitGap/群組傷害、DamageReact 扣血鏈、**GetFinalDamage 公式**（防禦率 348/62 常數、完整乘算鏈）、SetDamageDataFromLUA 全 key | ✅ 部分 |
+| [physics/07-attack-combo.md](physics/07-attack-combo.md) | ★狀態表載入（CommonStateStart/Future 全 key）、ATTACK_TIME 攻擊窗、連段鏈（預輸入+硬編 0.27/0.4 視窗）、取消巨集、DAMAGE_DATA_NEXT、Combo UI 三件套 | ✅ 部分 |
+| [physics/08-buff-system.md](physics/08-buff-system.md) | ★Buff 三件套（Behavior/Finalizer/Displayer）、全部枚舉（BBT/BFT/BDT…）、BuffFactor 三進路、與速度/傷害公式掛鉤 | ✅ 部分 |
+
+### 主要待辦
+- `physics/06 §7`：DamageReact critical 細節、CalcHitDodgePercent、UnitToUnit 迭代、
+  CalcLevelFactor/CalcExtraAttackPower、NPC DamageReact 差異、ExtraDamagePack 行為表
+- `physics/07 §6`：CommonFrameMove 逐段、SpecialAttackEventProcess、各系連段門檻總表
+- X2SkillTree / X2UserSkillTree 精讀（Buff 已立 08）、X2NPCAI / X2SimplePathFinder / X2Camera 精讀
+- 渲染管線（KTDXDevice*、XSkinMesh、粒子、TET/XET、UI Dialog、字型、音訊）
+- 資料表管線（xls → lua）與 ScriptData/*.xls
+- 角色戰鬥模型所在 KOM（見 assets/03 §4）
