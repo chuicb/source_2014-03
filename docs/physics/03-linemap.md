@@ -147,7 +147,7 @@ CX2World::OnFrameMove → DoTriggerFrameMove（X2World.cpp:1709，呼叫點 :192
 - [x] `LineAnimData / LineGroup` 與 `ReBuildLineGroup()` —— 已解，見 §7。
 - [x] 水域（UnderWater）套用到 PhysicProcess 浮力的完整公式 —— 已解，見 physics/02 §5.2（UNDERWATER_* 五欄位 + buoyancy×重力/terminal、resistance×水平）。
 - [x] `GetLandPosition` 的 fallback 順序逐行核對 —— 已解，見 §8。
-- [ ] 全部 1,123 個 linemap 的欄位使用頻率普查（哪些欄位真的被用到）。
+- [x] linemap 欄位使用頻率普查 —— 已解（515 檔 / 17,776 線），見 §9。
 
 ## 7. LineGroup 與線動畫（原待辦）
 
@@ -195,3 +195,50 @@ ASSERT(lineIndex != -1)；*pLineIndex = lineIndex；return retVal
 ```
 - 相關：`CanDown`（:1096 起，bOnLine→本線 bCanDown 檢查→垂線找落點）、
   `GetLandPosition_LUA`（h:1032，radius=30）。
+
+## 9. 欄位使用頻率普查（原待辦；data040 反編譯 515 個 `*_[Ll]ine[Mm]ap.lua` 全掃）
+
+### 9.1 API 呼叫（全檔彙總）
+```
+g_pLineMap:SetLandHeight        515 檔（全）
+g_pLineMap:AddLine_LUA          515 檔，17,776 次
+g_pLineMap:SetTeamStartPos      505 檔，2,348 次
+g_pLineMap:AddStartPos          493 檔，37,116 次
+g_pLineMap:AddCameraData_LUA    161 檔，473 次
+g_pLineMap:AddTrigger_LUA        11 檔，13 次
+（另有 world 物件層：g_pWorld:CreateObjectMesh ×18,799 等，屬渲染/世界檔）
+```
+
+### 9.2 AddLine_LUA 條目 key 頻率（分母 17,776）
+| key | 次數 | 占比 |
+|---|---|---|
+| END_POS / NEXT_LINE / LINE_TYPE / LINE_NUM / START_POS / BEFORE_LINE | 各 17,776 | 100% |
+| POTAL_GROUP | 17,775 | ~100% |
+| LINE_SET | 17,653 | 99.3% |
+| STOP_FACTOR / FOOT_DUST_NAME | 各 9,046 | 50.9% |
+| ENABLE | 8,908 | 50.1% |
+| SPEED | 3,228 | 18.2% |
+| JUMP_REL_UP_KEYSTOP_TIME | 1,416 | 8.0% |
+| LINEMAP_DIRECTION_OPTION | 1,395 | 7.8% |
+| CAMERA_INDEX | 1,279 | 7.2% |
+| CAN_DOWN 192、DUST_TYPE 186、TELEPORT_LINE 185 | | |
+| IS_UNDERWATER + UNDERWATER_{HEIGHT,BUOYANCY,RESISTANCE,ANIMSPEED,VARIANCEOXYEN} + UNIT_COLOR_{R,G,B} | 各 168 | 0.9% |
+| JUMP_SPEED_Y 74、JUMP_SPEED_X 45、CHANGE_AFTER_CLEAR_{SUB_}STAGE 34、CHANGE_LINE_TYPE_AFTER_CLEAR_STAGE 34 | | |
+| LINKED_LINE 27、CAN_PASS 26、TRIGGER_ID 20、TRIGGER_ON_LINE 10、PORTAL_WHEN_ACTIVE_RAID 8、LINE_DEPTH 6、CLIFF_HEIGHT 1、OTHER_ROAD_UP 1 | | |
+（doc03 §3 AddLine key 全表對照：核心 7 key 必填，其餘皆稀疏。）
+
+### 9.3 LINE_TYPE 分佈（17,776 條）
+```
+LT_NORMAL 17,229 (97.6%)、LT_MONSTER_ROAD 218、LT_POTAL 117、LT_BUNGEE 86、
+LT_JUMP_UP_REL 58、LT_WALL 36、LT_UNIT_ROAD 27、LT_OTHER_ROAD 3、
+LT_JUMP_UP_ABS 1、LT_CLIFF 1
+```
+
+### 9.4 TRIGGER 實測
+- 含 TRIGGER 的 linemap 僅 **11 檔**（全為 Hamel_* 系：Frozen_Water_Hall/Stage2-5、
+  Cave_Of_Magmanta_Stage3…），AddTrigger_LUA 13 次。
+- 觸發器 key 頻率：TRIGGER_ACTION 70、TRIGGER_ID 33、TRIGGER_LOOP 13、
+  TRIGGER_DATA0 13、TRIGGER_DATA_MESH0 12、TRIGGER_DATA_ETC0/1 12/7、
+  TRIGGER_DATA_LINE0/1 7/4、ANIM_NAME 12、MESH_NAME、PLAY_TYPE、DELAY_TIME、
+  LINE_SOUND 10；線級 TRIGGER_ID 20、TRIGGER_ON_LINE 10。
+- 結論：TRIGGER 系統在 2014-03 內容極少（<1% 關卡），重寫可後置。
