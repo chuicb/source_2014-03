@@ -207,10 +207,130 @@ XMESHPLAYER "GameMajor" 1.00
 | handle 池 | 保持 index+stamp（防懸空），上限 0x10000 |
 
 ## 9. TODO
-- [ ] `CParticleEvent_*` 各子類 `OnFrameMove` 數值語義逐個（Color/Size/Velocity…，
-      h:790-1075 派生類區）。
-- [ ] `ProcessParticleSystemBlock` / `ProcessEventSequenceBlock` 屬性解析全清單
-      （cpp:1256+，與 §2 Is* 對表）。
-- [ ] `CreateNewParticle` 初值套用順序（Initial 事件、EmitRadius 分布、Random 關鍵字）。
-- [ ] XMeshPlayer TEMPLET 解析與 LifeType 全枚舉。
-- [ ] EffectSet.lua 結構（`PlayEffectSet` 編排語言）——獨立文件候選。
+- [x] `CParticleEvent_*` 各子類 `OnFrameMove` 數值語義 —— 已解（16 類），見 §10.1。
+- [x] `ProcessParticleSystemBlock` / `ProcessEventSequenceBlock` 屬性全清單 —— 已解，見 §10.2。
+- [x] `CreateNewParticle` 初值套用順序 —— 已解，見 §10.3。
+- [x] XMeshPlayer TEMPLET 解析與 LIFE_TYPE —— 已解，見 §10.4。
+- [x] EffectSet.lua 結構 —— 已解（data036 反編譯 140,942 行），見 §10.5。
+
+## 10. 細讀補完（原待辦）
+
+### 10.1 16 個 `CParticleEvent_*::OnFrameMove` 數值語義（cpp:1779-2650）
+共通模式（`X2OPTIMIZE_PARTICLE_AND_ETC_SIMULATION` 版）：
+```
+!IsFade()  → Set(GetRandomNumInRange()) 直接設隨機值
+IsFade()   → ① fOld ≤ m_ActualTime.m_Min → SetFinal(random)
+             ② m_ActualTime.m_Max ≤ fNew → Set(=Final)（到時定值）
+             ③ 否則 fRatio = clamp01((fNew−fOld)/(max−fOld))，
+                Set(cur + (Final−cur)×fRatio)（線性插值）
+非優化版：fRemainTime = max−fEventTimerFix，ratio = dt/fRemainTime
+```
+| 事件 | token | 目標量 | 特殊 |
+|---|---|---|---|
+| Color | COLOR | D3DXCOLOR | 標準 fade |
+| Size | SIZE | size vec3 | 標準 |
+| Scale | SCALE | size ×= random | 非 fade 用乘法 |
+| Velocity | VELOCITY | velocity | **加速度積分**：AddVelocityToAccumPos/UpdateVelocityAccumPos；fade 中段 ratio 先 ×0.5 再全量（雙步）；VELOCITY_ACCUM_BUG_FIX 分支 |
+| Position | POSITION | pos | fade 用 **PositionGap**（不直接改 pos，:2130+） |
+| Tex0/1/2UV | TEX0UV/1/2 | UV vec2 | 標準 |
+| Rotate | ROTATE | rotateLocal | LOCAL_ROTATE_EFFECT_P 標準 |
+| DirSpeed | DIRSPEED | dirSpeed float | 標準 |
+| BlackHole | BLACKHOLETIME | blackHoleTime | 無 fade，直接設 |
+| Crash | CRASH | crash vec3 | 視窗內設 random，窗外 0；nowResetCrash<resetCrash 時跳過 |
+| ResetCrash | RESETCRASH | resetCrash | 直接設 |
+| Texture | TEXTURE | textureID | 直接設（建構時已解析檔名） |
+| EventTimer | EVENTTIMER | eventTimer | 直接設（改寫時間軸） |
+| Stretch | STRETCH | stretchScale | 標準（PARTICLE_STRETCH_TEST） |
+
+### 10.2 Block 解析（cpp:1256-1670）
+```
+ProcessParticleSystemBlock(:1256)：particlesystem "name" ver { … }
+  只接受 KeywordEventSequence → CreateParticleEventSequence →
+  ProcessEventSequenceBlock；其他 token → throw
+ProcessEventSequenceBlock(:1303)：
+  "名稱"（Quote）→ seq.SetName + m_TempletSequences[name]（重複→刪舊）
+  { 內、事件前（StartedProcessingEvents 前）允許屬性：
+    SeqNumericProp → EMITRATE/LIFETIME/NUMPARTICLES/TRIGGERCOUNT/TRIGGERTIME/
+      DRAWCOUNT/LANDPOS/LAYER/SCREWVALUE/SCREWROTATESPEED
+      （SPHERICAL_EMITRADIUS/AZIMUTH/POLAR，azimuth/polar 度→弧度）
+    SeqVectorProp → EMITRADIUS/EMITRADIUSMIN/GRAVITY/BLACKHOLEPOS/LIGHTPOS/
+      ADDROTATEREL（SPHERICAL_EMITROTATION 度→弧度）
+    SeqAlphaBlendModeProp → SOURCEBLENDMODE/DESTBLENDMODE
+    SeqCullModeProp → CULLMODE
+    SeqBoolProp → USELAND/TRACE/ZENABLE/ZWRITEENABLE/RESOLUTIONCONVERT/
+      FORCELAYER/APPLYUNITSCALE/ALPHATEST
+    SeqStringProp → MESH/SKINMESH/CHANGETEXXET/MULTITEXXET/ANIXET/ANINAME/
+      TRACEPARTICLELIST/FINALPARTICLELIST
+  出現第一個事件行後 → 屬性再出現即 throw
+  KeywordEventSequence（巢狀）→ 事件行由各 CParticleEvent::ProcessTokenStream
+事件工廠（:1674-1690）：SIZE/SCALE/EVENTTIMER/COLOR/VELOCITY/POSITION/ROTATE/
+  DIRSPEED/BLACKHOLETIME/RESETCRASH/CRASH/TEXTURE/TEX0UV/TEX1UV/TEX2UV(/STRETCH)
+  → new CParticleEvent_*；ProcessPropEqualsValue 依型別
+  （float/vec3/vec2/color/wstring，:1702-1760）讀 = 值
+```
+
+### 10.3 `CreateNewParticle` 初值套用順序（cpp:4995-5290）
+```
+① handle 池（0x10000 上限，free list 取或 push_back_default；stamp 遞增
+   避開 INVALID handle；new 或 Init() 重用）→ m_hHandle
+② m_pMasterSeq、ScrewValue/ScrewRotateSpeed、m_fLifetime = Lifetime.random
+③ 出生位置（依序）：
+   a. SPHERICAL_EMIT（radius≠0）→ 球座標 offset → SphericalEmitRotation
+      → AxisAngleDegree 旋轉 → pos = PartSysPos + offset
+   b. PARTICLE_EMIT_REGION（EMITRADIUSMIN≠0）→ 每軸 rand%2 選
+      [min..minMin] 或 [maxMin..max] 區間 → AxisAngle 旋轉
+   c. 預設 → pos = PartSysPos + EMITRADIUS.random；若 EMITRADIUSMIN 為
+      「洞」盒 → 各軸把落在洞內的座標推到最近邊
+④ SetPosOrg(pos)、SetAxisRotateDegree(AxisAngle)
+⑤ **Initial 事件**：m_pTempletSequence->m_EventList 中
+   GetActualTime().m_Min == 0 的事件 → OnFrameMove(part, 0)
+⑥ UseLookPoint → LookAt 矩陣分解出 euler → SetRotate；
+   SetRotate += AddRotate + AddRotateRel
+⑦ TRACEPARTICLELIST → CreateSequence 掛 m_TraceSeqList（handle）
+⑧ PT_SKINMESH → 建 m_pXSkinAnim（AddModel + ChangeAnim(0) + LOOP）
+⑨ m_Count++、（非 handle 版）m_ParticleList.push
+（Random/XYZ 等值關鍵字在 tokenizer 層已解析成 CMinMax，見 §2。）
+```
+
+### 10.4 XMeshPlayer TEMPLET 與 LIFE_TYPE（KTDGXMeshPlayer.h/.cpp）
+```
+LIFE_TYPE（h:62-68）：LT_PLAY_COUNT（播放次數）/ LT_TIME（時間）/ LT_MANUAL（手動）
+  → sequence 物件 lifeType 與 dieType 兩欄（h:765-766，預設皆 LT_PLAY_COUNT :838-839）
+解析：Load → KeywordXMeshPlayer（:4169）→ ProcessXMeshPlayerBlock（:709）
+  屬性序：MESH_TYPE / LIFE_TYPE / EVENT_TYPE / TokenType（h:33 註）
+  ProcessLifeType（tokenizer :4359，使用點 :809）
+EVENT_TYPE（h:70+）：ET_BASIC / ET_ANISPEED / ET_ANINAME / ET_COLOR /
+  ET_OUTLINECOLOR / ET_SIZE / ET_VELOCITY / ET_TEX0UV / ET_TEX1UV / …
+  （與粒子事件同名對應，驅動 mesh player 的逐幀屬性）
+```
+
+### 10.5 EffectSet.lua 結構（data036 反編譯 140,942 行，2,923 筆 templet）
+```lua
+g_pEffectSet:AddEffectSetTemplet_LUA({
+  NAME = "EffectSet_XXX",            -- 必填，查重（X2EffectSet.cpp:2196+）
+  EVENT_TIMER_TYPE = ESTT_ANIM,      -- ESTT_ANIM / ESTT_CUSTOM（h:83-86，預設 ANIM）
+  AFFECTED_BY_UNIT_SCALE = true, DELETE_SHAKE_COUNT = -1,
+  EFFECT0 = { EFFECT_TYPE = EFFECT_TYPE.ET_…, NAME = "…",
+              HYPER_NAME?, START_TIME?, BONE_NAME?, WEAPON_BONE_NAME?,
+              WEAPON_BONE_WEAPON_INDEX/MODEL_INDEX?, RIDING_PET_BONE_NAME?,
+              POSITION_OFFSET_X/Y/Z?, TRACE?, TRACE_MORE?, TRACE_MATRIX?,
+              REVERSE_Y?, USE_LAND_POSITION?, ROTATE_X/Y/Z?,
+              APPLY_UNIT_ROTATION?, APPLY_UNIT_ROTATION_MIRROR?,
+              APPLY_INSTANCE_SCALE?, SCALE_X/Y/Z?, SCALE_X/Y/Z_ON_LEFT?,
+              START_WHEN_TRACE_TARGET_DEAD?, PASSIVE_EFFECT?,
+              USE_SUB_ATTACK_LIST_SET?, BONE_TRACE_TARGET_MESH?,
+              TRACE_USER_TARGET_FORCE?, LIMIT_DISTANCE? … },  -- EFFECT1…N
+  CAMERA_SHAKE0 = { SHAKE_TYPE, TWO_DIR_GAP/TIME/TIME_GAP, … },  -- :2401-2428
+})
+```
+- **統計**（反編譯實測）：templet 2,923（`NAME="EffectSet_"` 3,908 檔名含變體）；
+  EFFECT0..20+，最深 EFFECT20=114；EFFECTn key 頻率：NAME/EFFECT_TYPE 各 17,370、
+  START_TIME 11,666、BONE_NAME 10,264、TRACE 7,458、POSITION_OFFSET_X 4,618、
+  SCALE_Y 3,297、TRACE_MORE 1,081、WEAPON_BONE_NAME 883、TRACE_MATRIX 571…
+- EFFECT_TYPE 分佈：ET_PARTICLE_GAME_MAJOR 12,316、ET_MESH_PLAYER_GAME_MAJOR 2,634、
+  ET_DAMAGE_EFFECT 2,163、ET_PARTICLE_GAME_MINOR 168、ET_MESH_PLAYER_GAME_MINOR 89
+  （enum：X2EffectSet.h:69-80，另有 UI_MAJOR/MINOR）
+- set 級：CAMERA_SHAKE0/1（992/204）、TWO_DIR_GAP/TIME（1,328）、EVENT_TIMER_TYPE 522
+- 播放：`PlayEffectSet(name, pGameUnit, pTraceTarget, …)`（X2EffectSet.cpp:1800）
+  → 依 START_TIME（以 ESTT_ANIM 的動畫時間為鐘）排程、依 EFFECT_TYPE 建
+  DamageEffect/MeshPlayer/Particle、TRACE→掛 bone；square 版 :1913。
