@@ -3,7 +3,8 @@
 > 資料來源：https://github.com/forfun5134/Els_HK_2014-03-13（HK 2014-03-13，`data/` 下 173 個 .kom）。
 > 樹狀清單：session 內 `/tmp/els/client_tree.json`（GitHub git/trees API 回應，取 `tree` 陣列）。
 > **注意：`/tmp` 為 session 儲存，重跑請依 `docs/assets/01/02` 的工具重新下載解壓。**
-> 已下載 **66 / 173** 個 KOM（833 MB，解壓 10,794 檔）；lua 反編譯合計 **4,477 檔**。
+> 已下載 **90 / 173** 個 KOM（1,049 MB，manifest 全掃）；解壓 10,794 檔、lua 反編譯合計 **4,477 檔**。
+> **173 個 KOM 的內容已全部定位**（§1d 主對照表 97 + §1e/§1f manifest 實掃 76）。
 
 ## 1. 下載並解壓完成的 KOM（按用途分組）
 
@@ -62,6 +63,139 @@
 | data122 / data124 | 效果 mesh（124 含 .max 源檔） |
 | datai001/002/019/020 | UI 貼圖/mesh/TET |
 
+### 1d. KOM→目錄主對照表與載入機制（★ 本輪新定位）
+
+**主對照表**：`X2KomFileViewer/InitNewFolderPaths.lua`（104 行）—— `CX2KomFileManager:InitNewFolderPaths`
+的 `m_strNewFolderPaths` 逐對列出 data001–data097 對應的資料夾（原樣引用）：
+
+```lua
+"Event", "data001",
+"Model\\Effect", "data002",          "Model\\Etc", "data003",
+"Model\\Item", "data004",
+"Model\\Unit\\NPC\\01_Ruben", "data005",      "Model\\Unit\\NPC\\02_Elder", "data006",
+"Model\\Unit\\NPC\\03_Besma", "data007",      "Model\\Unit\\NPC\\03a_Peita", "data008",
+"Model\\Unit\\NPC\\04_Altera", "data009",     "Model\\Unit\\NPC\\04_Altera_01", "data010",
+"Model\\Unit\\NPC\\Eve", "data011",            "Model\\Unit\\NPC\\Event", "data012",
+"Model\\Unit\\NPC\\VillageNpc", "data013",     "Model\\Unit\\UI_NPC", "data014",
+"Model\\Unit\\pc\\Aisha", "data015",           "Model\\Unit\\pc\\Common", "data016",
+"Model\\Unit\\pc\\ElSword", "data017",         "Model\\Unit\\pc\\Eve", "data018",
+"Model\\Unit\\pc\\Rena", "data019",            "Model\\Unit\\pc\\Raven", "data020",
+"Model\\Unit\\pc\\SD", "data021",              "Model\\Unit\\pc\\TitleSymbol", "data022",
+"Model\\World\\00_Etc", "data023",              "Model\\World\\01_Ruben", "data024",
+"Model\\World\\01_Ruben_01", "data025",         "Model\\World\\02_Elder", "data026",
+"Model\\World\\02_Elder_01", "data027",         "Model\\World\\03_Besma", "data028",
+"Model\\World\\03_Besma_01", "data029",         "Model\\World\\03a_Peita", "data030",
+"Model\\World\\04_Altera", "data031",           "Model\\World\\04_Altera_01", "data032",
+"Motion", "data033",
+"Script\\Dialog", "data034",          "Script\\Dungeon", "data035",
+"Script\\Major", "data036",           "Script\\Npc", "data037",
+"Script\\SQUARE_UNIT", "data038",     "Script\\UI_NPC", "data039",
+"Script\\World", "data040",
+"System\\Fx", "data041",              "System\\Texture", "data042",
+"Texture\\Effect\\BossEff", "data043",  "Texture\\Effect\\CutIn", "data044",
+"Texture\\Effect\\Etc", "data045",       "Texture\\Effect\\Layer_Image", "data046",
+"Texture\\Effect\\MiniMap", "data047",   "Texture\\Effect\\Particle", "data048",
+"Texture\\Effect\\PicChar", "data049",   "Texture\\Effect\\Present", "data050",
+"Texture\\NewUI\\BackgroundImage", "data051",
+"Texture\\NewUI\\DLG_Class_Change", "data052",
+"Texture\\NewUI\\DLG_Common_New_Texture", "data053",
+"Texture\\NewUI\\DLG_Common_New_Texture_01", "data054",
+"Texture\\NewUI\\DLG_Common_Texture", "data055",
+"Texture\\NewUI\\DLG_UI_Button", "data056",
+"Texture\\NewUI\\DLG_UI_Common_Texture", "data057",
+"Texture\\NewUI\\DungeonLoadingScreen\\01_Ruben".."04_Altera", "data058".."data062",
+"Texture\\NewUI\\ETC", "data063",    "Texture\\NewUI\\GuideBook", "data064",
+"Texture\\NewUI\\LocalMap_Dungeon_PVP", "data065",
+"Texture\\NewUI\\WorldMap", "data066",  "Texture\\ShopImage", "data067",
+"Texture\\UI", "data068",
+"sound\\Character", "data069",         "sound\\Common01", "data070",
+"sound\\Dungeon\\{Altera_01,Altera_02,Besma_01,Besma_02,Elder_01,Peita_01,Ruben_01}", "data071".."data077",
+"sound\\Etc01", "data078",
+"sound\\Tutorial\\{Aisha,Elsword,Etc,Eve,Lena,Raven}", "data079".."data084",
+"sound\\UIsound01", "data085",
+"sound\\Village\\{Altera_01,Besma_01,Common_01,DungeonGate_01,Elder_01,Ruben_01}", "data086".."data091",
+"sound\\Voice\\{Aisha,Elsword,Eve,Lena,NPC,Raven}", "data092".."data097"
+```
+（`data058–062/071–077/079–084/086–091/092–097` 為同型規律展開，原檔逐行列出。）
+
+**載入機制**（`X2Lib/X2Main.cpp:777-801`）：
+- `const int KOM_FILE_COUNT = 150;` 迴圈以 `data00%d/data0%d/data%d.kom` 三段格式化
+  依序 push 進 `m_KOMList`（data001→data150，**與遠端 150 個 data\*.kom 完全吻合**）。
+- `#ifdef ONLY_INT_KOM`：額外先 push `dataINT.kom`（:779-783，國際版單包開關；
+  與遠端 `datai001–023` 分包命名不同——**datai 分包的載入點不在 repo**，
+  推測由更新器/外部 mapping 驅動）。
+- 實際讀檔走 `KGCMassFileManager::CMassFile::LoadMassFile`（KGCMassFileManager.cpp:1696+），
+  `AddMappingList_LUA/AddMappingTime_LUA` 綁 lua（KTDXApp.cpp:2372-2374）。
+
+### 1e. data098–150 內容地圖（`tools/kom_manifest.py` 實掃 53/53）
+
+> manifest-only 掃描器 `tools/kom_manifest.py`（只讀檔頭 72+XML，不載 payload；
+> 取代 §4 的 6MB head-probe 法）。
+
+| KOM | 檔數 | 內容（掃描實測） |
+|-----|-----|------------------|
+| data098 | 98 ogg | Peita 野外環境音 |
+| data099 | 24 | Imire 世界場景（.y/.dds） |
+| data100 | 400 | Boss 動作（GLITER_ALCHEMYST/SANTA_DARKELF/SHINEE…） |
+| data101 | 2,181 | Velder 野外場景 mesh |
+| data102 | 221 ogg | Velder 環境音 + ALCHEMYST 聲 |
+| data103 | 16 tga | Velder 載入圖 |
+| data104 | 475 ogg | Boss 語音（Waldo_Trock/Hoakin/Victor…） |
+| data105 | 84 ogg | Velder 秘密副本環境音 |
+| data106 | 484 | 寵物動作（RAINCOAT_CAT **\_KR** 版） |
+| data107 | 2,948 | Chung 現金裝 mesh |
+| data108 | 32 ogg | Tuto_Chung 語音 |
+| data109 | 181 ogg | Chung 語音 |
+| data110 | 2,685 | Hamel 秘密副本場景 |
+| data111 | 406 | NPC 動作（NUI_RAN/VICTOR/CORAL_SERPENT…） |
+| data112–114 | 4/5/191 ogg | Velder/Hamel/Resiam 環境音 |
+| data115 | 33 | Hamel 載入圖 |
+| data116–125 | 15–317 | **技能特效包**（PHANTOM_BREATHING、PANDEMONIUM、perfectStorm、NUCLEAR、AIRELINNA、Sprriggan…；data119 含 1 lua） |
+| data126 | 28 tga | HQ 載入圖（TRAININGROOM/RUBEN/活動） |
+| data127 | 80 ogg | Hamel 野外環境音 |
+| data128 | 92 | **PVP HERO 動作**（Q-PROTO/LIME/NOA/APPLE/AMELIA，單檔最大 7.2MB） |
+| data129 | 115 ogg | 寵物語音（RAINCOAT_CAT/PANDA） |
+| data130 | 7,986 dds | **HQ_Shop_Item 商店圖示包** |
+| data131 | 1,874 | Ara 現金裝 mesh |
+| data132 | 234 | Ara 技能特效（Thousands_Blossoms/SHADOW_KNOT…） |
+| data133–134 | 28/170 ogg | Tuto_Ara/Ran + Ara 語音 |
+| data135 | 1,451 | Sander 野外場景 |
+| data136 | 486 | NPC 動作（Kelaino_Harpy/Karis_Jin…，補 data037） |
+| data137–139 | 16/136 ogg + 14 tga | Sander 環境音 + 載入圖 |
+| data140 | 34 | **騎乘寵物動作**（Hameling/Koucika/Nasod_Guardian） |
+| data141 | 78 ogg | 騎乘寵物語音 |
+| data142 | 203 | 技能特效（SWORD_OF_RELICS/ETERNAL_FIRE…） |
+| data143 | 1,458 | Lire/El 現金裝 mesh |
+| data144–146 | 20/124/28 ogg | Tuto_Elesis + Elesis 語音 + IRON_ELTRION Boss |
+| data147 | 164 | ADD 效果（ADD_CYCLE 符號） |
+| data148 | 1,162 | **Add 現金裝 mesh**（Mesh_Add_Cash_*） |
+| data149–150 | 19/128 ogg | Tuto_Add + Add 語音 |
+
+（其餘 data001–097 依 §1d 對照表定位；已下載的 14 包見 §1a–1c。）
+
+### 1f. datai001–023 —— 國際/地區覆蓋包（全套 manifest 實掃）
+
+23 個全部下載驗證（226 MB）並掃描。特徵：**同名覆寫 + 地區前綴**（`_INT/_JP/_TW/_CN`）：
+
+| KOM | 檔數 | 內容 |
+|-----|-----|------|
+| datai001–002 | 38/43 | 混合 UI 貼圖/mesh（Pet、HEAVENS_FIST、DungeonGate…） |
+| datai003 | 240 | 寵物動作（RAINCOAT_CAT/SONOGONG，50MB 大檔） |
+| datai004–012 | 203–783 | **各地區角色現金裝 mesh**：`Mesh_{Arme,Ara,Chung,Common,EL,Elsword,Eve,Raven,Lire}_*_{JP,INT,TW,CN}_*`；含 `.max/.psd` 源檔 |
+| datai013 | 221 | **稱號圖示**（TITLE_1000xx.tga + xet） |
+| datai014 | 85 lua | DLG UI 覆寫（`DLG_Cash_Shop_Right_Front_TW`、`DLG_Map_House_Week3`…） |
+| datai015 | 16 lua + 5 txt | **`_INT` 覆寫核心表**：`SetItemTrans.lua`(744KB)、`DamageEffect_INT`、`EffectSet_INT`、`UIMajorParticle_INT.txt`、`GameMajorParticle_INT.txt` |
+| datai016 | 95 lua | 活動單位 lua（CSM_PVP_HERO_*_EVENT…） |
+| datai017–018 | 4/44 ogg | 活動/萬聖節 + 寵物語音 |
+| datai019 | 19 | **HK 標誌**（`HQ_HongkongIndexLogo.dds`）+ 召喚龍貼圖 |
+| datai020–021 | 16/49 | DLG 按鈕/紋理 INT·TW 覆寫（`.tet` 25+8） |
+| datai022 | 314 | **字型包**：`msjh.ttf`(21MB)/`msjhbd.ttf`/`gulim.ttc`/`DFT_P7.TTC` + HQ_LoadingOutLine_TW |
+| datai023 | 4,105 dds | **HQ_Shop_Item 圖示 INT 版**（與 data130 同型） |
+
+- 覆寫語義：與 data\* 同名檔（SetItemTrans.lua、EffectSet…）由後載者優先——
+  **datai 載入順序/機制不在 repo**（X2Main 只迴圈 data001–150；`ONLY_INT_KOM` 用單包 `dataINT.kom`）。
+- datai022 字型即 rendering/05 所述 GULIM/微軟正黑體的來源包。
+
 ## 2. data036.kom —— 核心資料包（167 檔）
 
 - **單位狀態腳本**（lua 純資料表，見 `02-lua-kl-bytecode.md` §3）：
@@ -99,21 +233,24 @@
 - 其他：`World_*.lua`、`World_WorldTool_Default_linemap.lua`、`MonsterTestWorld.lua`、
   `Square_LineMap.lua`。
 
-## 4. 還沒下載的部分（TODO）
+## 4. 尚未下載的部分（83 個，1,240 MB）—— 內容已全部定位
 
-- 尚有 **107 個 KOM** 未下載（最大：data128 已下、餘 datai022=67MB、data052=64MB、
-  data057=57MB、data111 已下、data014=44MB、data138=49MB、data107=44MB…；
-  以貼圖包為主，全部約 1.2–2.4GB）。
-- **未解壓**（manifest 已掃、檔在 /tmp/els/data）：data043/044/046/047/048/050/053（貼圖）、
-  data072/079/089（ogg）。
-- 探測法：KOM 的 XML manifest 在檔頭（offset 72），可用
-  `gh api … | head -c 6000000 > probe.bin` 只抓前 6MB 即可列檔名（本輪用此法定位
-  data033/136/140 等）。
+- 已下載 **90 / 173**（1,049 MB）：14 個 data\* 解壓 + 23 個 datai 全掃 + 53 個
+  data098–150 只掃 manifest（`tools/kom_manifest.py`）。
+- 未下載 83 個（全為 data001–097 區段，1,240 MB）；**用途已由 §1d 主對照表定位**：
+  最大者 data033(101.8MB, Motion)、data052(64MB, DLG_Class_Change 貼圖)、
+  data012(60MB, Event NPC)、data057(56.8MB, DLG_UI_Common_Texture)、
+  data015(52.3MB, Aisha PC)、data017–020(各 ~50MB, Elsword/Eve/Rena/Raven PC)、
+  data014(44MB, UI_NPC)、data044(37.8MB, CutIn 貼圖)、data063(33.5MB, NewUI ETC)…
+- **未解壓**（manifest 已掃）：data043/044/046/047/048/050/053（貼圖）、
+  data072/079/089（ogg）、data098–150（只掃未解壓，見 §1e）。
+- 本地檔列檔名：`python3 tools/kom_manifest.py <kom> [--tsv]`（檔頭 72+XML，免解壓）。
+  遠端探測（未下載時）：`gh api … | head -c 6000000 > probe.bin` 抓前 6MB 讀 XML。
 - 下載方式（raw 主機被沙箱封鎖，用 GitHub API）：
   ```sh
   gh api repos/forfun5134/Els_HK_2014-03-13/contents/data/<name>.kom \
     -H 'Accept: application/vnd.github.raw' > <name>.kom
-  # 完整性：比對 client_tree.json 的 size；parallel 下載易截斷，需逐一驗 size
+  # 完整性：比對 remote_kom.tsv size；parallel 易截斷，需逐一驗 size
   ```
 
 ## 5. 檔式速查
@@ -130,4 +267,6 @@
 | `.kim` | KOG 圖集/圖形格式（`item.kim` 在 data036） |
 | `.dds/.tga/.bmp` | 貼圖 |
 | `.ogg` | 音頻 |
-| `.max` | 3ds Max 源檔（data124） |
+| `.max` | 3ds Max 源檔（data124、datai005/007、data124） |
+| `.psd` | Photoshop 源檔（datai010） |
+| `.ttf/.ttc` | 字型（datai022：msjh/gulim/DFT_P7） |
