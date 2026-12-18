@@ -153,9 +153,9 @@ Elsword InitState 節選（918–990）。
 
 - [x] `GUStateCBFunc` 與 `USI_*` 完整枚舉對照表 —— 已解，見 §8。
 - [x] `m_StateList` 初始化全貌 —— 已解，見 §8。
-- [ ] X2ComboManager / X2ComboTree / X2ComboGuide（連段驅動）。
-- [ ] X2SkillTree、X2Buff 系統（buff 如何掛到 StateParam/PhysicParam）。
-- [ ] X2NPCAI 狀態機（NPC 側）。
+- [x] X2ComboManager / X2ComboTree / X2ComboGuide + 連段驅動 —— 已解，見 §9。
+- [x] X2Buff 系統掛 StateParam 機制 —— 已解，見 §9（SkillTree 另見 physics/09）。
+- [x] X2NPCAI 狀態機（NPC 側）—— 已解，見 §10。
 
 ## 8. StateCB 對照表 + USI 枚舉 + m_StateList 初始化全貌（原待辦）
 
@@ -220,4 +220,92 @@ InitStateCommonRandom（X2GUUser.cpp:28741-28782）：
   （m_vecRandomStartState/Win/LoseState，來自 ParseCommonRandomState，
    CommonRandomState{m_StateName,m_iPercent}）→ 動態決定進場/勝/敗動畫表
   （ASSERT 非空）
+```
+
+## 9. 連段驅動三件套 + Buff 掛 StateParam（原待辦）
+
+### 9.1 連段驅動（輸入鏈 → 狀態遷移）
+```
+載入：CX2GUUser 建構 :2308 m_ComboAndSkillChainSystem.CreateComboAndSkillChain(m_LuaManager)
+  解析角色 lua 連段表（X2ComboAndSkillChainSystem.cpp:15-70）：
+    每筆 {StateID(iStateIdChained), SkillID, COMBO_AND_SKILL_CHAIN_TYPE}
+    → InfoTemplet{iStateIdChained, m_iSkillID, m_iStateIdMatchedToChain,
+                   m_iHyperStateIdMatchedToChain}，ConnectNextChainInfo 串成鏈
+    + ParsingSecretSkillStateId / TriggerStateIdToSecretSkill / TriggerTimeToSecretSkill
+技能鍵 → 狀態：GetPressedSkillState（X2GUUser.cpp:33862-33880）
+    非 hyper：slot0-3 → m_StateList[aNormalSkillStateID[i]]，
+              slot4-7 → aNormalSkillStateIDSlotB[i-4]
+    hyper 時 → aHyperSkillStateID / SlotB（:5919-5924 同源常數表）
+    按下時 :5956-5960 ptrInfo->SetStateIdMatchedToChain(normalStateID)
+狀態啟動時：ResetStateIdMatchedToChain / ResetChaining / InitSkillStateChained（:5552-5554）
+遷移決策（例 X2GUAra.cpp:3935-3998）：
+    StateChange( matched != 0 ? GetStateIdMatchedToChain()
+                              : GetStateIdChained() )  ← 有命中接續用接續 state，否則回起手
+
+CX2ComboManager（X2ComboManager.h）：連段計分/顯示（非輸入驅動）
+    AddCombo() 於受擊事件呼叫：X2DamageEffect.cpp:3718/3739、
+    X2GUNPC.cpp:9901/9949/12817、X2GUUser.cpp:12528
+    m_ComboNum（KProtectedType）、m_fComboIntervalTime 衰減、
+    AddMyComboDamage 累計、MultiplyWeights 分數加權
+CX2ComboTree（COMBO_TREE_UI_TEST）：CTI_* 圖示枚舉（方向鍵/連線/武器 icon）
+    的純 UI 樹狀顯示（X2ComboTree.h:10+）
+CX2ComboGuide：ComboCommand{m_cCommandKey, m_offsetX/Y, m_wstrFullCommand}
+    per ComboId 的指令序列 guide UI（X2ComboGuide.h:8-46）
+```
+
+### 9.2 Buff 掛 StateParam/PhysicParam 的機制
+```
+StateParam 實體 = FrameData 內嵌（X2GameUnit.h:707-763；讀取：
+  X2GameUnit.h:2367 純虛 → X2GUUser.h:1514 GetFrameData(bFuture).stateParam、
+  X2GUNPC.h:1877 NPCFrameData.stateParam）
+  欄位：bLandConnect, bCanPushUnit, bCanPassUnit, invincibleTime, bInvincible,
+  bSuperArmor, fRevengeStart/EndTime, normalCamera/hitCamera/bResetCamera,
+  bEventFlagList[], bSuperArmorNotRed, fGuardDefence, bAttackState,
+  fReflexMagicStart/EndTime, m_vecSuperArmorTime, bCanPassAllyUnit,
+  bAllowDirChange, m_DefenceTime, afterImage, m_mapAddSlashTrace,
+  fApplyAnimMove, fFallDown, bGuardFront/Back, bDamageDown, m_vReflectMagic,
+  m_vInvisibleTime …（KProtectedType 供同步校驗）
+
+buff 生命週期：OnFrameMoveBuff（X2GameUnit.cpp:12639-12676）遍歷
+  m_vecBuffTempletPtr → BuffTemplet->OnFrameMove(this) →
+  各 BehaviorTemplet::OnFrameMove（X2BuffBehaviorTemplet.h:32/112/167…）
+  完成 → UnSetSpecificValueByBuffTempletID + DoFinishBehavior/DoFinishDisplayer + erase
+
+掛 StateParam 的實際路徑（例）：
+  CX2BuffCanPassUnitBehaviorTemplet::OnFrameMove（cpp:2296-2300）：
+    DidStart() → pGameUnit_->SetCanPassUnit(m_bCanPassUnit)
+    （lua key CAN_PASS_UNIT :2308）
+    → CX2GUUser::SetCanPassUnit（X2GUUser.h:3285）→
+      m_FrameDataFuture/Now.stateParam.bCanPassUnit = flag（cpp:13493/13797）
+  Stun/Freeze behavior 直接 StateChange（cpp:2220-2223 USI_RIDING_DAMAGE_FRONT /
+    USI_DAMAGE_DOWN_FRONT）；ChangeStat behavior 走數值（非 StateParam）；
+  canPassUnitTime 時間窗還原（cpp:14681/15478）
+  → 結論：StateParam 由「狀態 lua（每幀鋪）+ buff behavior（經 Set* setter）」
+    雙寫；PhysicParam 同 FrameData 機制（見 physics/02）。
+BehaviorTemplet 清單（X2BuffBehaviorTemplet.h）：ChangeNowHp/MpPerSecond、
+  ReverseLeftRight、Identity、ChangeStat、CreateBuffFactory、AbsorbEffectAttack、
+  ChangeHyperMode、ResetSkillCoolTime、ChangeUnitScale、CustomFunction、
+  EffectSetWithDamage、Stun、FinishOtherBuffDebuff、Freeze、CanPassUnit、
+  NeverMove、ChangeAttackByType…
+```
+
+## 10. X2NPCAI 狀態機（NPC 側，原待辦）
+
+```
+階層：CX2NPCAI（X2NPCAI.h:21，NPC_AI_TYPE：NAT_NORMAL/ALLY/NO_BRAIN/FIELD…）
+      └ CX2GUNPCAI（X2GUNPCAI.h:4）← X2GUNPC 擁有
+基類：LoadAIDataFromLUA（X2NPCAI.cpp:35）只讀 NO_BRAIN；
+      子類 LoadAIDataFromLUA（X2GUNPCAI.cpp:120+）讀全套 AI data
+      （target/move/patrol/escape 見 §6.3-4）
+每幀 CX2GUNPCAI::OnFrameMove（X2GUNPCAI.cpp:54-118）：
+  m_bNoBrain / m_bEnabled 閘 → SetMasterUnitData()
+  目標三選一：
+    A. lua targeting（m_bEnableLuaTargetingFunc）：每 targetInterval
+       lua_tinker::call(NPC 自己的 lua state, m_strLuaTargetingFunc, …)
+       → TargetUpdate()
+    B. GroupAI（GetGroupAICommand_LUA ≠ GAI_CMD_OFF）：
+       GAI_CMD_HOLD → GetNearestUserUnitInSpecificRange(pos, 0)；其他 → 群組目標
+       → TargetUpdate()
+    C. 普通：targetData.targetNPC ? TargetingNPC(fElapsed) : Targeting(fElapsed)
+  → Moving(fElapsedTime)（移動/攻擊決策 → StateChange，遷移表同 §5/§6.4）
 ```
