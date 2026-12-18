@@ -28,6 +28,7 @@ import { evalComboStep, elswordComboRules, activeAttackWindows, type ComboChainR
 import { UnitCollisionSets, scanAttackOnDefender, CT, type CollisionData } from './collision.js';
 import { HitGapTracker } from './damage.js';
 import type { Dummy } from './dummy.js';
+import { SkinAnim, makeAnimSet, bindStateAnim, XAP, type AnimSet } from '../render/skinAnim.js';
 
 /** demo 戰鬥狀態（原版為 ESSI_* 角色狀態表） */
 export const ST_ATTACK_Z1 = 200;
@@ -76,6 +77,8 @@ export class Player {
   readonly attackerUID = 1;
   /** 攻擊窗（physics/07 §2.1：animTime 開區間） */
   private static readonly ATTACK_WINDOW = { start: 0.08, end: 0.3 };
+  /** 動畫播放實例（rendering/02，狀態→動畫綁定） */
+  readonly anim = new SkinAnim();
 
   constructor(map: LineMap) {
     this.map = map;
@@ -84,6 +87,58 @@ export class Player {
     this.comboRules = elswordComboRules({
       Z2: ST_ATTACK_Z2, Z3: 0, Z4: 0, X2: 0, X3: 0, WAIT: USI.USI_WAIT,
     });
+    this.anim.resetAnimSet(Player.buildAnimSets());
+    this.bindAnimForState(USI.USI_WAIT);
+  }
+
+  /** 程序化示範動畫集（真實 KAC 接入後替換 — rendering/02 §8） */
+  private static buildAnimSets(): AnimSet[] {
+    const q: [number, number, number, number] = [0, 0, 0, 1];
+    const idle = makeAnimSet('Idle', 1.0, new Map([['root', [
+      { time: 0, t: [0, 0, 0], q },
+      { time: 0.5, t: [0, 1.5, 0], q },
+      { time: 1.0, t: [0, 0, 0], q },
+    ]]]));
+    const walk = makeAnimSet('Walk', 0.5, new Map([['root', [
+      { time: 0, t: [0, 0, 0], q },
+      { time: 0.25, t: [0, 3, 0], q },
+      { time: 0.5, t: [0, 0, 0], q },
+    ]]]));
+    const jump = makeAnimSet('Jump', 0.6, new Map([['root', [
+      { time: 0, t: [0, 0, 0], q },
+      { time: 0.3, t: [0, 4, 0], q },
+      { time: 0.6, t: [0, 0, 0], q },
+    ]]]));
+    const attack = makeAnimSet('Attack', 0.45, new Map([['root', [
+      { time: 0, t: [0, 0, 0], q },
+      { time: 0.15, t: [6, 0, 0], q },
+      { time: 0.45, t: [0, 0, 0], q },
+    ]]]));
+    return [idle, walk, jump, attack];
+  }
+
+  /** 狀態→動畫綁定（rendering/02 §2 ANIM_NAME 流程） */
+  private bindAnimForState(state: number): void {
+    switch (state) {
+      case USI.USI_WAIT:
+        bindStateAnim(this.anim, { animName: 'Idle', playType: XAP.XAP_LOOP, transition: false });
+        break;
+      case USI.USI_WALK:
+      case USI.USI_DASH:
+        bindStateAnim(this.anim, { animName: 'Walk', playType: XAP.XAP_LOOP });
+        break;
+      case USI.USI_JUMP_UP:
+      case USI.USI_JUMP_DOWN:
+        bindStateAnim(this.anim, { animName: 'Jump', playType: XAP.XAP_ONE_WAIT });
+        break;
+      case ST_ATTACK_Z1:
+      case ST_ATTACK_Z2:
+        bindStateAnim(this.anim, { animName: 'Attack', playType: XAP.XAP_ONE });
+        break;
+      default:
+        bindStateAnim(this.anim, { animName: 'Idle', playType: XAP.XAP_LOOP, transition: false });
+        break;
+    }
   }
 
   get state(): number {
@@ -99,6 +154,7 @@ export class Player {
     if (target === this.sm.currentState) return;
     this.sm.stateChange(target);
     this.sm.doStateEndStart(this.sm.condition.stateChangeNum - 1);
+    this.bindAnimForState(target);
   }
 
   private grounded(): boolean {
@@ -238,6 +294,14 @@ export class Player {
 
     // ── 狀態幀推進（physics/04 §4：OnFrameMoveFuture → OnEventProcess） ──
     this.sm.doFrameMoveFuture(dt);
+    // ── 動畫推進（rendering/02 §1 雙實例的 Now 側近似） ──
+    this.anim.onFrameMove(dt);
+  }
+
+  /** demo：動畫 root 位移 → 盒位移 offset（rendering/02 §4.1 MotionOffset 語意） */
+  get animOffsetY(): number {
+    const pose = this.anim.evaluatePose().get('root');
+    return pose ? pose.t[1] : 0;
   }
 
   /** 攻擊窗內掃描 dummy 受擊盒 → 命中結算（06 管線；每幀呼叫） */

@@ -137,3 +137,26 @@ test('combat：窗外（收尾後）不再造成傷害', () => {
   assert.equal(p.tryHit(dummy), null);
   assert.equal(dummy.hp, 1000);
 });
+
+test('動畫綁定：狀態切換 → SkinAnim 播放對應 set（rendering/02 §2）', () => {
+  const { p } = makePlayer();
+  // 初始 WAIT → Idle LOOP
+  assert.equal(p.anim.track.set!.name, 'Idle');
+  assert.equal(p.anim.playType, 0 /* XAP_LOOP */);
+  // 走 → Walk
+  step(p, { ...emptyPlayerInput(), pureRight: true }, 3);
+  assert.equal(p.anim.track.set!.name, 'Walk');
+  assert.ok(p.anim.state === 1 /* PLAYING */);
+  // 跳 → Jump ONE_WAIT
+  step(p, { ...emptyPlayerInput(), oneJump: true });
+  assert.equal(p.anim.track.set!.name, 'Jump');
+  // 攻擊 → Attack ONE
+  step(p, emptyPlayerInput(), 60); // 落地回 WAIT
+  step(p, { ...emptyPlayerInput(), oneAttack: true });
+  assert.equal(p.anim.track.set!.name, 'Attack');
+  assert.equal(p.anim.playType, 1 /* XAP_ONE */);
+  // root 擺動有輸出（動畫在動）
+  const y0 = p.animOffsetY;
+  step(p, emptyPlayerInput(), 5);
+  assert.notEqual(p.animOffsetY, y0);
+});

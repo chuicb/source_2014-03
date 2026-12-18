@@ -191,7 +191,8 @@ async function initWebGPU(): Promise<(() => void) | null> {
       pass.drawIndexed(36);
     };
 
-    drawUnit(player.pos.x, player.pos.y, player.pos.z, playerParam, 0);
+    // 動畫 root 擺動（rendering/02 MotionOffset 語意，×4 放大可視）
+    drawUnit(player.pos.x, player.pos.y + player.animOffsetY * 4, player.pos.z, playerParam, 0);
     drawUnit(dummy.pos.x, dummy.pos.y, dummy.pos.z, dummyParam, dummy.hitFlash);
 
     pass.end();
