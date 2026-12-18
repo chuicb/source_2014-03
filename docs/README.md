@@ -10,6 +10,7 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [assets/01-kom-format.md](assets/01-kom-format.md) | KOM V.0.3 格式、Algorithm 0/2、XORCRCDecrypt 解密（實測 100%） | ✅ |
 | [assets/02-lua-kl-bytecode.md](assets/02-lua-kl-bytecode.md) | KL 0x81 bytecode 反編譯管線（4,477 檔全成功）、lua 腳本架構 | ✅ |
 | [assets/03-data-inventory.md](assets/03-data-inventory.md) | 66/173 KOM 庫存、**★角色/NPC 戰鬥模型 KOM 地圖**（data033/136/140…）、NPC 動作覆蓋 714/723 | ✅ 持續 |
+| [assets/04-ksm-motion-format.md](assets/04-ksm-motion-format.md) | `Motion_*.x` = KSM v0x200 + KAC v0x100（frame 樹/FVF mesh/增量 keyframe），`tools/ksm_parse.py` 實測 | ✅ 基本 |
 
 工具（repo 內，可重跑）：`tools/kom_extract.py`、`tools/kl_decompile.py`。
 
