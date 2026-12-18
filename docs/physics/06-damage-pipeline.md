@@ -55,6 +55,22 @@ CX2DamageEffect::CEffect 自身特效/粒子/音效/傷害數字（DamageReact 9
     `m_fHitGFap -= dt`，≤0 移除——即群組再命中計時器。
 - **AreaHit / GroundHit**：範圍/地面判定型（HT_AREA_HIT / HT_GROUND_HIT），先做面積收集
   （`sAreaHitUnit` 以距離排序 :1063/:1067）再逐單位處理。
+- **命中率/閃避**（`CalcHitDodgePercent`，X2DamageManager.cpp:2688；呼叫 :1446/:1764/:2156）：
+  ```
+  必中(=1.0) 早退：attacker/defender 為空；
+    defender 處於反擊窗（stateParam.fRevengeStart/EndTime 夾 animTime 且 bAttackerFront）；
+    魔法反射窗同理；Ara 魔法反射 buff 非空。
+  fAttackerHitRate = 1.0 × GetAccuracyPercent()
+                   × GetAttackRateByAbnormalityBlind()   -- EDT_BLIND 減命中
+  fDefenderEvadeRate = GetAvoidancePercent() + fExtraEvadeRate − 1.0
+                   -- Avoidance 基準 1.0；fExtraEvadeRate = SMA 特定怪的額外閃避
+  fHitRate = fAttackerHitRate − fDefenderEvadeRate  （+職業修正，如 DeadlyChaser 精確射擊）
+  擲骰：GetRandomFloat(SRO_HIT_DODGE) > fHitRate → miss
+  miss 效果：EvasionHit01 粒子（頭頂+70y）→ reActResult=RT_NO_DAMAGE
+             + 公會技 SI_GP_COMMON_CHANCE_TO_REVERSE（逆轉的機會）
+  例外：m_bNoMiss（UPGRADE_RAVEN）→強制 1.0；DUNGEON_ITEM 的
+        HpPercentUp/MpPercentUp 型傷害資料 → 永不 miss（:1451-1465）
+  ```
 
 ---
 
@@ -260,8 +276,41 @@ HIT_ADD_HP_PERCENT
 - [ ] DamageReact 8960–9440 細節：critical 倍率分支全文、HIT_ADD_MP/TECH_POINT、
       傷害數字種類（一般/爆擊/反擊）。（×2 條件已解 = Double Attack，見 §3.2 表）
 - [ ] DamageReact 9600–9930 收尾：受擊特效/音效/extra damage 套用順序。
-- [ ] `CalcHitDodgePercent`（X2DamageManager.cpp:2688）閃避公式全文。
+- [x] `CalcHitDodgePercent` 閃避公式 —— 已解，見 §2 末（命中−閃避、反擊窗必中、
+      SRO_HIT_DODGE 擲骰、miss → RT_NO_DAMAGE + 逆轉公會技）。
 - [ ] `UnitToUnit` :1260–1594 完整碰撞迭代（含 `CollisionDataCheckFromUnitToUnit` :3256）。
 - [ ] `CalcLevelFactorForFinalDamage` / `CalcExtraAttackPower` / `GetItemAttackPower`。
 - [ ] NPC 端 `CX2GUNPC::DamageReact` 與 user 端差異（NPC 無 SkillNote/骨盾等）。
-- [ ] `SetExtraDamageData`（:36）與 ExtraDamagePack 各型別（Fire/Lightning/Frozen/…）行為表。
+- [x] `SetExtraDamageData` 與 ExtraDamagePack —— 主體已解（下 §8）；剩各 EDT 型別的
+      per-frame 行為細節表。
+
+## 8. ExtraDamage 附錄（原 TODO 7）
+
+### 8.1 管線
+```
+lua EXTRA_DAMAGE_* 表 → SetDamageDataFromLUA 填 pDamageData->m_BufExtraDamage
+SetExtraDamageData(...)（X2DamageManager.cpp:36，參數：type/rate/time/
+  DamagePerSec/Damage/level/bIgnoreResist/DamageRate/RunJumpRate/AnimSpeedRate）
+→ DamageReact_ExtraDamage（X2GUUser.cpp:9972）：switch(EXTRA_DAMAGE_TYPE) 落地
+  （如 EDT_POISON_CLOUD :10505 產 DamageEffect、EDT_DOUBLE_ATTACK :10524 置旗）
+→ 套入 m_ExtraDamagePack.<slot>（X2GameUnit.h:593 ExtraDamagePack，欄位=EDT 對應）
+→ 每幀 tick：m_DamagePerSec 扣血，扣前過
+  `GetDamageReduceByResistExtraDamage`（X2GUUser.cpp:23517，socket 的
+  ResistExtraDamageType 命中則減傷；呼叫 :8567 Fire / :8571 Lightning）
+  m_fElapsedTimeToEffectDamage 控制特效間隔；m_Accumulation 疊層
+```
+`ExtraDamageData`（X2DamageManager.h:553）欄位：`m_ExtraDamageType, m_fTime,
+m_DamagePerSec, m_Accumulation, m_fElapsedTimeToEffectDamage, m_fRate(發動率),
+m_Damage, m_iLevel/m_iAddLevel, m_bIgnoreResist`（KProtectedType 包裝防竄改）。
+
+### 8.2 `EXTRA_DAMAGE_TYPE` 枚舉（X2DamageManager.h:248–375，60+ 值）
+| 組 | 值 |
+|----|-----|
+| 基礎 | NONE, POISON, SLOW, FIRE, CURSE, SILENCE, LIGHTNING, REVERSE_LEFT_RIGHT, COLD, Y_PRESSED |
+| 強擊系列 | FIRE_SMASH, COLD_SMASH, EVENT_SMASH, LIGHTNING_SMASH, FLAME_SMASH, STARLIGHT_SMASH, CAMILLA_SMASH |
+| 狀態 | FROZEN, STUN, ENTANGLE, DULL, AGING, BLIND, PANIC, PAIN, LEG_WOUND, LEG_SHOT, WEAPON_BREAK, ARMOR_BREAK, TIME_BOMB, WATER_HOLD, BIGHEAD, Y_PRESSED |
+| 資源/規則 | MANA_DAMAGE, DAMAGE_RATE, DOUBLE_ATTACK, MAGIC_DEFENCE_DEBUFF, STIGMA_DEBUFF, ATTACK_ALL_TEAM, RUNJUMP_SPEED, SCALE_CRITICAL_BUFF, BERSERKER_BUFF, MANA_BUFF |
+| 召喚/環境 | POISON_CLOUD, DRYAD, ICE_STING, FIRE_BALL, CURSE_CLOUD, WIND_STORM, EARTH_QUAKE, FALLING_ROCK, SANDSTORM, WIND_VIBRATION, BREEZE_ACCEL, EVIL_SWORD, FIRE_WRAITH |
+| 職業特化 | SMOKE_BLIND(Raven), FLASH_BANG(Eve), MARK_OF_COMMANDER(Chung), HEAD_SHOT, TRANSIT_DEBUFF, BLEEDING, START_OF_DELAYED_FIRING(Rena), … |
+
+（完整行為表 = `DamageReact_ExtraDamage` switch 逐案，:9972–11200 —— 待逐案。）
