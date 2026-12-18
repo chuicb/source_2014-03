@@ -137,7 +137,7 @@ UI 設計解析度固定 **1024×768**（ortho）；3D FOV 90°。
 
 ## 8. TODO（渲染深入篇）
 - [x] `02-xskinmesh-anim.md`：**已完成** — 狀態 lua key 綁定（ANIM_NAME/PLAY_TYPE/TRANSITION）、ChangeAnim 雙軌混合、OnFrameMove 播放型、速度鏈、XET AniData、RENDER_HINT 掛接（KSM 二進位見 assets/04）。
-- [ ] `03-particle.md`：ParticleSystem 事件模型 + Game_*Particle.txt 資料格式。
+- [x] `03-particle.md`：**已完成** — 4 系統載入、token-stream 檔式（Fade so From…語法）、EVENT_TYPE/RunEvent 觸發語義、CreateSequence/emit/特效鏈、XMeshPlayer。
 - [ ] `04-ui-dialog.md`：DLG_*.lua 版面語言 + controls 欄位。
 - [ ] `05-font-picchar.md`：字型檔與 PicChar 跳字。
 - [ ] `06-cartoon-shader.md`：Effect 檔（.fx？）與卡通/描邊/流光 pass 全參數。
