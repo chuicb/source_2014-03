@@ -1,0 +1,43 @@
+# WebGPU 移植專案（port/）
+
+> 目標：以 `docs/` 的精讀文檔為規格，將 Elsword 2014-03 客戶端核心子系統
+> 重寫為 TypeScript + WebGPU。本目錄是骨架階段：純邏輯核心（loop/camera/
+> linemap/pathfinder）已可跑單元測試，渲染管線為最小 clear + 幀內示範。
+
+## docs §6 對應 → 模組路線圖
+
+| docs 章節（各檔 §6 WebGPU 對應） | 模組 | 狀態 |
+|---|---|---|
+| physics/01 幀管線（Future/Now 相位） | `src/core/loop.ts` | ✅ 骨架 |
+| physics/10 §5.5 CKTDGCamera（SetTracking 均速追蹤） | `src/core/camera.ts` | ✅ 骨架 |
+| physics/03 KTDGLineMap（線型/線組/查詢） | `src/game/linemap.ts` | ✅ 骨架 |
+| physics/10 §4 X2SimplePathFinder（貪心狀態機） | `src/game/pathfinder.ts` | ✅ 地面核心 |
+| physics/04 狀態機 SCT_AI_* 訊息 | `src/game/stateMachine.ts` | ⬜ 路線 |
+| physics/05–07 碰撞/傷害/連段 | `src/combat/*` | ⬜ 路線 |
+| physics/08–09 Buff/技能樹 | `src/progress/*` | ⬜ 路線 |
+| physics/10 §3 NPC AI（GUNPCAI 主循環） | `src/ai/npc.ts` | ⬜ 路線 |
+| rendering/01–06 卡通管線（0 pixel shader、19 techniques） | `src/render/*` | ⬜ 路線（最大塊） |
+| rendering/07 背景載入 | `src/core/loadQueue.ts` | ⬜ 路線 |
+| assets/01–02 KOM V0.3 + KL→Lua | `src/data/kom.ts`（WASM/JS 解析） | ⬜ 路線（census 已備） |
+| assets/03 173 包 census | `../../docs/assets/03-kom-census.tsv` | ✅ 資料就緒 |
+| assets/04 KSM 動作格式 | `src/anim/ksm.ts` | ⬜ 路線 |
+| assets/05 xls→lua 資料表 | 不移植；直接吃反編譯 lua（4,498 檔 100%） | ✅ 決策 |
+
+## 開發
+
+```sh
+cd port
+npm install
+npm test        # tsc 編譯測試 + node --test（純邏輯，無瀏覽器）
+npm run build   # tsc --noEmit + vite build
+npm run dev     # vite dev server（0.0.0.0，供 Arena 預覽）
+```
+
+## 設計原則
+
+1. **文檔即規格**：每個模組頭部註解引用 docs 的 file:line 級 citations；
+   行為分歧以原碼為準（必要時回 `X2Lib/`、`KTDXLIB/` grep 驗證）。
+2. **純邏輯先行**：linemap/pathfinder/camera/loop 不依賴 DOM/WebGPU，
+   用 `node --test` 驗證決策樹，渲染層只做視覺化。
+3. **資料直吃反編譯產物**：lua 表（assets/02 的 4,498 檔）與
+   KOM census（assets/03）為資料源，不再經過策划 xls（assets/05 決策）。

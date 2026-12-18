@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Elsword WebGPU Port — Skeleton</title>
+    <style>
+      html, body { margin: 0; height: 100%; background: #0b0e13; color: #cfd8e3; font: 13px/1.5 ui-monospace, monospace; }
+      #wrap { display: flex; flex-direction: column; height: 100%; }
+      header { padding: 8px 12px; border-bottom: 1px solid #1e2630; }
+      canvas { flex: 1; width: 100%; }
+      #status { padding: 6px 12px; border-top: 1px solid #1e2630; min-height: 1.5em; }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <header>elsword-webgpu-port · skeleton（loop / camera / linemap / pathfinder）</header>
+      <canvas></canvas>
+      <div id="status">booting…</div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
