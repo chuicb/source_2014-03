@@ -27,6 +27,7 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [physics/07-attack-combo.md](physics/07-attack-combo.md) | ★狀態表載入（CommonStateStart/Future 全 key）、ATTACK_TIME 攻擊窗、連段鏈（預輸入+硬編 0.27/0.4 視窗）、取消巨集、DAMAGE_DATA_NEXT、Combo UI 三件套 | ✅ 部分 |
 | [physics/08-buff-system.md](physics/08-buff-system.md) | ★Buff 三件套（Behavior/Finalizer/Displayer）、全部枚舉（BBT/BFT/BDT…）、BuffFactor 三進路、與速度/傷害公式掛鉤 | ✅ 部分 |
 | [physics/09-skill-tree.md](physics/09-skill-tree.md) | ★SkillTemplet 欄位與 AddSkillTemplet_LUA 全 key、SA_* 能力表、SkillTreeTemplet 樹節點、載入管線（SkillData 先行+Trans 校驗）、與傷害/取消掛鉤 | ✅ 部分 |
+| [physics/10-ai-path-camera.md](physics/10-ai-path-camera.md) | **doc10 精讀**：NPC AI（X2NPCAI 基類、GUNPCAI 主 AI 全 lua key 與三分支流程、Ally/BattleField 派生）、X2SimplePathFinder 貪心狀態機（6 入口/MS_* 全行號）、CX2Camera + CKTDGCamera（追蹤公式、WorldCamera 關鍵幀、Shake/Impact） | ✅ |
 
 ## 渲染（WebGPU 重寫依據）
 
@@ -47,6 +48,6 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
   rendering/04 TET 雙格式 + eventID base 表、rendering/05 **PC_*.dds = data049.kom**、
   rendering/06 XRenderer 19 technique（0 PS）+ FOG_WORLD、assets/04 KAC compressed
   讀寫端 + Load_LuaData=sidecar .xET + FVF 0x112 全抽樣 + KSM/D3DX 分布普查。
-- 下一階段：**doc10 —— X2NPCAI / X2SimplePathFinder / X2Camera 精讀**（三份合併）。
+- ~~下一階段：**doc10 —— X2NPCAI / X2SimplePathFinder / X2Camera 精讀**（三份合併）~~ **已完成**（2026-09-23，`physics/10-ai-path-camera.md`，行號全 grep 複核）。
 - 長期項：資料表管線（xls → lua）與 ScriptData/*.xls；KOM 續下
   （manifest 探測法見 assets/03 §4）。
