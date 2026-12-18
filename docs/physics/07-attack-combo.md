@@ -131,6 +131,44 @@ CommonEventProcess()
 - `ComboZ1FrameMoveFuture`：`nowSpeed = (0,0)` 鎖速 + `CommonFrameMoveFuture()`。
 - 各段 `_EventProcess` 模式相同，門檻值逐段不同（X 系列、冲刺系、跳躍系、職業系各一套）。
 
+### 2.4 技能鍵管線（`SpecialAttackEventProcess`，原 TODO 已解）
+
+```
+狀態 EventProcess（或取消巨集 SKILL_CANCEL_AFTER）
+└─ SpecialAttackEventProcess(eActiveSkillUseCondition=ASUT_*)
+   （virtual 各職業實作：Elsword = X2GUElsword_SwordMan.cpp:4965）
+   ├─ CommonSpecialAttackEventProcess（X2GUUser.cpp:20904）—— 按鍵→slot：
+   │    佇列閘：黑洞傷害特效中 / m_bSpecialAttackEventProcessedAtThisFrame（每幀一次，
+   │            :15025 清）/ IsCanNotIntput
+   │    oneA/oneS/oneD/oneC → GetSkillSlot(0..3, B=false) → index 0..3
+   │    展開槽（UISkillTree::IsExpandSkillSlot）：
+   │    oneQ/oneW/oneE/oneR → GetSkillSlot(0..3, B=true)  → index 4..7
+   │    （GetSkillSlot = UserSkillTree 快捷鍵配置，EGS_CHANGE_SKILL_SLOT 可改）
+   ├─ GetEquippedActiveSkillTemplet(slot.m_eID) → SkillTemplet（09 §3）
+   ├─ CheckSkillUseCondition(呼叫點 ASUT × templet ASUT)  // 地面/空中/線上限制
+   ├─ CheckSkillUsePVPOfficial(id)                        // 公式賽白名單
+   ├─ MP = GetActualMPConsume(id, level)（:5001；劍之道 VIGOR×0.7、無限劍減免）
+   ├─ 檢查：冷卻 m_fCoolTimeLeft>0 → 提示字並 fail；MP 不足 → 提示字並 fail
+   │        hyper active 需 HyperSkillStone；SI_A_ES_ROLLING 需 HP 夠（HP_CONSUME_REL）
+   ├─ 成功：CountUsedSkill → UpNowMp(-MP) → SetSkillCoolTimeLeft（memo 可減5s）
+   │        → `if (false == SpecialAttackNoStageChange(id))`（:5207，硬編例外
+   │           如 SI_A_ES_ENDURANCE 走 UAI_ENDURANCE 不切狀態，:5255）否則：
+   │           `GetRemainHyperModeTime()<=0` → 普通陣列；**覺醒中** → hyper 陣列：
+   │           槽0-3 → USI_SPECIAL_ATTACK_1..4 / HYPER_1..4
+   │           槽4-7 → USI_SPECIAL_ATTACK_SLOTB_1..4 / SLOTB_HYPER_1..4
+   │           （陣列定義 X2GUUser.h:4196-4199；EQUIPPED_SKILL_SLOT_COUNT=4；
+   │            選普通/覺醒看**當前是否在覺醒**，非技能類型）
+   │        → m_iNowSpecialAttack = idx+1；m_bSpecialAttackEventProcessedAtThisFrame=true
+   │        → Send_SKILL_USE_REQ(id)（子任務協定）
+   └─ return true（呼叫方以空 {} 接住——狀態切換已發生）
+特例：`SpecialAttackNoStageChange`（:5255，於 :5207 分派）= 無狀態切換的硬編技能
+     （如 SI_A_ES_ENDURANCE → nowAction=UAI_ENDURANCE；true=已處理，跳過 StateChange）
+```
+
+- 取消巨集內的技能鍵即 `SKILL_CANCEL_AFTER(t)`（X2GUUser.h:100-111）：`animTime>t`
+  且 `SpecialAttackEventProcess()==true` → `{}`（吃掉）。
+- NPC 無此管線（NPC 技能在狀態 lua 的 ATTACK_* 裡硬觸發）。
+
 ---
 
 ## 3. 取消系統（Cancel Macros，X2GUUser.h:82–176）
@@ -178,7 +216,8 @@ CommonEventProcess()
 
 ## 6. TODO
 - [ ] `CommonFrameMove`（15194–17870）逐段：speed factor 推進、invincible 序列、SPEED_TIME 套用。
-- [ ] `SpecialAttackEventProcess` 全文（技能鍵判定/CD/MP）。
+- [x] `SpecialAttackEventProcess` 全文 —— 已解，見 §2.4（按鍵→slot→條件/CD/MP→
+      `USI_SPECIAL_ATTACK_*` 狀態）。
 - [ ] X 系列/冲刺/跳躍連段各段 EventProcess 門檻值總表（目前僅 Z1/Z2）。
 - [x] `DamageDoubleAttack` 與 `m_bDoubleAttack` 觸發條件 —— 已解（06 §3.2 Double Attack 表）：
       觸發 = buff `m_vecDoubleAttack` 概率（DamageReact :9113）或 `EDT_DOUBLE_ATTACK`

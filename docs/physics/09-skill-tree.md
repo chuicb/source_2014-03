@@ -118,5 +118,8 @@ SKILL_ID: SI_NONE 起的巨型枚舉（X2SkillTree.h :80–1545 附近，數百�
 ## 5. TODO
 - [ ] `SKILL_ID` 枚舉完整清單（~700 值）——重寫時由 NewSkillTempletVer2.lua m_eID 反向生成即可。
 - [ ] `SKILL_ABILITY_TYPE` enum 全量抄錄（對照 lua SA_* 表）。
-- [ ] 技能狀態如何被 `SpecialAttackEventProcess` 挑選（快捷鍵 slot → SKILL_ID 映射，EGS_CHANGE_SKILL_SLOT 協定 :1681）。
+- [x] 技能狀態如何被 `SpecialAttackEventProcess` 挑選 —— 已解，全文見
+      `docs/physics/07` §2.4（oneA/S/D/C + 展開 Q/W/E/R → GetSkillSlot →
+      SkillTemplet 檢查 → `USI_SPECIAL_ATTACK_1..4/SLOTB/HYPER` 狀態陣列
+      X2GUUser.h:4196）。
 - [ ] SkillNoteTemplet.lua / SkillLevelUpSocketGroup.lua。
