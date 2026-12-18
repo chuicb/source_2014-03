@@ -17,6 +17,7 @@
 | physics/07 攻擊與連段（判定窗/EVENT_PROCESS_TIME/Elsword 門檻/技能鍵） | `src/game/combo.ts` | ✅ 輸入窗與接段核心 |
 | physics/08 Buff 系統（BBT/BFT 枚舉、疊加語意、每幀迭代） | `src/game/buff.ts` | ✅ Templet 與容器核心 |
 | physics/09 技能樹（ST/ASUT/SA 142 枚舉、UserSkillTree、MP/冷卻/PowerRate） | `src/game/skillTree.ts` | ✅ 存取與進度核心 |
+| physics/02 PhysicProcess（十五步核心/水域/重力旗標/TIME_SPEED/速度鏈） | `src/game/physic.ts` | ✅ 移動物理核心 |
 | physics/04 狀態機 SCT_AI_* 訊息 | `src/game/stateMachine.ts` | ⬜ 路線 |
 | physics/05–07 碰撞/傷害/連段 | `src/combat/*` | ⬜ 路線 |
 | physics/08–09 Buff/技能樹 | `src/progress/*` | ⬜ 路線 |
