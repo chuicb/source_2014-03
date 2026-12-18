@@ -4,7 +4,14 @@
     "noEmit": false,
     "outDir": "dist-test",
     "rootDir": ".",
-    "types": ["node"]
+    "types": [
+      "node",
+      "@webgpu/types"
+    ]
   },
-  "include": ["src/core", "src/game", "tests"]
+  "include": [
+    "src/core",
+    "src/game",
+    "tests"
+  ]
 }

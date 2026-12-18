@@ -1,6 +1,7 @@
 /**
- * WebGPU 入口：整合 demo —— Player（linemap+physic+stateMachine+combo）
- * 接鍵盤輸入、固定 timestep 幀迴圈、WebGPU 線框渲染 + HUD。
+ * WebGPU 入口：整合 demo + 卡通管線（rendering/06 雙 pass）
+ * - 地圖線：line-list 綠線
+ * - 角色/木樁：cel ramp 卡通（p0）+ 反面外殼黑邊（p1 cull front）
  * 按鍵：←/→ 走路（連按雙擊衝刺）、X 跳、Z 攻擊（連段 Z1→Z2）。
  */
 
@@ -10,11 +11,15 @@ import { LineMap, LINE_TYPE } from './game/linemap.js';
 import { Player, emptyPlayerInput, ST_ATTACK_Z1, ST_ATTACK_Z2, type PlayerInput } from './game/player.js';
 import { USI } from './game/stateMachine.js';
 import { Dummy } from './game/dummy.js';
+import {
+  buildCartoonPipelines, packCartoonUniform, boxMesh,
+} from './render/cartoon.js';
+import { defaultRenderParam, CTT, type RenderParam } from './render/renderTypes.js';
 
 const canvas = document.querySelector('canvas') as HTMLCanvasElement;
 const statusEl = document.querySelector('#status') as HTMLElement;
 
-// ── 示範 linemap：地面兩條同組線 + 高台（physics/03） ──
+// ── 示範 linemap（physics/03） ──
 const map = new LineMap();
 map.addLine({ startPos: [-400, 0, 0], endPos: [400, 0, 0], lineGroupID: 1 });
 map.addLine({ startPos: [-400, 0, 200], endPos: [400, 0, 200], lineGroupID: 1 });
@@ -27,9 +32,9 @@ const player = new Player(map);
 const dummy = new Dummy(2, { x: 150, y: 0, z: 0 }, 1000);
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
-// ── 鍵盤輸入（pure/one 邊沿，physics/04 §2.3 InputData 語意） ──
+// ── 鍵盤（pure/one 邊沿） ──
 const keys = new Set<string>();
-const oneFrame = new Set<string>(); // 本幀按下瞬間
+const oneFrame = new Set<string>();
 window.addEventListener('keydown', (e) => {
   if (!keys.has(e.code)) oneFrame.add(e.code);
   keys.add(e.code);
@@ -56,14 +61,13 @@ const loop = new FixedTimestepLoop({
       oneAttack: oneFrame.has('KeyZ'),
     };
     player.update(1 / 60, input);
-    player.tryHit(dummy); // 攻擊窗掃描（06 管線）
+    player.tryHit(dummy);
     dummy.update(1 / 60);
     player.prevPureLeft = input.pureLeft;
     player.prevPureRight = input.pureRight;
     oneFrame.clear();
   },
   now() {
-    // 相機每 2s 重追蹤（TrackingCamera，physics/10 §5.5）
     if (loop.frameCount % 120 === 0) {
       cam.setTracking([player.pos.x + Math.sin(loop.frameCount / 120) * 400, 350, -600], [player.pos.x, 50, 0], 2.0);
     }
@@ -81,31 +85,14 @@ const loop = new FixedTimestepLoop({
   },
 });
 
-// ── 角色線框（12 邊 ×2 端點） ──
-function playerBoxVerts(x: number, y: number, z: number): number[] {
-  const hw = 30, h = 90, d = 20; // 半寬/高/半深
-  const c = [
-    [x - hw, y, z - d], [x + hw, y, z - d], [x + hw, y, z + d], [x - hw, y, z + d],
-    [x - hw, y + h, z - d], [x + hw, y + h, z - d], [x + hw, y + h, z + d], [x - hw, y + h, z + d],
-  ];
-  const e = [
-    [0, 1], [1, 2], [2, 3], [3, 0], [4, 5], [5, 6], [6, 7], [7, 4],
-    [0, 4], [1, 5], [2, 6], [3, 7],
-  ];
-  const out: number[] = [];
-  for (const [a, b] of e) out.push(...c[a], ...c[b]);
-  return out;
-}
-
-const WGSL = /* wgsl */ `
+// ── 地圖線 WGSL（line-list） ──
+const LINE_WGSL = /* wgsl */ `
 struct Cam { viewProj : mat4x4f };
 @group(0) @binding(0) var<uniform> cam : Cam;
 @vertex fn vs(@location(0) p : vec3f) -> @builtin(position) vec4f {
   return cam.viewProj * vec4f(p, 1.0);
 }
-@fragment fn fsMap() -> @location(0) vec4f { return vec4f(0.2, 0.9, 0.5, 1.0); }
-@fragment fn fsPlayer() -> @location(0) vec4f { return vec4f(1.0, 0.85, 0.2, 1.0); }
-@fragment fn fsDummy() -> @location(0) vec4f { return vec4f(1.0, 0.35, 0.3, 1.0); }
+@fragment fn fs() -> @location(0) vec4f { return vec4f(0.2, 0.9, 0.5, 1.0); }
 `;
 
 async function initWebGPU(): Promise<(() => void) | null> {
@@ -124,63 +111,89 @@ async function initWebGPU(): Promise<(() => void) | null> {
   const format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: 'premultiplied' });
 
-  const module = device.createShaderModule({ code: WGSL });
-  const mkPipe = (fs: string) => device.createRenderPipeline({
+  // 地圖線管線
+  const lineModule = device.createShaderModule({ code: LINE_WGSL });
+  const pipeLine = device.createRenderPipeline({
     layout: 'auto',
-    vertex: { module, entryPoint: 'vs' },
-    fragment: { module, entryPoint: fs, targets: [{ format }] },
+    vertex: { module: lineModule, entryPoint: 'vs' },
+    fragment: { module: lineModule, entryPoint: 'fs', targets: [{ format }] },
     primitive: { topology: 'line-list' },
   });
-  const pipeMap = mkPipe('fsMap');
-  const pipePlayer = mkPipe('fsPlayer');
-  const pipeDummy = mkPipe('fsDummy');
-
-  // 地圖線段（靜態）
   const mapVerts: number[] = [];
   for (const l of map.lines) mapVerts.push(...l.startPos, ...l.endPos);
   const mapBuf = device.createBuffer({
-    size: mapVerts.length * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+    size: Math.max(4, mapVerts.length * 4),
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
   device.queue.writeBuffer(mapBuf, 0, new Float32Array(mapVerts).buffer as ArrayBuffer);
-
-  // 角色盒（動態）
-  const boxVerts = playerBoxVerts(player.pos.x, player.pos.y, player.pos.z);
-  const boxBuf = device.createBuffer({
-    size: boxVerts.length * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-  });
-  const dummyBuf = device.createBuffer({
-    size: boxVerts.length * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  const lineCamBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const lineBind = device.createBindGroup({
+    layout: pipeLine.getBindGroupLayout(0),
+    entries: [{ binding: 0, resource: { buffer: lineCamBuf } }],
   });
 
-  const camBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-  const bind = device.createBindGroup({
-    layout: pipeMap.getBindGroupLayout(0),
-    entries: [{ binding: 0, resource: { buffer: camBuf } }],
+  // 卡通管線（rendering/06 雙 pass）
+  const cartoon = buildCartoonPipelines(device, format);
+  const unitVerts = device.createBuffer({
+    size: 24 * 24, // 24 頂點 × (pos3+nor3) f32
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
+  const unitIdx = device.createBuffer({
+    size: 36 * 2,
+    usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+  });
+  const idxSrc = boxMesh(0, 0, 0, 1, 1, 1).indices;
+  device.queue.writeBuffer(unitIdx, 0, idxSrc.buffer as ArrayBuffer, idxSrc.byteOffset, idxSrc.byteLength);
+
+  // 單位 RenderParam（單位預設 RT_CARTOON_BLACK_EDGE；受擊換 CTT_DAMAGE — §3）
+  const playerParam: RenderParam = { ...defaultRenderParam(), color: [1.0, 0.85, 0.2, 1] };
+  const dummyParam: RenderParam = { ...defaultRenderParam(), color: [0.9, 0.3, 0.28, 1] };
 
   return () => {
+    const viewProj = lookAtLH(cam.eye, cam.lookAt);
     const view = ctx.getCurrentTexture().createView();
-    device.queue.writeBuffer(camBuf, 0, lookAtLH(cam.eye, cam.lookAt).buffer as ArrayBuffer);
-    const box = playerBoxVerts(player.pos.x, player.pos.y, player.pos.z);
-    device.queue.writeBuffer(boxBuf, 0, new Float32Array(box).buffer as ArrayBuffer);
-    const dbox = playerBoxVerts(dummy.pos.x, dummy.pos.y, dummy.pos.z);
-    device.queue.writeBuffer(dummyBuf, 0, new Float32Array(dbox).buffer as ArrayBuffer);
+
     const enc = device.createCommandEncoder();
     const pass = enc.beginRenderPass({
       colorAttachments: [{
         view, clearValue: { r: 0.05, g: 0.07, b: 0.1, a: 1 }, loadOp: 'clear', storeOp: 'store',
       }],
     });
-    pass.setBindGroup(0, bind);
-    pass.setPipeline(pipeMap);
+
+    // ① 地圖線
+    device.queue.writeBuffer(lineCamBuf, 0, viewProj.buffer as ArrayBuffer);
+    pass.setPipeline(pipeLine);
+    pass.setBindGroup(0, lineBind);
     pass.setVertexBuffer(0, mapBuf);
     pass.draw(mapVerts.length / 3);
-    pass.setPipeline(pipePlayer);
-    pass.setVertexBuffer(0, boxBuf);
-    pass.draw(box.length / 3);
-    pass.setPipeline(pipeDummy);
-    pass.setVertexBuffer(0, dummyBuf);
-    pass.draw(dbox.length / 3);
+
+    // ② 單位卡通（p0 卡通 + p1 反面外殼黑邊，§8.1 雙 pass）
+    const drawUnit = (
+      x: number, y: number, z: number, param: RenderParam,
+      hitFlash: number,
+    ): void => {
+      const mesh = boxMesh(x, y, z, 30, 90, 20);
+      device.queue.writeBuffer(unitVerts, 0, mesh.verts.buffer as ArrayBuffer, mesh.verts.byteOffset, mesh.verts.byteLength);
+      const p: RenderParam = hitFlash > 0
+        ? { ...param, cartoonTexType: CTT.CTT_DAMAGE, color: [1, 0.4, 0.4, 1] }
+        : param;
+      const staging = new ArrayBuffer(112);
+      packCartoonUniform(staging, viewProj, p);
+      device.queue.writeBuffer(cartoon.uniformBuf, 0, staging);
+      pass.setBindGroup(0, cartoon.bindGroup);
+      pass.setVertexBuffer(0, unitVerts);
+      pass.setIndexBuffer(unitIdx, 'uint16');
+      // p0 卡通
+      pass.setPipeline(cartoon.main);
+      pass.drawIndexed(36);
+      // p1 黑邊（cull front，法線膨脹）
+      pass.setPipeline(cartoon.outline);
+      pass.drawIndexed(36);
+    };
+
+    drawUnit(player.pos.x, player.pos.y, player.pos.z, playerParam, 0);
+    drawUnit(dummy.pos.x, dummy.pos.y, dummy.pos.z, dummyParam, dummy.hitFlash);
+
     pass.end();
     device.queue.submit([enc.finish()]);
   };

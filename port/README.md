@@ -21,6 +21,7 @@
 | physics/05 碰撞（CT 原語/兩集合/掃描/格擋/DamageData 骨架） | `src/game/collision.ts` | ✅ 幾何與接線核心 |
 | **整合 demo**：可玩角色（十模組接線） | `src/game/player.ts` + `src/main.ts` | ✅ 走/跳/衝刺/連段可玩 |
 | **combat 接 demo**：木樁+攻擊窗+傷害管線 | `src/game/dummy.ts` + `player.tryHit` | ✅ 打擊扣血可玩 |
+| rendering/01+06 卡通管線（RENDER_TYPE/RenderParam/霧/雙 pass cel+外框） | `src/render/*` | ✅ WebGPU cel-shade |
 | physics/04 狀態機 SCT_AI_* 訊息 | `src/game/stateMachine.ts` | ⬜ 路線 |
 | physics/05–07 碰撞/傷害/連段 | `src/combat/*` | ⬜ 路線 |
 | physics/08–09 Buff/技能樹 | `src/progress/*` | ⬜ 路線 |
