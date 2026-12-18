@@ -41,8 +41,9 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [rendering/07-background-loading.md](rendering/07-background-loading.md) | EPriority 三階佇列（BLOCKING/HIGH/LOW）、背景執行緒 512KB 片預算、ProcessForegroundQueue 每4幀1個、DETAIL_LEVEL 降級與 bAlwaysHigh/DLG_/HQ_ 白名單 | ✅ 基本 |
 
 ### 主要待辦
-- `physics/02–04` 待辦項（PhysicProcess 細步、linemap 精讀、NPC 狀態回調全表）
-- X2NPCAI / X2SimplePathFinder / X2Camera 精讀（SkillTree 已立 09）
+- 物理子系 7 項：01（FrameUDPPack）、02（NPC PhysicProcess）、03（linemap 普查）、08（ParsingScript）、09（SA 枚舉 + 3）
+- X2NPCAI（已讀 §10）/ X2SimplePathFinder / X2Camera 精讀 → 擬立 doc10
+- physics/04 §8-§10 已全解 → 06/07/04 三份歸零；全書 TODO 40 項（2026-09-18）
 
 - 資料表管線（xls → lua）與 ScriptData/*.xls
 - KOM 續下（66/173；manifest 探測法見 assets/03 §4）、KSM compressed KAC / Load_LuaData（assets/04 §7）
