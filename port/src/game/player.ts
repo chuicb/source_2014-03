@@ -1,0 +1,233 @@
+/**
+ * 整合層：可玩角色（linemap × physic × stateMachine × combo 接線）
+ *
+ * 把已完成的純邏輯模組接成單一 update：
+ * - stateMachine（physics/04）：狀態切換/animTime/fStateTime
+ * - physic（physics/02）：步 2/3/4/8 + 輸入→速度（walk/dash 雙幀/跳）
+ * - linemap（physics/03）：landPosition 落地吸附、LINE_RADIUS=30
+ * - combo（physics/07）：ComboZ1 決策鏈（0.27/0.4 硬編門檻）
+ *
+ * 骨架偏離點：戰鬥狀態 id 用 demo 值 200/201（原版 ESSI_* 每角色一張表）；
+ * 攻擊不接 DamageCheck（damage.ts 的管線待接進 attack 窗）。
+ */
+
+import { LineMap, LINE_RADIUS } from './linemap.js';
+import {
+  elswordPhysicParam,
+  stepHorizontalDecay,
+  stepVertical,
+  stepHorizontalMove,
+  stepVerticalMove,
+  stepFootOnLine,
+  inputWalk,
+  inputDash,
+  type PhysicParam,
+} from './physic.js';
+import { StateMachine, USI } from './stateMachine.js';
+import { evalComboStep, elswordComboRules, type ComboChainRules } from './combo.js';
+
+/** demo 戰鬥狀態（原版為 ESSI_* 角色狀態表） */
+export const ST_ATTACK_Z1 = 200;
+export const ST_ATTACK_Z2 = 201;
+
+export interface PlayerInput {
+  pureLeft: boolean;
+  pureRight: boolean;
+  /** 前幀 pure（dash 雙幀判定用） */
+  pureBeforeLeft: boolean;
+  pureBeforeRight: boolean;
+  /** X：跳 */
+  oneJump: boolean;
+  /** Z：攻擊（連段 Z1→Z2） */
+  oneAttack: boolean;
+}
+
+export function emptyPlayerInput(): PlayerInput {
+  return {
+    pureLeft: false, pureRight: false,
+    pureBeforeLeft: false, pureBeforeRight: false,
+    oneJump: false, oneAttack: false,
+  };
+}
+
+export class Player {
+  readonly map: LineMap;
+  readonly physic: PhysicParam;
+  readonly sm: StateMachine;
+  readonly comboRules: ComboChainRules;
+  pos = { x: -200, y: 0, z: 0 };
+  isRight = true;
+  bLandConnect = true;
+  bFootOnLine = false;
+  lineIndex = 0;
+  /** 緩衝旗標（stateParam.bEventFlagList[0] 近似） */
+  bufferFlag = false;
+  /** 連段命中計數（demo HUD） */
+  comboHits = 0;
+  /** 前幀 pure 方向（dash 雙幀判定，呼叫端每幀回寫） */
+  prevPureLeft = false;
+  prevPureRight = false;
+
+  constructor(map: LineMap) {
+    this.map = map;
+    this.physic = elswordPhysicParam();
+    this.sm = new StateMachine(USI.USI_WAIT);
+    this.comboRules = elswordComboRules({
+      Z2: ST_ATTACK_Z2, Z3: 0, Z4: 0, X2: 0, X3: 0, WAIT: USI.USI_WAIT,
+    });
+  }
+
+  get state(): number {
+    return this.sm.currentState;
+  }
+
+  get animTime(): number {
+    return this.sm.condition.fStateTime;
+  }
+
+  /** 零延遲本地切換（骨架：原版經 syncData 往返） */
+  private changeState(target: number): void {
+    if (target === this.sm.currentState) return;
+    this.sm.stateChange(target);
+    this.sm.doStateEndStart(this.sm.condition.stateChangeNum - 1);
+  }
+
+  private grounded(): boolean {
+    return this.bLandConnect || this.bFootOnLine;
+  }
+
+  update(dt: number, input: PlayerInput): void {
+    const p = this.physic;
+    const st = this.sm.currentState;
+
+    // ── 戰鬥：連段鏈（physics/07 §2.3 決策鏈順序） ──
+    if (st === ST_ATTACK_Z2) {
+      // Z2 收尾（§8.1：animEnd → WAIT；本骨架無 Z3 進段）
+      const d2 = evalComboStep(
+        this.comboRules.z2, this.animTime,
+        { oneZ: input.oneAttack, oneX: false, isAnimationEnd: this.animTime > 0.45 },
+        false, { attack: 'oneZ' },
+      );
+      if (d2.stateChange !== undefined) this.changeState(d2.stateChange);
+    } else if (st === ST_ATTACK_Z1) {
+      const d = evalComboStep(
+        this.comboRules.z1, this.animTime,
+        { oneZ: input.oneAttack, oneX: false, isAnimationEnd: this.animTime > 0.45 },
+        this.bufferFlag, { attack: 'oneZ' },
+      );
+      if (d.setBufferFlag) this.bufferFlag = true;
+      if (d.clearBufferFlag) this.bufferFlag = false;
+      if (d.stateChange !== undefined) {
+        if (d.stateChange === ST_ATTACK_Z2) this.comboHits += 1;
+        this.changeState(d.stateChange);
+      }
+    } else if (
+      (st === USI.USI_WAIT || st === USI.USI_WALK || st === USI.USI_DASH)
+      && input.oneAttack
+    ) {
+      this.bufferFlag = false;
+      this.changeState(ST_ATTACK_Z1);
+    }
+
+    const inAttack = this.state === ST_ATTACK_Z1 || this.state === ST_ATTACK_Z2;
+
+    // ── 移動狀態機（physics/03 §3 入口語意，簡化） ──
+    if (!inAttack) {
+      if (this.grounded()) {
+        if (input.oneJump) {
+          p.nowSpeed.y = p.fJumpSpeed;
+          this.bLandConnect = false;
+          this.bFootOnLine = false;
+          this.changeState(USI.USI_JUMP_UP);
+        } else if (
+          inputDash(p, p.fRunSpeed, input.pureRight, input.pureBeforeRight)
+          || inputDash(p, p.fRunSpeed, input.pureLeft, input.pureBeforeLeft)
+        ) {
+          this.isRight = input.pureRight;
+          this.changeState(USI.USI_DASH);
+        } else if (input.pureRight || input.pureLeft) {
+          this.isRight = input.pureRight;
+          inputWalk(p, p.fWalkSpeed);
+          this.changeState(USI.USI_WALK);
+        } else if (this.state === USI.USI_WALK || this.state === USI.USI_DASH) {
+          this.changeState(USI.USI_WAIT);
+        }
+      } else {
+        // 空中：無水平輸入維持；下降轉 JUMP_DOWN（physics/10 §4 語意）
+        if (p.nowSpeed.y <= 0 && this.state === USI.USI_JUMP_UP) {
+          this.changeState(USI.USI_JUMP_DOWN);
+        }
+      }
+    } else {
+      // 攻擊鎖定：水平衰減
+      stepHorizontalDecay(p, dt);
+    }
+
+    // ── PhysicProcess 核心步驟（physics/02 §2） ──
+    const wasWalk = this.state === USI.USI_WALK || this.state === USI.USI_DASH;
+    if (!wasWalk) stepHorizontalDecay(p, dt);
+    if (this.grounded()) p.nowSpeed.y = 0;
+    stepVertical(p, {
+      pos: this.pos, physic: p, water: { bUnderWater: false, m_fWaterHeight: -1e9, m_fBuoyancy: 0.6, m_fResistance: 0.8 },
+      gravity: {
+        bLandConnect: this.bLandConnect, m_bDisableGravity: false,
+        m_bDisableGravityInScript: false, m_bRidingMachine: false,
+      },
+      dirVector: { x: this.isRight ? 1 : -1, y: 0, z: 0 },
+      bIsRight: this.isRight, fSlowFactor: 1,
+      bFootOnLine: this.bFootOnLine, landY: 0,
+    }, dt);
+    // 水平位移（dir = isRight）
+    this.pos.x += (this.isRight ? 1 : -1) * p.nowSpeed.x * dt;
+    // 垂直位移（上升被擋：頭頂平台 — 骨架以 landPosition 線下吸附代替）
+    stepVerticalMove({
+      pos: this.pos, physic: p, water: { bUnderWater: false, m_fWaterHeight: -1e9, m_fBuoyancy: 0.6, m_fResistance: 0.8 },
+      gravity: {
+        bLandConnect: this.bLandConnect, m_bDisableGravity: false,
+        m_bDisableGravityInScript: false, m_bRidingMachine: false,
+      },
+      dirVector: { x: this.isRight ? 1 : -1, y: 0, z: 0 },
+      bIsRight: this.isRight, fSlowFactor: 1,
+      bFootOnLine: this.bFootOnLine, landY: 0,
+    }, dt, true);
+
+    // ── 落地判定（步 11 簡化：landPosition 半徑內 + 下落） ──
+    const land = this.map.landPosition([this.pos.x, this.pos.y, this.pos.z]);
+    const landY = land ? land.pos[1] : 0;
+    if (land && p.nowSpeed.y <= 0 && this.pos.y - landY <= LINE_RADIUS) {
+      const wasAir = !this.bLandConnect;
+      this.pos.y = landY;
+      p.nowSpeed.y = 0;
+      p.fDownAccel = 0;
+      this.bLandConnect = true;
+      this.lineIndex = land.lineIndex;
+      if (wasAir && !inAttack) this.changeState(USI.USI_JUMP_LANDING);
+    }
+    if (!this.bLandConnect && this.map.landPosition([this.pos.x, this.pos.y, this.pos.z]) === null) {
+      this.bLandConnect = false;
+    }
+
+    // 步 14 腳踏線
+    const footState = {
+      pos: this.pos, physic: p,
+      water: { bUnderWater: false, m_fWaterHeight: -1e9, m_fBuoyancy: 0.6, m_fResistance: 0.8 },
+      gravity: { bLandConnect: this.bLandConnect, m_bDisableGravity: false, m_bDisableGravityInScript: false, m_bRidingMachine: false },
+      dirVector: { x: 1, y: 0, z: 0 }, bIsRight: this.isRight, fSlowFactor: 1,
+      bFootOnLine: this.bFootOnLine, landY: land ? land.pos[1] : this.pos.y,
+    };
+    this.bFootOnLine = stepFootOnLine(footState);
+    if (this.bFootOnLine) this.bLandConnect = true;
+
+    // 著地後回到 WAIT（JUMP_LANDING 短暫）
+    if (
+      this.grounded() && p.nowSpeed.y === 0
+      && (this.state === USI.USI_JUMP_LANDING || this.state === USI.USI_JUMP_DOWN)
+      && this.animTime > 0.15
+    ) {
+      this.changeState(USI.USI_WAIT);
+    }
+
+    // ── 狀態幀推進（physics/04 §4：OnFrameMoveFuture → OnEventProcess） ──
+    this.sm.doFrameMoveFuture(dt);
+  }
+}
