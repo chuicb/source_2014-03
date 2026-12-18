@@ -75,7 +75,70 @@ OpenTexture(..., bAlwaysHigh=false)；建構子存 m_bAlwaysHigh（h:102/:160）
 | ref-count 裝置快取 m_DeviceMap | 保留（handle 化同 doc02） |
 
 ## 6. TODO
-- [ ] 背景執行緒主迴圈完整碼（cpp:1599-1660 佇列消化順序 HIGH→LOW？）。
-- [ ] `LoadAndCloseDevice` / 裝置狀態機（INIT/PENDING/LOADING/LOADED/FAILED）。
-- [ ] `KTDXDEVICEMANAGER_GC_INTERVAL_IN_MILISECS` 值與 GC 行為。
-- [ ] 音訊背景載入（X2OPTIMIZE_SOUND_BACKGROUND_LOAD）差異。
+- [x] 背景執行緒主迴圈 —— 已解（HIGH→LOW 確認），見 §7.1。
+- [x] `LoadAndCloseDevice` / 裝置狀態機 —— 已解，見 §7.2/§7.3。
+- [x] `KTDXDEVICEMANAGER_GC_INTERVAL_IN_MILISECS` = 1000ms —— 已解，見 §7.1。
+- [x] 音訊背景載入 —— 已解，見 §7.4。
+
+## 7. 背景載入細讀（原待辦，KTDXLIB 原始碼）
+
+### 7.1 背景執行緒主迴圈 `CKTDXDeviceManager::RunThread`（KTDXDeviceManager.cpp:1552-1671）
+```
+RegisterCurrentThread（mass-file 每緒同步 IO）+（每緒 Lua：Enum.lua /
+DungeonEnum.lua / StringID_def.lua，X2OPTIMIZE_DISABLE_LUA_MULTITHREADING 關）
+dwNextTimestamp = now + 1000
+loop:
+  _CheckFullSyncInDeviceThread（:1534：InterlockedCompareExchange 1→2，
+    主緒 SetEvent + 等 device 緒 ACK —— 全量同步點）
+  （Lua 緒）lDiff = next-now ≤0 → LuaPerFrameGarbageCollection() → 重排 1s
+  WaitForMultipleObjects(TET_MAX, m_ahThreadEvents, FALSE, 1000ms)
+    WAIT_TIMEOUT → LuaPerFrameGarbageCollection()（每 1s GC）
+    WAIT_OBJECT_0 = TET_PEND_DEVICE：
+      ★ 佇列消化順序 for iPriority = PRIORITY_HIGH; iPriority != PRIORITY_NUM;
+        iPriority++  → **HIGH → LOW 確認**：
+      先 swap 全 priority 的 m_aPendQueue[i].m_listPendingDevice 到本地
+      （CSLock 逐 queue），再逐 priority while-pop →
+      LoadAndCloseDevice(pDevice, true /*bBackgroundQueueing*/)
+      （每個裝置載完檢查 1s GC 到期即插跑 GC）
+    WAIT_OBJECT_0+1 = TET_KILL_THREAD → goto out
+out：FinalizePerThread
+```
+`#define KTDXDEVICEMANAGER_GC_INTERVAL_IN_MILISECS 1000`（cpp:5）——
+同時是 wait timeout 與 Lua GC 週期。
+
+### 7.2 `LoadAndCloseDevice`（cpp:291-391）
+```
+CSLock(m_DeviceLock)：m_DeviceMap.find(deviceID)
+  不存在 → return；UnrefDeviceIfReferedOnce()==true → erase + SAFE_DELETE（先釋放）
+否則 → pDevice_->LoadDevice(bBackgroundQueueing)
+再鎖：UnrefDevice()==true → erase+delete；
+  COOPERATIVE 分支：m_dwBackgroundThreadLoadSize += GetSize()，
+  非 DT_XET 且 ≥ 512*1024 → 歸零 + Sleep(0)（512KB 片預算，同 §3）
+最後 bDelete → SAFE_DELETE
+```
+
+### 7.3 裝置狀態機（KTDXDevice.h:34-42 / KTDXDevice.cpp:6-83）
+```
+enum EDeviceState { DEVICE_STATE_INIT, //PENDING（已註解）,
+                    DEVICE_STATE_LOADING, DEVICE_STATE_LOADED,
+                    DEVICE_STATE_FAILED, DEVICE_STATE_MAX }
+LoadDevice(bBackgroundQueueing)（m_csDeviceState 鎖內 switch）：
+  INIT →（withoutFile → LOADED）否則 LOADING
+  LOADING →（withoutFile → LOADED）；LOADED → true；FAILED → false
+  → _Load(false, bBackgroundQueueing)；失敗 → LOADING→FAILED（INIT→ASSERT+FAILED）
+IsLoaded / IsLoadedOrFailed / IsFailed（h:85-87）
+```
+
+### 7.4 音訊背景載入（X2OPTIMIZE_SOUND_BACKGROUND_LOAD）
+```
+CKTDXDevice::LoadDevice / _Load 增加 bool bBackgroundQueueing 參數（cpp:5+）
+CKTDXDeviceHolder::SoundReadyInBackground(pFileName, iPriority)
+  （KTDXDeviceHolder.cpp:130-150）→ OpenSoundInBackground(pFileName, priority)
+  → DeviceReady(pDevice)
+管理端 `OpenSoundInBackground`（cpp:997-1031）：EPriority 非法 → NULL；
+  PRIORITY_BLOCKING → 直接同步 OpenSound；否則 PendDevice(DT_SOUND, ePriority)
+  或 new CKTDXDeviceSound + CreateAndPendDevice（走 PEND 佇列）。
+  EPriority 枚舉（h:37-43）：BLOCKING=0、HIGH=1、LOW=2、NUM。
+呼叫端（X2Pet.cpp:1903/1915、X2GameUnit.cpp:3088、X2GUAra.cpp:2683、
+  X2RidingPet.cpp:549 等）：#else 分支退化為同步 Ready ——
+  差異 = 「背景佇列載入 vs 主緒同步載入」與 priority 傳遞。
