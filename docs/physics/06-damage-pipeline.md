@@ -281,8 +281,7 @@ HIT_ADD_HP_PERCENT
 - [x] `UnitToUnit` :1260–1594 完整碰撞迭代 —— 已解，見 §13。
 - [x] `CalcLevelFactorForFinalDamage` / `CalcExtraAttackPower` / `GetItemAttackPower` —— 已解，見 §9。
 - [x] NPC 端 `CX2GUNPC::DamageReact` 與 user 端差異 —— 已解，見 §12。
-- [x] `SetExtraDamageData` 與 ExtraDamagePack —— 主體已解（下 §8）；剩各 EDT 型別的
-      per-frame 行為細節表。
+- [x] `SetExtraDamageData` 與 ExtraDamagePack —— 已解（§8；含 §8.3 全 51 EDT 行為表）。
 
 ## 8. ExtraDamage 附錄（原 TODO 7）
 
@@ -313,7 +312,59 @@ m_Damage, m_iLevel/m_iAddLevel, m_bIgnoreResist`（KProtectedType 包裝防竄�
 | 召喚/環境 | POISON_CLOUD, DRYAD, ICE_STING, FIRE_BALL, CURSE_CLOUD, WIND_STORM, EARTH_QUAKE, FALLING_ROCK, SANDSTORM, WIND_VIBRATION, BREEZE_ACCEL, EVIL_SWORD, FIRE_WRAITH |
 | 職業特化 | SMOKE_BLIND(Raven), FLASH_BANG(Eve), MARK_OF_COMMANDER(Chung), HEAD_SHOT, TRANSIT_DEBUFF, BLEEDING, START_OF_DELAYED_FIRING(Rena), … |
 
-（完整行為表 = `DamageReact_ExtraDamage` switch 逐案，:9972–11200 —— 待逐案。）
+### 8.3 派發結構與 per-EDT 行為表（原「待逐案」已解）
+
+```
+DamageReact_ExtraDamage（X2GUUser.cpp:9972）
+  GRAPPLE/THROW → return
+  LevelCorrectionExtraDamage ×4 槽：m_ExtraDamage / 攻擊者 m_BufExtraDamage /
+    m_SocketExtraDamage / m_MultipleExtraDamage[]（NEW_EXTRA_DAMAGE，:9999-10015）
+  一顆 randVal = GetRandomFloat() 供全部槽：
+    m_ExtraDamage：rate > randVal → Process_ExtraDamage
+    m_BufExtraDamage（取攻擊者 DamageData）：rate > randVal 且
+      （非 AT_EFFECT 或 m_bApplyExtraDamage）且 !m_bNoBuff 且非 AT_SPECIAL → Process
+    m_SocketExtraDamage：非 AT_SPECIAL 且 rate > randVal → Process
+    m_MultipleExtraDamage[i]：逐條同規則 → Process
+Process_ExtraDamage（:10215–11232）＝大 switch(m_ExtraDamageType)，51 案：
+```
+
+| EDT（:行） | 首動作摘要 |
+|---|---|
+| POISON :10224 | socket 免疫檢 → `ExtraDamagePack.m_Poison = data` |
+| SLOW :10250 | 免疫檢 → m_Slow；`ApplyEnchantResist(ET_DARK)` 縮時 |
+| FIRE :10268 | 免疫檢 → m_Fire（REITERATION：已著火則疊 DamagePerSec） |
+| CURSE :10331 / LIGHTNING :10349 / COLD :10367 | 對應 slot + ET_DARK/ET_WIND/ET_WATER 抗性縮時 |
+| MANA_DAMAGE :10384 | `fDamageMP = NowMp × m_fDamageRate` → SetNowMp + PicChar |
+| FIRE/COLD/EVENT/CAMILLA/EVENT_SMASH_2/3 :10439-10507 | **純視覺**：CreateSequence（Fire/Cold_Smash…、STR_CoupleHell/FightKing/EventSmash2）+ UpDownCrashCamera(30) |
+| POISON_CLOUD :10508 / CURSE_CLOUD :10975 | `DamageEffect::CreateInstance(攻者, MAGIC_POWER_RATE)` 召喚雲 |
+| DOUBLE_ATTACK :10522 | 非 AT_SPECIAL → `m_bDoubleAttack=true`（§3.2） |
+| FROZEN :10535 | 免疫檢 → m_Frozen + ET_WATER 縮時 |
+| ENTANGLE :10563 | 免疫檢 → m_Entangled（禁移） |
+| TIME_BOMB :10581 | 免疫檢；已有時不覆蓋 → m_TimeBomb |
+| DAMAGE_RATE :10604 | `fDamage = NowHp × m_Damage` → UpNowHp(−) + "HP -n" |
+| STIGMA_DEBUFF :10625 | m_StigmaDebuff + `PlayEffectSet(EffectSet_Rena_Stigma_User)` |
+| LIGHTNING_SMASH :10636 / ICE_STING :10663 / FIRE_BALL :10680 / FLAME_SMASH :11038 / FIRE_WRAITH :11048 / STARLIGHT_SMASH :11105 | `DamageEffect::CreateInstance(攻者, L"…")` 召喚攻擊特效（攻者 powerRate） |
+| BLIND :10647 | m_Blind + m_fDamageRate→命中懲罰 |
+| WATER_HOLD :10702 | 免疫檢 → m_WaterHold + ET_WATER |
+| PANIC :10735 | 免疫檢 → m_Panic + UpDownCrashCamera(20,0.5) |
+| PAIN :10750 | Accumulation==0 時收集 debuff factor 反制（見 §8.1） |
+| HEAD_SHOT :10794 | `SetHittedExtraDamageHeadShot(true)`（Chung 脈衝） |
+| BIGHEAD :10802 | 免疫檢 → **m_Aging** slot（大頭=老化） |
+| TRANSIT_DEBUFF :10829 | 攻者 `ProcessTransitDebuff(this→攻者)` |
+| ENCHANT_BLAZE/FROZEN/POISON/SHOCK :10839-10913 | 雙免疫（socket+Enchant ET_*）→ m_Enchant* slot + 粒子；bGetExtraDamage |
+| WIND_STORM :10914 | EffectSet_EDT_WIND_STORM |
+| EARTH_QUAKE :10931 | m_EarthQuake + `SetMoveSpeedFactor(0.5, time)` |
+| RUNJUMP_SPEED :10991 | `SetVecMove/JumpSpeedFactor(m_fRunJumpRate, dur, SFI_SPEED_9, SFST_UPDATE)` |
+| FLASH_BANG :11002 | m_FlashBang（致盲白屏，CommonFrameMoveStateAbnormalityFlashBang） |
+| START_OF_DELAYED_FIRING :11068 | iArrowType=m_iLevel → StartOfDelayedFiringData（Rena 延遲箭） |
+| FALLING_ROCK :11117 / SANDSTORM :11130 / WIND_VIBRATION :11142 / BREEZE_ACCEL :11153 | DamageEffect 於 impactPoint（+300 高 / land 高 / 攻者骨） |
+| EVIL_SWORD :11163 / SPIRIT_SWORD :11173 / GHOST_SWORD :11183 | PlayEffectSet(EffectSet_EDT_*) |
+| ACTIVE_DEBUFF :11196 | clone 攻者 `m_ptrBuffFactor` → 對 defender 套用 |
+
+- 共同模式：`IsImmuneBySocketOption(EDT)`（socket 免疫）→ 填 `m_ExtraDamagePack.<slot>`
+  → 屬性抗性 `ApplyEnchantResist(ET_*, fDuration)` 縮時 → `bGetExtraDamage=true`
+  （受擊特效/音效旗標）。每幀 tick 與 resist 見 §8.1 管線。
+- `m_ExtraDamagePack` 欄位即 §8.2 枚舉對應（X2GameUnit.h ExtraDamagePack）。
 
 ## 9. 等級補正與附加攻擊力公式（原 TODO）
 

@@ -41,7 +41,6 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [rendering/07-background-loading.md](rendering/07-background-loading.md) | EPriority 三階佇列（BLOCKING/HIGH/LOW）、背景執行緒 512KB 片預算、ProcessForegroundQueue 每4幀1個、DETAIL_LEVEL 降級與 bAlwaysHigh/DLG_/HQ_ 白名單 | ✅ 基本 |
 
 ### 主要待辦
-- `physics/06 §8`：ExtraDamage 各 EDT 型別的 per-frame 行為細節表（§7 其餘全結）
 - `physics/02–04` 待辦項（PhysicProcess 細步、linemap 精讀、NPC 狀態回調全表）
 - X2NPCAI / X2SimplePathFinder / X2Camera 精讀（SkillTree 已立 09）
 
