@@ -38,6 +38,7 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [rendering/04-ui-dialog.md](rendering/04-ui-dialog.md) | CKTDGUIDialog/Manager、919 個 DLG lua 版面腳本語法、控制項 14 型、KM_UI_CONTROL_CUSTOM_EVENT、X2_DIALOG_LAYER、TGA+TET | ✅ 基本 |
 | [rendering/05-font-picchar.md](rendering/05-font-picchar.md) | FontManager/CUKFont（FreeType GULIM+JhengHeiBold）、FontArticle 佇列與 spread 跳字、PicChar 點陣字（PC_<ascii>.dds+粒子序列、傷害數字） | ✅ 基本 |
 | [rendering/06-cartoon-shader.md](rendering/06-cartoon-shader.md) | XRenderer.fx 21 techniques（CARTOON_*/LIGHT_FLOW/ADD/FADE）、反面外殼外框、Cartoon ramp 貼圖、RenderParam、PostEffect DOF | ✅ 基本 |
+| [rendering/07-background-loading.md](rendering/07-background-loading.md) | EPriority 三階佇列（BLOCKING/HIGH/LOW）、背景執行緒 512KB 片預算、ProcessForegroundQueue 每4幀1個、DETAIL_LEVEL 降級與 bAlwaysHigh/DLG_/HQ_ 白名單 | ✅ 基本 |
 
 ### 主要待辦
 - `physics/06 §7`：DamageReact critical 細節、UnitToUnit 迭代、
@@ -45,6 +46,6 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 - `physics/07 §6`：CommonFrameMove 逐段、各系連段門檻總表（X/冲刺/跳躍）
 - `physics/02–04` 待辦項（PhysicProcess 細步、linemap 精讀、NPC 狀態回調全表）
 - X2NPCAI / X2SimplePathFinder / X2Camera 精讀（SkillTree 已立 09）
-- 渲染深入：背景載入線程優先序（EPriority/bAlwaysHigh，rendering/01 §8 最後一項）
+
 - 資料表管線（xls → lua）與 ScriptData/*.xls
 - KOM 續下（66/173；manifest 探測法見 assets/03 §4）、KSM compressed KAC / Load_LuaData（assets/04 §7）
