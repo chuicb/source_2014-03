@@ -166,8 +166,90 @@ m_RenderParam.bFog && bFogShow, uSkinningVerts)`：
 | MotionOffset（root motion） | 單位位移源（`m_bApplyMoveBone` 狀態表開關） |
 
 ## 9. TODO
-- [ ] `AddModelXSkinMesh`（:510）多模型拼裝（SD/換裝/武器掛點）與 `AddAnimXSkinMesh`（:604）。
-- [ ] `MixAnim`（SEPARATION_MOTION，:360+）：分離動作檔的混合裝配。
-- [ ] `m_MotionOffset` 的實際消費點（單位位移 vs 特效）。
-- [ ] JIGGLEBONE_TEST（h:59）骨頭彈性。
-- [ ] `OnFrameRender_Draw`（:884）逐 frame 繪製細節（texture slot、after image、alpha 列表）。
+- [x] `AddModelXSkinMesh` / `AddAnimXSkinMesh` 多模型拼裝 —— 已解，見 §10.1。
+- [x] `MixAnim`（SEPARATION_MOTION）—— 已解，見 §10.2。
+- [x] `m_MotionOffset` 消費點 —— 已解（僅單位位移），見 §10.3。
+- [x] JIGGLEBONE_TEST 骨頭彈性 —— 已解，見 §10.4。
+- [x] `OnFrameRender_Draw` 逐 frame 繪製 —— 已解，見 §10.5。
+
+## 10. 補充細讀（原待辦；KTDGXSkinAnim.cpp 行號）
+
+### 10.1 `AddModelXSkinMesh`（:510-601）/ `AddAnimXSkinMesh`（:604-650）
+```
+AddModelXSkinMesh(pModel, pAniXET, pMultiTexXET, pTexChangeXET,
+                  bCloseDeviceAtDestructor=false, bAddCollisionData=true)：
+  bCloseDeviceAtDestructor → m_vecAddedSkinMesh.push（dtor SAFE_CLOSE）
+  五平行 list 各 push：m_pModelXSkinMeshList / AniXETList / AniDataList(NULL) /
+    MultiTexXETList / TexChangeXETList
+  bAddCollisionData → 深拷貝 model 的 CollisionDataList/AttackDataList
+    （new + *dst=*src）→ LinkCollisionDataFrame 綁 frame 名
+    （false → ErrorLog KEM_ERROR432，2013-09-13 註：不 return 以避免連結失效）
+呼叫者：換裝 X2Eqip.cpp:1846/1875/1974/2000（hyper/normal costume）、
+  AfterImage（KTDGXSkinAfterImage.cpp:76/204/211 含髮）、
+  粒子/XMeshPlayer 掛模（KTDGParticleSystem.cpp:5271、KTDGXMeshPlayer.cpp:1393/2664）
+AddAnimXSkinMesh：只 push model（四 XET list 全 NULL）+ 同樣 collision 深拷貝
+  —— 純動畫層（無貼圖側車）。
+```
+
+### 10.2 `MixAnim`（:357-430，SEPARATION_MOTION 分離動作檔混合）
+```
+GetIsOnlyModelData → false；m_pAC==NULL → false
+pAnimMixerNew = pAnimXSkinMesh->GetCloneAC()（分離檔的 controller）
+CloneAnimationController(MaxOutputs, MaxNumAnimationSets + cAnimSets, MaxTracks, MaxEvents)
+→ SAFE_RELEASE(m_pAC) 換新 → 逐 set RegisterAnimationSet
+→ 清 m_vAnimSetList/m_mAnimSetList → ResetAnimSet()
+→ m_pCloneFrameRoot==NULL → BuildCloneFrameStructure
+→ !bSimple → UpdateAnimationFrameStructure(0)（ADAPTIVE；防隔離骨架錯位，dmlee 2008-05-30）
+呼叫者：X2GUUser.cpp:4541/4542（Future+Now 雙軌）、:26822、
+  X2SquareUnit.cpp:3661、X2UnitViewerUI.cpp:2124/6306 —— pMixMotion 為
+  SEPARATION_MOTION 的分離 .x，合入同一 AC 後可用同名 set 播放。
+```
+
+### 10.3 `m_MotionOffset` 消費點（root motion）
+```
+產生（KTDGXSkinAnim.h:448-458）：m_MotionOffset = m_MotionMoveNow − m_MotionMoveBack；
+  m_bApplyMotionOffset=false 時 x/z 歸零；GetMotionOffset（h:178）
+開關：state lua APPLY_MOVEBONE → SetApplyMoveBone（X2GUNPC.cpp:13996-13999；
+  user 側 m_bApplyMoveBone 預設 true，ctor :119）
+消費（全 repo grep = 4 檔，皆單位位移，無特效消費）：
+  X2GUUser.cpp:19999-20000   PhysicProcess 動畫位移（dirVector×offset.x/z）
+  X2GUNPC.cpp:18765/23727-23733/24256-24262  同型（主體 + NeverMoving）
+  X2SquareUnit.cpp:2625-2630 廣場單位走位
+  X2UIUnit.cpp（UI 預覽）
+→ 結論：root motion 只餵單位位置（bApplyAnimMove/bApplyMoveBone 狀態旗），特效走
+  自己的 motion。
+```
+
+### 10.4 JIGGLEBONE_TEST（Always.h:3102 啟用；h:59/341/497/530/824）
+```
+成員（h:497-503）：m_bJiggleMesh、m_fTension(-1=預設)、m_iExpand、m_pUnitXSkinAnim
+SetJiggleMesh(bool, fTension, iExpand)（h:62-66）
+建 clone 樹時（BuildCloneFrame，cpp:243+）：bone 名含 "Jiggle_Bone_"（非 Root）
+  → m_bJiggleFrame=true、m_iJiggleLevel = boneName[12]-'0'（名第13字元=層號）
+UpdateAnimationFrameStructure（h:497+）：m_bJiggleMesh ∧ m_bJiggleFrame 的
+  child/sibling 改走重載 UpdateAnimationFrame(..., bGravity=false)
+Jiggle 重載（h:530+）：iLevel/fTension(m_fTension)/fGravity=0.5/fDistance
+  —— 依層號+張力+重力的彈簧偏移（布娃娃/頭髮抖動），再乘回 combineMatrix
+```
+
+### 10.5 `OnFrameRender_Draw`（:884-1057）
+```
+FIX_MESH_RENDER_BEFORE_INITINALIZE：未 FrameMove → return
+CopyModelFrameStructure()；清 m_vecAlphaSkinMesh（reserve 32）、
+  （ARA）m_vecRenderParamSkinMesh
+主 pass：for hr = m_pRenderer->BeginRender(m_RenderParam); SUCCEEDED; NextRender()
+  × model × GetDrawFrameNum：
+    FACE_OFF 隱藏 NoRenderable；SKIN_LIGHTFLOW 跳過 lightflow frame（記 modelIndex）
+    （ARA 三分流）不透明 → DrawFrame；GetAlphaRender → push alpha 清單；
+      GetUseRenderParam → push renderParam 清單
+    （非 ARA）不透明 → DrawFrame；alpha → push
+LIGHTFLOW pass：renderParam 改 bAlphaBlend、renderType=m_lightFlowType、
+  color×m_coColor、fLightFlowImpact=m_fNowPoint、fLightFlowWide=m_fWide
+  → BeginRender 循環 DrawFrame(m_pLightFlow, modelIndex)
+ALPHA pass（:1011-1029）：renderParam.bAlphaBlend=true → BeginRender 循環
+  逐 alpha mesh × DrawFrame（原序，無排序）
+（ARA）RENDERPARAM pass（:1031-1054）：RT_REAL_COLOR + alphaBlend +
+  ZEnable/ZWrite + CCW + SRCALPHA/DESTALPHA → 逐 mesh DrawFrame
+DrawFrame（:1061-1071）→ m_pRenderer->DrawFrame(mesh, frame, texChangeXET,
+  multiTexXET, aniData, animTime, m_ModelDetailPercent, m_bUseTex, animAniXET, animName)
+```
