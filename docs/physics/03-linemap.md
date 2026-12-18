@@ -92,16 +92,106 @@ g_pLineMap:AddLine_LUA({
 - `LINE_RADIUS = 30.0f`（X2GameUnit.h:6）—— IsOnLine 預設半徑。
 - `MAGIC_LINE_TOUCH_BOUND = 1.0` —— PhysicProcess 步 14 腳踏判定。
 
-## 5. 觸發器（TRIGGER_* 結構，KTDGLineMap.h）
+## 5. 觸發器（TRIGGER_* 全結構 + 流程，原待辦已解）
 
-`TRIGGER_*` 結構族（h 檔 776–1086 inline API、1440–2130）：線可掛 `TRIGGER_ID` +
-`TRIGGER_ON_LINE`（踩上才觸發）；世界物件（`X2WorldObjectReactMesh`）與
-`X2Game::OnFrameMove` 的世界更新驅動其狀態。**尚未逐結構精讀 —— 待辦。**
+### 5.1 結構（KTDGLineMap.h:89-234）
+```
+enum TRIGGER_MESH_ACTION_TYPE : TAT_MESH_NONE / CHANGE_ANIM / CHANGE_SPEED
+enum TRIGGER_LINE_ACTION_TYPE : NONE / CHANGE_ENABLE / CHANGE_SPEED / CHANGE_JUMPSPEED /
+                                CHANGE_CAMERA / CHANGE_CANPASS / CHANGE_TELEPORT
+enum TRIGGER_ETC_ACTION_TYPE  : NONE / PLAY_SOUND / DURATION_TIME / CAMERA /
+                                CAMERA_SHAKE / ACTIVE_LAYER
+TRIGGER_DATA_MESH { action, m_wstrMeshName, m_fTriggerTime(DELAY_TIME), m_wstrName,
+                    m_iPlayType, m_fAnimSpeed, m_bDone }
+TRIGGER_DATA_LINE { action, m_iTriggerLineIndex(LINE_ID), m_fTriggerTime, m_bEnable,
+                    m_fSpeed, m_vJumpSpeed, m_iCamera, m_bDone }
+TRIGGER_DATA_ETC  { action, m_wstrActionName, m_fTriggerTime, m_iDummyValue01,
+                    m_fDummyValue01, m_bDone }
+TRIGGER_DATA      { m_fElapsedTime, vec[MESH/LINE/ETC] }        ← 一階段
+TRIGGER_SEGMENT   { m_iTriggerId, m_iTriggerDataIndex(進行中階段), m_bLoop,
+                    vec<TRIGGER_DATA> }                          ← 一觸發器
+LINEMAP_TRIGGER   { m_vecNowTrigger(進行中 id), m_vecTriggerSeg }（sort by TriggerLess）
+```
+
+### 5.2 載入（`AddTrigger_LUA`，KTDGLineMap.cpp:2611-2766）
+```
+TRIGGER_ID（<0 拒收 :2624）→ while BeginTable("TRIGGER_DATA", i)：
+  TRIGGER_DATA_MESH：TRIGGER_ACTION(ENUM) + DELAY_TIME
+  TRIGGER_DATA_LINE：TRIGGER_ACTION + DELAY_TIME + LINE_ID，
+      switch(action) 另讀 SPEED/JUMPSPEED/CAMERA/CANPASS/TELEPORT 等（:2660+）
+  TRIGGER_DATA_ETC：TRIGGER_ACTION + DELAY_TIME，
+      PLAY_SOUND→LINE_SOUND；CAMERA→CAMERA_INDEX/CAMERA_DURATION；
+      CAMERA_SHAKE→CAMERA_SHAKE_GAP/DURATION；ACTIVE_LAYER→ACTIVE_LAYER_ID/FADE_TIME（:2708-2750）
+→ m_vecTriggerSeg.push_back（載入後 >2 筆排序 :144）
+線端：AddLine_LUA 讀 TRIGGER_ID → pLineData->m_iTriggerId（:266）
+```
+
+### 5.3 觸發與每幀推進
+```
+踩線（X2GUUser.cpp:17275-17285）：line 的 m_iTriggerId ≥0、
+  （!m_bFootOnLine 或腳在線上）→ SERV_WORLD_TRIGGER_RELOCATION：
+    Handler_EGS_WORLD_TRIGGER_RELOCATION_REQ(id)（伺服器 :15203 → EGS 回包再 ActiveTrigger）
+  否則本地 GetWorld()->ActiveTrigger(id)
+ActiveTrigger（X2World.h:1084）：CanActiveTrigger（:1063，m_vecNowTrigger 未含）→ push id
+CX2World::OnFrameMove → DoTriggerFrameMove（X2World.cpp:1709，呼叫點 :192）：
+  對每個 now id：取 segment → TRIGGER_DATA[m_iTriggerDataIndex]，m_fElapsedTime += dt
+  三迴圈（MESH/LINE/ETC）：!m_bDone && elapsed ≥ DELAY_TIME && action > NONE
+    → DoTriggerMesh/DoTriggerLine/DoTriggerEtc（:1570/:1597/:1645）
+  全 done → InitTriggerDone(:1790)、移出 NowTrigger、
+    stage 未盡 → ++m_iTriggerDataIndex；否則 m_bLoop → 重置回0（:1781）／結束
+```
 
 ## 6. 待辦
 
-- [ ] `TRIGGER_*` 結構與觸發流程逐欄位。
-- [ ] `LineAnimData / LineGroup` 與 `ReBuildLineGroup()`。
+- [x] `TRIGGER_*` 結構與觸發流程逐欄位 —— 已解，見 §5。
+- [x] `LineAnimData / LineGroup` 與 `ReBuildLineGroup()` —— 已解，見 §7。
 - [x] 水域（UnderWater）套用到 PhysicProcess 浮力的完整公式 —— 已解，見 physics/02 §5.2（UNDERWATER_* 五欄位 + buoyancy×重力/terminal、resistance×水平）。
-- [ ] `GetLandPosition` 的 fallback 順序在原始碼逐行核對。
+- [x] `GetLandPosition` 的 fallback 順序逐行核對 —— 已解，見 §8。
 - [ ] 全部 1,123 個 linemap 的欄位使用頻率普查（哪些欄位真的被用到）。
+
+## 7. LineGroup 與線動畫（原待辦）
+
+### 7.1 `ReBuildLineGroup()`（KTDGLineMap.cpp:1735，X2OPTIMIZE_LINEMAP_LINEGROUP 版）
+```
+alloca 兩陣列（members/bDone）；每條線 m_lineGroupID.Init()
+對每條 enable 且未處理的線 i：
+  沿 nextLine 鏈走（要求 next 的 beforeLine == 当前，環/分叉即 break；enable 檢查）
+  沿 beforeLine 鏈走（對稱）
+  期間收集 members、id = {m_iStartLineIndex, m_iEndLineIndex}
+  → 所有 members 設同 id（連續線段分組）
+呼叫點：載入後 :140/:1504/:1516/:1713/:1729（line 啟用狀態改變即重建）
+LineGroupID（h:240-276）：{start,end} 索引對，operator< 供 map（行走/跳躍相鄰判定）
+另一版 ReBuildLineGroup :1844（#else 非優化版）
+```
+
+### 7.2 `LineAnimData`（h:533+，實作 cpp:2774+）
+```
+LINE_ANIM_TYPE（h:69）：LAT_NONE / BACK_AND_FORTH / VIKING / CIRCLE / MOVE_IF_STEPPED_ON
+LineAnimData { m_iLineAnimIndex, m_bEnabled, m_eAnimType, m_bMoveIfSteppedOn,
+  m_vPivotPosition, m_vChildPivotPosition(+Displace), m_pLineData,
+  vecForward/BackwardStepOnLineIndex（踩上連動的其他 animdata）,
+  vecpChildAnimData, m_iParentAnimDataIndex } + virtual OnFrameMove
+子類：LineAnimBackAndForth（dir/speed/range/current，:2808）、
+  LineAnimViking（rotationAxis/equilibrium，:2921）、LineAnimCircle（:2971）、
+  MOVE_IF_STEPPED_ON（:2846）；LineData.m_pLineAnimData（h:322）掛接；
+  世界側 m_RootLineAnimData（:6 樹根）
+```
+
+## 8. `GetLandPosition` fallback 順序（KTDGLineMap.cpp:998-1093，原待辦）
+
+```
+輸入 pos、fRadius、可選 pLineIndex（in/out 線索）；retVal 初值 (0,−1,0)、lineIndex=−1
+① 主掃描（全部 m_LineList）：
+   跳過：!bEnable；LT_WALL（FIX_LINE_TYPE_WALL）；
+         pos.y+fRadius 低於兩端點；
+         AABB 早退（x 在線段外 且 y 在外 且 z 在外）
+   LineToLine(pos → (pos.x, 0, pos.z) 垂線, 線段, fRadius) → pointL2；
+   取 pointL2.y 最高者 → lineIndex/retVal
+② fallback-1（仍 −1）：用呼叫端 *pLineIndex 找線 → retVal = 距離較近的端點
+   （start/end 二選一）
+③ fallback-2（仍 −1，通常 pLineIndex==NULL）：全掃最近端點距離 → 只更新 lineIndex；
+   **retVal 保持 (0,−1,0)**（代價：回傳 y=−1 哨兵，只有 index 有意義）
+ASSERT(lineIndex != -1)；*pLineIndex = lineIndex；return retVal
+```
+- 相關：`CanDown`（:1096 起，bOnLine→本線 bCanDown 檢查→垂線找落點）、
+  `GetLandPosition_LUA`（h:1032，radius=30）。
