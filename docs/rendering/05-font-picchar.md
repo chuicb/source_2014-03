@@ -72,8 +72,96 @@ DrawText(number, …)                              // 整數直出
 | ID3DXFont 2D 路徑 | 與普通 2D 批次合併 |
 
 ## 4. TODO
-- [ ] `PC_*.dds` 所在 KOM（repo tree 未見，需在 66 個已解 KOM 內定位）。
-- [ ] CUKFont::Load 全流程與字型快取 key（MakeFontID，h:160）。
-- [ ] KTDGDeviceFontTH（泰文字型）差異。
-- [ ] KTDGFontUtil（字寬/換行計算）API 清單。
-- [ ] PicChar 序列（PicCharDamage 等）在 UIMajorParticle.txt 的事件定義摘錄。
+- [x] `PC_*.dds` 所在 KOM —— **data049.kom**（實測解壓定位），見 §5.1。
+- [x] CUKFont::Load 全流程與字型快取 key —— 已解，見 §5.2。
+- [x] KTDGDeviceFontTH（泰文字型）差異 —— 已解，見 §5.3。
+- [x] KTDGFontUtil API 清單 —— 已解（實為通用工具庫，見 §5.4）。
+- [x] PicChar 序列 UIMajorParticle.txt 摘錄 —— 已解，見 §5.5。
+
+## 5. 細讀補完（原待辦）
+
+### 5.1 `PC_*.dds` 定位 —— **data049.kom**
+- `data049.kom` = **119,087 B / 89 檔**（gh api size 核對 + `tools/kom_extract.py`
+  89/89 ok）：**50 個 `PC_*.dds` + 39 個 `HQ_*`**（HQ_CPC_0-9、HQ_Combo_0-9+`;`、
+  HQ_RankPC_0-9+`-`+`=`、HQ_clear_{a,c,clear,e,l,r} 高解析 Combo/Rank 字）。
+- PC_ 字元集（50 檔）：`! # $ % & ( ) + - 0-9 ; = @ A-Z _ ~`
+  —— `&` 檔名在 KOM 內字面為 **`PC_&amp;.dds`**（& 被轉義）；小寫字母缺失
+  （LoadPicCharGroup 迴圈 i=32..124 對不存在的檔 OpenTexture 回 NULL，
+  `if (pTexture != NULL)` 才 insert —— 缺檔靜默跳過，KTDGPicChar.cpp:297-300）。
+- 檔規格：`PC_A.dds` = 1,152 B，DDS magic，**32×32，fourcc DXT5**，
+  dwMipMapCount=0（無 mip）。
+- 同批另有 MiniMap_*.dds/.TET 在 data047；DLG_Common_New_Texture* 在 data053。
+
+### 5.2 CUKFont::Load 與字型快取（KTDGFontManager/DeviceFont）
+```
+CreateNewUIUKFont_LUA(fontID, name, height, weight, enlarge, outline, bNoRes)
+  → CreateNewUKFont(...) → DialogManager::SetUKFont(fontID, pFont)   (cpp:171-186)
+  例：X2EventScene.cpp:70-80（XF_*/XUF_* fontID，字型 "2002L_KOG"、"HY…M"）
+  MapUIFontToUKFont(fontID, ukFontID)（cpp:206，lua 綁定 KTDXApp.cpp:1728）
+CUKFont::Load（cpp:1147）= m_pUKFont->Load() → FreeType 路徑
+  （CKTDGFreeTypeFont：GetFontMemory(fontName) 取 mass 內 ttf → FT_New_Memory_Face）
+MakeFontID（h:139；cpp:1156）：
+  USE_FREE_TYPE 建置 → ""（FreeType 不用字型快取 key）
+  否則 CKTDGDeviceFont::MakeFontID（DeviceFont.cpp:431）：
+    key = strFontName + iFontSize + "_" + iOutLineSize + "_" + bRHW + "_" + fontWeight
+    → strupr 全大寫
+字型內容快取（DeviceFont）：
+  GetFontCache(wstring) / GetFontCache(WCHAR)（cpp:565/:653）
+  m_mapChar（SUPPORT_THAI_FONT → boost::unordered_map<wstring,…>，否則 map<WCHAR,…>，h:874-876）
+  LRU：命中 → dwLastUse = m_dwCurrentStamp；滿 m_iTotalCache →
+  sort by CKTDGFontCacheScheduler（dwLastUse 最舊）→ 回收該 RECT 重繪（cpp:565-600）
+  SGCFontCache{ iLeft/iTop, _Char, dwLastUse, iWidth/iHeight, iPage,
+                _texLeft/Right/Top/Bottom }（h:52+）；GDI → CharToSystemTexture
+```
+
+### 5.3 KTDGDeviceFontTH 差異（泰文）
+- 檔差：TH 583 行 vs 標準 894 行（同型架構、無 SIMULATE_DIRECTX_FONT 包裝）。
+- 快取鍵 **一律 `std::wstring`**（`SGCFontCacheTH::_Char` wstring，h:47；
+  `m_mapTHChar` unordered_map<wstring,*>，h:563）—— 標準版非 Thai 建置用
+  單 `WCHAR`；支援泰文組合字（多 codepoint 串成一鍵）。
+- `GetFontCache(std::wstring)`（TH cpp:531）LRU 與標準版同構（stamp + m_iTotalCache
+  淘汰 + SetChange 回收矩形）；`CharToSystemTexture`（h:403）走
+  `GetTextExtentPoint32W(m_hDC, cache->_Char.c_str(), size)`（cpp:565+）量寬。
+- 配套工具 `KTDGUTIL_STR_THAI`（FontUtil.h:161-169）：`CharNextTh/CharPrevTh`
+  （(A) 版）、`IsComposibleA(prev, curr, mode)`（前後字可否組合）、
+  `IsIntonation(wchar)`（聲調符號）—— 泰文渲染的字串游標與組合判定。
+- 結構差：`struct FontHash{ m_pFontCache, … }`（h:544-561）供 hash 查表。
+
+### 5.4 KTDGFontUtil API 清單（KTDGFontUtil.h，169 行，5 個 namespace）
+```
+KTDGUTIL_MATH (:6-97)    floatToHalfI/floatToFloat… halfToFloatI/halfToFloat（fp16 轉換）
+KTDGUTIL_STR (:101-141)  RTrim/LTrim/Trim、ToUpper/ToLower（string/wstring 各一）
+                         GCStrWideToChar/GCStrCharToWide/GCStrToDefined（UNICODE 互轉）
+                         GetStringBytes(wstr)、CheckInvalidCharacters(wstr)、KStringSort
+KTDGUTIL_GRAPHICS(:143)  SETCOLOR 宏
+KTDGUTIL_TIME (:148-159) GetYear/Month/Day/Hour/Minute/Second(time_t)、GetCurTime、
+                         IsFuture/IsPast
+KTDGUTIL_STR_THAI(:161+) CharNextTh/CharPrevTh/(A)、IsComposibleA、IsIntonation
+```
+（**無**字寬/換行函式 —— 字寬在 CUKFont::GetWidth/GetHeight、換行在
+OutTextMultiline 的 `\n`/`\\n` 處理，h:185。）
+
+### 5.5 PicChar 序列摘錄（data036 `UIMajorParticle.txt`，19,543 行）
+| 序列 | 行 | 要點 |
+|---|---|---|
+| PicCharDamage | 970 | PT_3D_PLANE, L21, numparticles 100, lifetime **0.8**, size 40, 彈跳 Velocity(0,400,0)→(0,-400)→(0,200)→(0,-200)→0（at 0.1/0.2/0.25/0.3），0.5 再跳 300；fade size 40→20→40（0.2-0.3）→0（0.7-0.8）；color 金 RGBA(1,0.8,0,1)→fade 0.5-0.8 →0 |
+| PicCharRed | 1001 | 同彈跳，lifetime **1.5**；color (1,0,0,1)→fade 1-1.5；0.8 跳 300；fade size→0 (1.4-1.5) |
+| PicCharGreen | 1032 | color (0.3,1,0.3,1)，其餘同 Red |
+| PicCharBlue | 1063 | color (0.3,1,1,1)，其餘同 Red |
+| PicCharYellow | 1094 | color (1,1,0,1)，其餘同 Red |
+| ScoreBonusPicChar | 1125 | （同型變體） |
+| GameScorePicChar | 1149 | PT_2D_PLANE, RESOLUTIONCONVERT, numparticles **1**, lifetime 99999, size 100→32（0.1-0.2 fade），Velocity(300,300,0)→0 |
+| ComboPicChar | 1166 | numparticles 1, lifetime 2, size 100→0(1.9-2.0), Velocity(2350,0,0)→0(at 0.1), **resetcrash 0.01 + crash random(-5,5)（0.1-0.2）** 閃抖 |
+| ComboPicCharBig | 1185 | 同上，size 120×140, Velocity 2300 |
+| ResultScore/EXP/BonusEXP、MenuInfo(+Red)、ResultScoreComboAndTech | 25/41/56/88/120/152 | UI 結算/選單提示字變體 |
+（`LobbyLevelUp01` :1215 起為鄰接非 PicChar 序列。）
+
+**運行鏈**（實測補正）：X2Data::LoadPicChar1..6（X2Data.cpp:1487+，`L"PC_"` +
+CreateSequence(PicCharDamage/Red/Blue/Green/Yellow)）→
+`LoadPicCharGroup`（KTDGPicChar.cpp:**265-303**，原 doc 註 :75 為舊值）：
+i=32..124 → `StringCchPrintf L"%s%c.dds"` → OpenTexture → 失敗 NULL 跳過，
+成功 → `pSeq->m_TextureMap.insert(i, pTexture)` + `m_PicCharTexList[i]`。
+繪字：`DrawText` → `CreateNewParticle(pos)` + **`SetTextureID(ch)`**（cpp:146/187/242）
+—— 字元碼直接當貼圖 ID；粒子序列的 ET_TEXTURE 事件則以 event 序號 insert
+m_TextureMap 並 SetTextureID(i)（ParticleSystem.cpp:604-611）。fGapTime>0 走
+StrData 打字機佇列（OnFrameMove :101-118 逐字重發）。
