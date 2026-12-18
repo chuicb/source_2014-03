@@ -9,6 +9,7 @@ import { TrackingCamera, lookAtLH } from './core/camera.js';
 import { LineMap, LINE_TYPE } from './game/linemap.js';
 import { Player, emptyPlayerInput, ST_ATTACK_Z1, ST_ATTACK_Z2, type PlayerInput } from './game/player.js';
 import { USI } from './game/stateMachine.js';
+import { Dummy } from './game/dummy.js';
 
 const canvas = document.querySelector('canvas') as HTMLCanvasElement;
 const statusEl = document.querySelector('#status') as HTMLElement;
@@ -23,6 +24,7 @@ map.addLine({
 });
 
 const player = new Player(map);
+const dummy = new Dummy(2, { x: 150, y: 0, z: 0 }, 1000);
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
 // ── 鍵盤輸入（pure/one 邊沿，physics/04 §2.3 InputData 語意） ──
@@ -54,6 +56,8 @@ const loop = new FixedTimestepLoop({
       oneAttack: oneFrame.has('KeyZ'),
     };
     player.update(1 / 60, input);
+    player.tryHit(dummy); // 攻擊窗掃描（06 管線）
+    dummy.update(1 / 60);
     player.prevPureLeft = input.pureLeft;
     player.prevPureRight = input.pureRight;
     oneFrame.clear();
@@ -72,6 +76,7 @@ const loop = new FixedTimestepLoop({
       + `pos=[${player.pos.x.toFixed(0)},${player.pos.y.toFixed(0)},${player.pos.z.toFixed(0)}] `
       + `speed=(${p.nowSpeed.x.toFixed(0)},${p.nowSpeed.y.toFixed(0)}) `
       + `combo=${player.comboHits} line=${player.lineIndex} `
+      + `| dummyHP=${dummy.hp.toFixed(0)}/${dummy.maxHp} hits=${dummy.hitCount} lastDmg=${dummy.lastDamage.toFixed(0)} `
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount}`;
   },
 });
@@ -100,6 +105,7 @@ struct Cam { viewProj : mat4x4f };
 }
 @fragment fn fsMap() -> @location(0) vec4f { return vec4f(0.2, 0.9, 0.5, 1.0); }
 @fragment fn fsPlayer() -> @location(0) vec4f { return vec4f(1.0, 0.85, 0.2, 1.0); }
+@fragment fn fsDummy() -> @location(0) vec4f { return vec4f(1.0, 0.35, 0.3, 1.0); }
 `;
 
 async function initWebGPU(): Promise<(() => void) | null> {
@@ -127,6 +133,7 @@ async function initWebGPU(): Promise<(() => void) | null> {
   });
   const pipeMap = mkPipe('fsMap');
   const pipePlayer = mkPipe('fsPlayer');
+  const pipeDummy = mkPipe('fsDummy');
 
   // 地圖線段（靜態）
   const mapVerts: number[] = [];
@@ -141,6 +148,9 @@ async function initWebGPU(): Promise<(() => void) | null> {
   const boxBuf = device.createBuffer({
     size: boxVerts.length * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
+  const dummyBuf = device.createBuffer({
+    size: boxVerts.length * 4, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
 
   const camBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const bind = device.createBindGroup({
@@ -153,6 +163,8 @@ async function initWebGPU(): Promise<(() => void) | null> {
     device.queue.writeBuffer(camBuf, 0, lookAtLH(cam.eye, cam.lookAt).buffer as ArrayBuffer);
     const box = playerBoxVerts(player.pos.x, player.pos.y, player.pos.z);
     device.queue.writeBuffer(boxBuf, 0, new Float32Array(box).buffer as ArrayBuffer);
+    const dbox = playerBoxVerts(dummy.pos.x, dummy.pos.y, dummy.pos.z);
+    device.queue.writeBuffer(dummyBuf, 0, new Float32Array(dbox).buffer as ArrayBuffer);
     const enc = device.createCommandEncoder();
     const pass = enc.beginRenderPass({
       colorAttachments: [{
@@ -166,6 +178,9 @@ async function initWebGPU(): Promise<(() => void) | null> {
     pass.setPipeline(pipePlayer);
     pass.setVertexBuffer(0, boxBuf);
     pass.draw(box.length / 3);
+    pass.setPipeline(pipeDummy);
+    pass.setVertexBuffer(0, dummyBuf);
+    pass.draw(dbox.length / 3);
     pass.end();
     device.queue.submit([enc.finish()]);
   };

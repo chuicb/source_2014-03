@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { LineMap } from '../src/game/linemap.js';
 import { Player, emptyPlayerInput, ST_ATTACK_Z1, ST_ATTACK_Z2 } from '../src/game/player.js';
 import { USI } from '../src/game/stateMachine.js';
+import { Dummy } from '../src/game/dummy.js';
 
 function makePlayer(): { p: Player; map: LineMap } {
   const map = new LineMap();
@@ -95,4 +96,44 @@ test('整合：走→跳→落回地面，狀態/位置/線索一致', () => {
   assert.equal(p.state, USI.USI_WAIT);
   // 腳踏線：|dy|<1 && vy≤0
   assert.ok(p.bFootOnLine);
+});
+
+test('combat 整合：攻擊窗命中 → 扣血；HitGap 冷卻；窗外/落空不傷', () => {
+  const { p } = makePlayer();
+  const dummy = new Dummy(2, { x: p.pos.x + 100, y: 0, z: 0 }, 1000);
+  const roll = () => 0.99; // 不爆擊（rate 0.1）
+
+  // 起手
+  step(p, { ...emptyPlayerInput(), oneAttack: true });
+  assert.equal(p.state, ST_ATTACK_Z1);
+  // 窗前（animTime < 0.08）→ 不傷
+  assert.equal(p.tryHit(dummy), null);
+  // 進入窗（0.08–0.3）→ 命中
+  step(p, emptyPlayerInput(), 6); // ~0.1s
+  const dmg = p.tryHit(dummy);
+  assert.ok(dmg !== null && dmg > 0, `dmg=${dmg}`);
+  assert.ok(dummy.hp < 1000);
+  assert.equal(dummy.hitCount, 1);
+  // 同幀再打 → HitGap 冷卻（0.35s）擋下
+  assert.equal(p.tryHit(dummy), null);
+  // 冷卻過後（tick）→ 可再命中
+  p.hitGap.tick(0.4);
+  const dmg2 = p.tryHit(dummy);
+  assert.ok(dmg2 !== null && dmg2 > 0);
+  assert.equal(dummy.hitCount, 2);
+
+  // 落空：dummy 搬走 → null
+  dummy.pos.x = 5000;
+  dummy.boxes.hurtBoxes[0].center.x = 5000;
+  p.hitGap.tick(0.4);
+  assert.equal(p.tryHit(dummy), null);
+});
+
+test('combat：窗外（收尾後）不再造成傷害', () => {
+  const { p } = makePlayer();
+  const dummy = new Dummy(2, { x: p.pos.x + 100, y: 0, z: 0 }, 1000);
+  step(p, { ...emptyPlayerInput(), oneAttack: true });
+  step(p, emptyPlayerInput(), 30); // ~0.5s > 0.3 窗外
+  assert.equal(p.tryHit(dummy), null);
+  assert.equal(dummy.hp, 1000);
 });

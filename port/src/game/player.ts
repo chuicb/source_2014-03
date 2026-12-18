@@ -24,7 +24,10 @@ import {
   type PhysicParam,
 } from './physic.js';
 import { StateMachine, USI } from './stateMachine.js';
-import { evalComboStep, elswordComboRules, type ComboChainRules } from './combo.js';
+import { evalComboStep, elswordComboRules, activeAttackWindows, type ComboChainRules } from './combo.js';
+import { UnitCollisionSets, scanAttackOnDefender, CT, type CollisionData } from './collision.js';
+import { HitGapTracker } from './damage.js';
+import type { Dummy } from './dummy.js';
 
 /** demo 戰鬥狀態（原版為 ESSI_* 角色狀態表） */
 export const ST_ATTACK_Z1 = 200;
@@ -67,6 +70,12 @@ export class Player {
   /** 前幀 pure 方向（dash 雙幀判定，呼叫端每幀回寫） */
   prevPureLeft = false;
   prevPureRight = false;
+  /** 攻擊盒集合（physics/05 §2.1）+ HitGap 冷卻（06 §2） */
+  readonly boxes = new UnitCollisionSets();
+  readonly hitGap = new HitGapTracker();
+  readonly attackerUID = 1;
+  /** 攻擊窗（physics/07 §2.1：animTime 開區間） */
+  private static readonly ATTACK_WINDOW = { start: 0.08, end: 0.3 };
 
   constructor(map: LineMap) {
     this.map = map;
@@ -229,5 +238,31 @@ export class Player {
 
     // ── 狀態幀推進（physics/04 §4：OnFrameMoveFuture → OnEventProcess） ──
     this.sm.doFrameMoveFuture(dt);
+  }
+
+  /** 攻擊窗內掃描 dummy 受擊盒 → 命中結算（06 管線；每幀呼叫） */
+  tryHit(dummy: Dummy): number | null {
+    const st = this.state;
+    if (st !== ST_ATTACK_Z1 && st !== ST_ATTACK_Z2) return null;
+    const wins = activeAttackWindows([Player.ATTACK_WINDOW], this.animTime);
+    if (wins.length === 0) return null;
+    // 同步攻擊盒到角色前方（骨架：矩陣鏈由呼叫端算世界座標）
+    const front = this.isRight ? 45 : -45;
+    const box: CollisionData = {
+      type: CT.CT_SPHERE, boneFrame: 'weapon',
+      center: { x: this.pos.x + front, y: this.pos.y + 50, z: this.pos.z },
+      m_fRadius: 35, m_fScaleRadius: 1,
+      scale: { x: 1, y: 1 }, enabled: true,
+    };
+    this.boxes.attackBoxes.set('z', box);
+    const hit = scanAttackOnDefender(this.boxes, dummy.boxes);
+    if (!hit) return null;
+    return dummy.applyHit(this.hitGap, this.attackerUID, {
+      physicAttack: 300,
+      powerRate: 1.0,
+      attackerLevel: 30,
+      roll: Math.random,
+      criticalRate: 0.1,
+    });
   }
 }
