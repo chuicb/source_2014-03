@@ -4,8 +4,10 @@
 > 樹狀清單：session 內 `/tmp/els/client_tree.json`（GitHub git/trees API 回應，取 `tree` 陣列）。
 > **注意：`/tmp` 為 session 儲存，重跑請依 `docs/assets/01/02` 的工具重新下載解壓。**
 > **173 / 173 個 KOM 全部下載完成**（2.2 GB，manifest 全掃 97,893 檔；
-> 全量普查見 [`03-kom-census.tsv`](03-kom-census.tsv)）；解壓 10,794 檔、
-> lua 反編譯合計 **4,498 檔（13 個含 lua 的 KOM，100%）**。§1d 主對照表 97 包已逐一與實掃交叉驗證（97/97 吻合）。
+> 全量普查見 [`03-kom-census.tsv`](03-kom-census.tsv)）。
+> **窮盡解壓完成：97,893 / 97,893 檔全過 adler32 checksum + 解壓尺寸雙驗，0 失敗**
+> （未壓縮 4.94 GB；Pool(4) 實測 24 秒）。lua 反編譯合計
+> **4,498 檔（13 個含 lua 的 KOM，100%）**。§1d 主對照表 97 包已逐一與實掃交叉驗證（97/97 吻合）。
 
 ## 1. 下載並解壓完成的 KOM（按用途分組）
 
@@ -244,9 +246,11 @@
   無一例外（data041 `System\Fx`→4×`.fx` 屬正確）。
 - 抽樣：data005=281（Ruben NPC）、data017=3,694（Elsword PC mesh）、
   data033=129 全 `.x`、data036=167、data069=889 ogg、data097=140 ogg。
-- **未解壓**（manifest 已掃、未抽檔）：data043/044/046/047/048/050/053（貼圖）、
-  data072/079/089（ogg）、data098–150（見 §1e）—— 需要時
-  `python3 tools/kom_extract.py <kom> <out_dir>`。
+- **窮盡解壓已全數完成**（2026-09-23）：173 包 → 97,893 檔（4.94 GB），
+  逐檔 `zlib.adler32 == manifest Checksum` + 解壓後 `len == Size` 雙驗，
+  **0 checksum mismatch / 0 size mismatch / 0 解密失敗** ——
+  XORCRC（algo2）+ zlib（algo0）管線在全量資料上完整性獲證。
+  複現：`kom_extract.extract_all(kom, out, verify_checksum=True)`（Pool(4) 24s）。
 - 遠端探測（不整包下載時）：`gh api … | head -c 6000000 > probe.bin` 抓前 6MB 讀 XML。
 - 下載方式（raw 主機被沙箱封鎖，用 GitHub API）：
   ```sh
