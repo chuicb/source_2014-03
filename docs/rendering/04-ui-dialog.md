@@ -130,8 +130,135 @@ CKTDGUIItem（道具格）/ CMovie（MOVIE_TEST）
 | TET key → UV 矩形 | atlas UV 查表（每 tga+key → rect），渲染器不變 |
 
 ## 8. TODO
-- [ ] TET 檔案二進位格式（讀 KGCMassFileManager :1285 附近與裝載路徑）。
-- [ ] `CKTDGUIControl::OnFrameRender` 與事件 MsgProc 全鏈（hover/按下/焦點）。
-- [ ] IMEEditBox 輸入法整合（Win32 IME → 字串）。
-- [ ] `CKTDGUIContolList`（技能樹捲動清單）與 Slot 的虛擬化機制。
-- [ ] 各 CX2UI* 的 MsgProc eventID 對照表（散在 x2/ 各檔）。
+- [x] TET 檔案二進位格式 —— 已解（雙格式：二進位預處理檔 + Lua 源檔），見 §9.1。
+- [x] `CKTDGUIControl::OnFrameRender` 與 MsgProc 全鏈 —— 已解，見 §9.2。
+- [x] IMEEditBox 輸入法整合 —— 已解，見 §9.3。
+- [x] `CKTDGUIContolList` 與 Slot 捲動/可見性機制 —— 已解，見 §9.4。
+- [x] 各 CX2UI* eventID 對照 —— 已解（26 個 enum base 掃描），見 §9.5。
+
+## 9. 細讀補完（原待辦）
+
+### 9.1 TET 二進位格式（KTDXDeviceTET_Preprocessing.h/.cpp）
+**雙格式**，`OpenFile`（cpp:19-62）先試二進位、失敗回落 Lua：
+```
+二進位（X2OPTIMIZE_TET_XET_PREPROCESSING，#pragma pack(1)）：
+  KTETFormatHeader { DWORD m_dwMagic='TET '(KTET_FORMAT_MAGIC),
+                     DWORD m_dwVersion=0x0100,
+                     DWORD m_dwNumTextureUV }            (h:10-23)
+  之後 numTextureUV 筆，每筆 = DWORD keyOffset + KTETFormatTextureUV {
+      D3DXVECTOR2 leftTop, rightBottom, leftBottom(-1,-1), rightTop(-1,-1),
+      rectSize }                                          (h:25-40)
+  驗證長度 = sizeof(Header) + num×(4+sizeof(UV))；key 字串表經
+  GetString(dwOffset)（WORD 長度前綴）查（cpp:57+）
+Lua 版（舊 .tet = lua 腳本）：decl m_pTEX=TETProxy → DoMemoryNotEncrypt
+  → proxy.AddRect_LUA(key, lt, rt, lb, rb) / RotateRect_LUA(key, deg)
+  → PostProcess 匯出二進位 buffer（cpp:40-53, 751, 805）
+載入路徑：CKTDXDeviceTexture::_Load 同名 "<deviceID 去尾3字>TET" mass 檔
+  → DoMemoryNotEncrypt(proxy) → m_tet.Swap(proxy)（KTDXDeviceTexture.cpp:178-210）
+  非優化建置則 swap 進 m_mapTexUVRect（KEY → TEXTURE_UV，rectSize/rotateValue）
+```
+
+### 9.2 渲染與事件鏈（KTDGUIControl/Dialog/DialogManager/Button）
+```
+渲染：CKTDGUIControl::OnFrameRender 基類空實現 return S_OK（Control.cpp:86-91）
+  → CKTDGUIDialog::OnFrameRender（Dialog.cpp:416）遍歷 m_ControlsList：
+    NEW_SKILL_TREE_UI 下僅 GetOutOfControlList()==false 者調
+    pControl->OnFrameRender()（:465）與 OnFrameRenderEnd()（:476）
+輸入鏈（上→下）：
+  CKTDGUIDialogManager::MsgProc（:1074）：m_listDialog **倒序**（Z 最上優先）
+    逐個 pDialog->MsgProc；被吃掉→bRet=true break；碰到
+    enable&&show&&!modal 的 dialog 未吃→bRet=false break（modal 攔截）
+  CKTDGUIDialog::MsgProc（:630）：
+    ① CKTDGUIIMEEditBox::StaticMsgProc 全域搶先（:656）
+    ② WM_KEY*：s_pControlFocus->HandleKeyboard（TAB/方向鍵切
+       TabControlName 焦點，:709）
+    ③ WM_MOUSE*：HandleMouse（:1513）——焦點控件（COMBOBOX/
+       IME_EDITBOX）先吃 → 否則 m_ControlsList 倒序 ContainsPoint
+       → pControl->HandleMouse（:1585）
+  Button 狀態機 BUTTON_CONTROL_STATE：BCS_NORMAL/MOUSEOVER/MOUSEDOWN/
+    DISABLE（Button.h enum）+ BUTTON_EVENT_MSG BEM_BUTTON_MOUSEOVER/
+    MOUSEDOWN/MOUSEUP；ChangeState 重置 TexChangeData（Button.cpp:173+）
+  事件外送三通道（SendInternelEvent → Stage::MsgProc）：
+    KM_UI_CONTROL_CUSTOM_EVENT（wParam=SetCustomMsg* 的 id）
+    KM_UI_CONTROL_EVENT（wParam=BEM_*）
+    KM_UI_CONTROL_CUSTOM_FUNC（wParam=char* lua 函式名）
+  Stage 分發：CX2State::MsgProc case KM_UI_CONTROL_CUSTOM_EVENT
+    → UIManager::MsgProc（X2State.cpp:1239→1317）；CX2Game →
+    UICustomEventProc（X2Game.cpp case KM_UI_CONTROL_CUSTOM_EVENT）
+```
+
+### 9.3 IMEEditBox（KTDGUIIMEEditBox.h/.cpp）
+```
+類別 CKTDGUIIMEEditBox : CKTDGUIControl；事件 IEEM_CHANGE / IEEM_ENTER（h:8-12）
+Win32 IME 經**函式指標表**（可 Dummy 換底）：_ImmGetCompositionStringW /
+  _ImmGetCandidateListW / _ImmGetContext / _ImmGetOpenStatus / _ImmSetOpenStatus /
+  _ImmGetConversionStatus / _ImmGetDefaultIMEWnd / _ImmGetIMEFileNameA /
+  _ImmGetVirtualKey / _ImmSetConversionStatus（cpp:38-50 靜態成員預設 Dummy_*）
+靜態全域：Initialize/Uninitialize/StaticOnCreateDevice/StaticMsgProc、
+  EnableImeSystem；StaticMsgProc 被每個 Dialog::MsgProc 最先調用（:656）
+實例：HandleKeyboard/HandleMouse/MsgProc/EBProc、OnFocusIn/Out、IsKorean、
+  PumpMessage、RenderCandidateReadingWindow/RenderComposition（繪候選窗/
+  組合串，s_ptCompString 每幀更新 :78）
+輸入限制 API：SetLengthLimit/SetWidthLimit/SetLineLimit/SetByteLimit、
+  SetOneCharMode/SetOnlyNumMode/SetOnlyNumAndEnglishMode、
+  SetMultiLineOption(groupID, groupSequence)、SetEnablePaste
+自訂訊息：SetCustomMsgChange/Enter/FocusOut(/FocusIn)
+IMM 狀態：s_ImeState = IMEUI_STATE_ON/OFF ← ImmGetOpenStatus（:769-779）；
+  組合串位置每幀更新；IME 檔案名/虛擬鍵經 _ImmGetIMEFileNameA 等
+```
+
+### 9.4 CKTDGUIContolList 捲動/可見性（KTDGUIControlList.h/.cpp）
+```
+資料：ControlVectorMap = map<pair<row,col>, vector<ControlInfo>>，
+  ControlInfo{pControl, bUseAbsolutePos}；InsertItem(control,row,col)
+檢視：m_iTopIndexX/Y（左上角 cell）、m_iViewSizeX/Y（可視 cell 數）、
+  m_iScrollOffsetX/Y（cell 像素步長）、內建 m_pScrollBarX/Y
+UpdateRenderControlList（cpp:161-203）：遍歷所有 cell，
+  [topIndex, top+viewSize) 內 → SetOffsetPos(相對座標) +
+  SetOutOfControlList(false) + push m_vecNowControls；
+  視野外 → SetOutOfControlList(true) —— **控件不銷毀，只標記**
+（KTDGUIControl.h:837-838 Get/SetOutOfControlList → m_bOutofList）
+Dialog 端：OnFrameRender/End、HandleMouse、ContainsPoint、焦點檢查
+  皆 `GetOutOfControlList()==false` 才處理（Dialog.cpp:348/465/476/1578/
+  1871/1909/1953）→ 視野外控件不繪不響應 = 軟式虛擬化
+捲動：SetIndex(topX,topY) / SetScrollOffset / OnFrameMove 同步捲軸；
+  SetCustomMsgScroll → KM_UI_CONTROL_CUSTOM_EVENT；MsgProc 直接 return false
+  （:389，捲動事件由 scroll bar 與外部 wheel 處理）
+技能樹用法：X2UISkillTree.cpp 取 L"SkillTreeControlList"（:886/:1150/:1822/
+  :2494），InsertItem 把 Slot/Static/Button 等 8-10 控件塞進 cell（:1871-1884），
+  OnMouseWheel → GetYScroolBar()->Scroll（:886+），Navigation 拖曳 →
+  SetIndex(0, y)（:1150-1170）
+```
+
+### 9.5 CX2UI* eventID 對照（enum base 掃描，X2Lib/X2UI*.h）
+模式：每 UI 一個 `*_CUSTOM_MSG` enum（base=千位分段），控制項
+`SetCustomMsgMouseUp/Down/Over/Out/DblClk/RightUp`（Button）、
+`SetCustomMsgChange/Enter`（EditBox）綁 id → KM_UI_CONTROL_CUSTOM_EVENT →
+Stage → UIManager::MsgProc 依序呼叫各 UI 的 MsgProc → `case <ID>:`（X2UIManager.cpp:458+，內建依序：GuildSkillTree :499、HeroMatch :508、QuickSlot :515、Messenger :533、PostBox :543、SecurityPad :553…）。
+| 檔 | enum | base | ~ids |
+|---|---|---|---|
+| X2UIInventory | UIM_* | 11000 | 120（MsgProc case 119，X2UIInventory.cpp:1170） |
+| X2UIWatch | UWCM | 13000 | 1 |
+| X2UIPersonalShop | UPSCM | 16000 | 25 |
+| X2UIPersonalTrade | UPTCM | 19000 | 14 |
+| X2UIShop | USCM | 20000 | 45 |
+| X2UIManufacture | UMCM | 21000 | 23 |
+| X2UIQuestReceive | UQRCM | 24000 | 21 |
+| X2UIQuest | QUCM | 25000 | 16 |
+| X2UISkillTree(New) | STUCM | 29000 | 43/68 |
+| X2UITempInventory | UTICM | 30000 | 5 |
+| X2UIRankingInfo | URICM | 31000 | 16 |
+| X2UIItemExchangeShop | IESCM | 33000 | 10 |
+| X2UIPrivateBank | UPBCM | 34000 | 15 |
+| X2UIComboTree | CTUCM | 35300 | 12 |
+| X2UIGuildSkillTree(Info) | GSTUCM/GSTICM | 36000/37100 | 33/33 |
+| X2UIGuildBoard | UGBCM | 37000 | 28 |
+| X2UIPersonalShopBoard | UPSBCM | 38000 | 39 |
+| X2UISocketItem | USICM | 40000 | 6 |
+| X2UIQuestNew | UQNCM | 41000 | 40 |
+| X2UIPetInfo | PLUCM | 44001 | 31 |
+| X2UIPetInventory | PIUCM | 45000 | 4 |
+| X2UIResolveItem / Synthesis | URICM/USICM | 49100/49200 | 5/4 |
+| X2UIBingo / RecordVideo | UBCM/URVCM | 52000 | 8/6 |
+（SetCustomMsg 呼叫共 57 處 / 11 檔有實際綁定；其餘 enum 供 Dialog lua
+ SetEventID 引用。X2UIInventory UIM_EXIT=11000 起見 X2UIInventory.h:40。）
