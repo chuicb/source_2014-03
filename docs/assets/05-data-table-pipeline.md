@@ -14,7 +14,7 @@
    │      載入：X2Data.cpp OpenScriptFile / LoadLuaTinker（見 §3 表）
    │
    ├─→ server lua（明碼 + UTF-8 BOM + `-- lua header` 行）
-   │      位置：KncWX2Server/ServerResource/*.lua（~100 檔）+ 5 區域子目錄
+   │      位置：KncWX2Server/ServerResource/*.lua（根目錄 75 檔）+ 5 區域子目錄（各 ~77 檔）
    │      載入：GSSimLayer.cpp:782（StatTable.lua 等）/ XSLCharacterStatTable.cpp:76
    │
    └─→ localization：xls → SQL Server `ScriptData_Tw`（Localization/DBManager/DBManager.cs:91）
@@ -32,7 +32,7 @@
 | | NPCStat.xls + NpcStat.mdb | 6 sheets：NPC Enum 1,393 列（NPCName/NPCID） |
 | | DropTable2.xls (7.5MB) / DropTable3.xlsm | 5 sheets；DropGroup 5,306 列（GroupID/GroupName/ItemID/ItemName/Ratio%） |
 | | TitleTable.xls | 7 sheets |
-| | StringFilter.xls | 2 sheets：NickName/Word（267 列） |
+| | StringFilter.xls | 2 sheets：NickName 267 列 / Word 1,391 列 |
 | | CashItemInfo.xls | 3 sheets：상품정보 17×37 |
 | | PVPResultTable.xls + .mdb | 每職業一分頁（ELSWORD_SWORDMAN…）+ LEVEL_DIFFERENCE |
 | | ArcadeResult.xls / HenirResult.xlsm / AttribNpcTable.xls (10 sh) / NPC_Group.xlsx (7 sh) / NewSkillTreeTable.xlsm / StringTableGeneral.xlsm / ComboTree.xlsm | 其餘策划表 |
@@ -42,10 +42,10 @@
 
 | xls | sheet 結構（xlrd 實讀） | 對應 lua | 載入點 |
 |---|---|---|---|
-| ExpTable.xls | Sheet1 81×3，hdr `레벨/필요EXP/총경험치` | `ExpTable.lua`：`g_pkExpTable:AddExpTable_LUA({TOTAL_EXP,LEVEL,NEED_EXP})` ×81 | X2Data.cpp:1591 → X2EXPTable.cpp:20 |
+| ExpTable.xls | Sheet1 81×3，hdr `레벨/필요EXP/총경험치` | `ExpTable.lua`：`g_pkExpTable:AddExpTable_LUA({TOTAL_EXP,LEVEL,NEED_EXP})` ×80（xls 81 列 = 表頭 + 80 等級） | X2Data.cpp:1591 → X2EXPTable.cpp:20 |
 | StatTable.xls | 26 sheets；`엘소드` 81×6，hdr `LV/물리공격/마법공격/물리방어력/마법방어력/HP` | **ServerResource/StatTable.lua:69** `StatTable:SetUnitStat(1,1,{AtkPhysic=360,AtkMagic=296,DefPhysic=80,DefMagic=66,HP=11250})` — **與 xls 第 1 資料列逐值相同** | GSSimLayer.cpp:782-791 |
 | QuestTable.xls | 4 sheets：메뉴/Quest(546×80)/SubQuest/링크 | `Quest.lua` 1,261×AddQuestTemplet_LUA、`SubQuest.lua` 2,040×AddSubQuestTemplet_LUA | X2Data.cpp:1842-1864 |
-| StringFilter.xls | NickName/Word 267 列 | `StringFilter.lua`：`StringFilter:AddNickNameWordFilter("♥")…` | X2StringFilter.cpp:19 |
+| StringFilter.xls | NickName/Word 267 列 | `StringFilter.lua`：`StringFilter:AddNickNameWordFilter/AddWordFilter 共 1,163 筆` | X2StringFilter.cpp:19 |
 | PVPResultTable.xls | 每職業分頁，hdr `LV/팀매치 승리 VP…` | `PVPResultTable.lua`：`KPVPResultTable:SetTeamMatchWin_LUA(PVP_CHANNEL_CLASS.PCC_RECRUIT,50,250)…` | X2Data.cpp:1602 |
 | DropTable2.xls | DropGroup 5,306 列 | `DropItemManager.lua` | X2StateLoading.cpp:984 |
 | CashItemInfo.xls | 상품정보 17×37 | `CashShopItemList.lua` | X2ItemManager.cpp:1923/2486 |
@@ -78,7 +78,7 @@
   （「為 UTF-8 編碼識別，請勿刪除此行」，AnsiToUTF8.cs:87/122/167）。
 - 實存證據：
   - `KncWX2Server/ServerResource/StatTable.lua:1` = BOM + 該 header 行（明碼韓文註解
-    與 `SetUnitStat` 資料共存）；ServerResource ~100 lua 多數帶此行。
+    與 `SetUnitStat` 資料共存）；ServerResource 根目錄 75 lua 多數帶此行。
   - repo 伺服器設定 lua（KncWX2Server/*/config/*、KncTools/KEsdServerMornitoringTool/Config.lua）同型。
   - client 端 `data036/GameOption.txt`、`GameOptionPreset.txt` 亦帶 header。
 - **client 與 server 走不同後段**：data036 全 132 檔 lua 均為 KL bytecode（`` 開頭，
@@ -87,7 +87,7 @@
 
 ## 6. ServerResource 與 localization
 
-- `KncWX2Server/ServerResource/`：~100 張表 lua（StatTable/DropTable/EnchantTable/
+- `KncWX2Server/ServerResource/`：根目錄 75 張表 lua（StatTable/DropTable/EnchantTable/
   ClassChange*/Henir*/PetData…）+ 區域子目錄 `CN/EU/JP/TW/US` 各一套本地化變體
   （如 PvpNpcData.lua / PvpNpcData_EN.lua）。
 - server 載入：`GSSimLayer.cpp:782` `LoadingTimer(L"StatTable.lua")`，
