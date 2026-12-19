@@ -17,6 +17,10 @@
  * - 常數算術表達式（+ - * / % ^ 與一元負號，遇非常數運算元即報錯）
  * - `function ... end` 定義（頂層與表內值）→ 跳過不求值（NPC lua 含 function；
  *   function 值以 null 落表）
+ * - 頂層呼叫語句 `obj:Method({...})` / `obj.Method({...})`（NewSkillTempletVer2/
+ *   BattleFieldBuffTemplet 的條目形式）→ 以 Method 為鍵累積成 1-based 陣列表
+ * - 值位置的建構子呼叫 `D3DXCOLOR(r,g,b,a)` → 參數落 1-based 表（BattleField
+ *   DISPLAYER COLOR key 實見）
  *
  * 錯誤處理：不支援的構文拋 LuaParseError（含行號），fail-fast 供測試捕捉。
  */
@@ -271,9 +275,25 @@ class Parser {
         throw new LuaParseError(`top-level 預期賦值，得 ${t.text}`, t.line);
       }
       const path = this.parseNamePath();
+      // 呼叫語句：g_pSkillTree:AddSkillTemplet_LUA({...}) / g_pX.Foo({...})
+      // （資料檔條目形式；同名呼叫累積成 1-based 陣列 '1','2',…）
+      if (this.atOp(':') || this.atOp('(')) {
+        if (this.atOp(':')) {
+          this.next();
+          const m = this.next();
+          if (m.kind !== 'name') throw new LuaParseError(`預期方法名，得 ${m.text}`, m.line);
+          path.push(m.text);
+        }
+        this.expectOp('(', '(');
+        const arg = this.parseValue();
+        this.expectOp(')', ')');
+        this.recordCall(out, path[path.length - 1], arg);
+        if (this.atOp(',', ';')) this.next();
+        continue;
+      }
       const eq = this.next();
       if (eq.kind !== 'op' || eq.text !== '=') {
-        throw new LuaParseError(`預期 =（路徑 ${path.join('.')}），得 ${eq.text}`, eq.line);
+        throw new LuaParseError(`預期 = 或 呼叫（路徑 ${path.join('.')}），得 ${eq.text}`, eq.line);
       }
       const val = this.parseValue();
       this.assign(out, path, val);
@@ -293,6 +313,24 @@ class Parser {
       path.push(this.next().text);
     }
     return path;
+  }
+
+  /** 頂層呼叫累積鍵（與一般賦值區分，衝突即報錯） */
+  private readonly callKeys = new Set<string>();
+
+  /** 呼叫參數落表：首見 → { '1': arg }；再見 → 追加 '2','3',… */
+  private recordCall(root: LuaTable, key: string, arg: LuaValue): void {
+    const prev = root[key];
+    if (prev === undefined) {
+      root[key] = { '1': arg };
+      this.callKeys.add(key);
+      return;
+    }
+    if (!this.callKeys.has(key)) {
+      throw new LuaParseError(`呼叫鍵 ${key} 與既有賦值衝突`, this.peek().line);
+    }
+    const arr = prev as LuaTable;
+    arr[String(Object.keys(arr).length + 1)] = arg;
   }
 
   private assign(root: LuaTable, path: string[], v: LuaValue): void {
@@ -469,7 +507,23 @@ class Parser {
       return v;
     }
     if (t.kind === 'name') {
-      return this.parseNameRef();
+      const v = this.parseNameRef();
+      // 建構子/函式呼叫值（D3DXCOLOR(1, 0.157, 0, 1) 等）→ 參數 1-based 表
+      if (this.atOp('(')) {
+        this.next();
+        const args: LuaTable = {};
+        let i = 1;
+        if (!this.atOp(')')) {
+          for (;;) {
+            args[String(i++)] = this.parseValue();
+            if (this.atOp(',')) this.next();
+            else break;
+          }
+        }
+        this.expectOp(')', ')');
+        return args;
+      }
+      return v;
     }
     throw new LuaParseError(`不支援的值 ${t.text}`, t.line);
   }

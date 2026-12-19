@@ -10,7 +10,7 @@ import {
   computeChangeStat,
   type BuffTemplet,
   type RelationSources,
-} from '../src/game/buff.js';
+} from '../src/progress/buff.js';
 
 function templet(over: Partial<BuffTemplet> = {}): BuffTemplet {
   return {

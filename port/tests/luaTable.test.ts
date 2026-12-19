@@ -132,7 +132,7 @@ test('a.b.c 點路徑賦值', () => {
 });
 
 test('不支援構文 → LuaParseError（fail-fast）', () => {
-  assert.throws(() => parseLuaTables('A = { b = foo() }'), LuaParseError);
+  assert.throws(() => parseLuaTables('A = 1 + foo'), LuaParseError); // 運算子需數值常數
   assert.throws(() => parseLuaTables('A = { 1, 2'), LuaParseError);
 });
 
@@ -192,4 +192,38 @@ test('真檔：狀態表結構（ESSI_* / INIT_* / 引用解析）', (t) => {
   const speech = sys.DUNGEON_SPEECH as LuaTable;
   assert.equal(speech['1'], 'STR_ID_4016');
   assert.equal(sys.UNIT_HEIGHT, 150);
+});
+
+test('頂層呼叫語句：obj:Method({...}) 同名累積1-based 陣列（skill/buff 條目形式）', () => {
+  const t = parseLuaTables(`
+    g_pSkillTree:AddSkillTemplet_LUA({
+      m_eID = 100,
+      m_wstrName = "初級腕力修練"
+    })
+    g_pSkillTree:AddSkillTemplet_LUA({ m_eID = 101 })
+    g_pBuffTempletManager:AddBuffTemplet_LUA({
+      IS_DEBUF = TRUE,
+      BUFF_TEMPLET_ID = BUFF_TEMPLET_ID.BTI_DEBUFF_SILENCE
+    })
+    g_pX.Foo({ 1, 2 })
+  `);
+  const skills = t.AddSkillTemplet_LUA as LuaTable;
+  assert.equal(Object.keys(skills).length, 2);
+  assert.equal((skills['1'] as LuaTable).m_eID, 100);
+  assert.equal((skills['1'] as LuaTable).m_wstrName, '初級腕力修練');
+  assert.equal((skills['2'] as LuaTable).m_eID, 101);
+  const buffs = t.AddBuffTemplet_LUA as LuaTable;
+  assert.equal((buffs['1'] as LuaTable).IS_DEBUF, true); // TRUE 大寫
+  assert.equal(
+    (buffs['1'] as LuaTable).BUFF_TEMPLET_ID,
+    'BUFF_TEMPLET_ID.BTI_DEBUFF_SILENCE', // 未解析全域 → 點路徑哨兵
+  );
+  // 點呼叫 g_pX.Foo({...}) 同型
+  const foo = t.Foo as LuaTable;
+  assert.equal((foo['1'] as LuaTable)['1'], 1);
+  // 呼叫鍵與既有賦值衝突 → 報錯
+  assert.throws(
+    () => parseLuaTables('AddBuffTemplet_LUA = {}\nX:AddBuffTemplet_LUA({})'),
+    LuaParseError,
+  );
 });

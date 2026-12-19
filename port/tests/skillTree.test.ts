@@ -15,7 +15,7 @@ import {
   type SkillTemplet,
   type SkillTreeTemplet,
   type SkillPowerRateCurve,
-} from '../src/game/skillTree.js';
+} from '../src/progress/skillTree.js';
 
 test('枚舉完整性（X2SkillTree.h:26/56/1546）', () => {
   assert.equal(Object.keys(ST).length, 14);

@@ -11,6 +11,8 @@ import { LineMap, LINE_TYPE } from './game/linemap.js';
 import { Player, emptyPlayerInput, ST_ATTACK_Z1, ST_ATTACK_Z2, type PlayerInput } from './game/player.js';
 import { USI, SCT, runEventProcess, type EventProcessRule } from './game/stateMachine.js';
 import { NpcAI, type AiSelf, type TargetCandidate } from './ai/npc.js';
+import { loadBuffTempletsFromLua } from './progress/buffData.js';
+import { loadSkillTempletsFromLua } from './progress/skillData.js';
 import { Dummy } from './game/dummy.js';
 import {
   buildCartoonPipelines, packCartoonUniform, boxMesh,
@@ -165,6 +167,7 @@ const STATE_NAME: Record<number, string> = {
 // ── NPC 主 AI producer 端（X2GUNPCAI —— physics/10 §3）──
 let aiNpc: NpcAI | null = null;
 let aiStatus = '-';
+let progStatus = '-';
 let aiDemoState = 0;
 let aiFaceRight = true;
 let aiWalkSpeed = 500; // ANU_WALK.PASSIVE_SPEED_X 缺檔備援
@@ -280,7 +283,8 @@ const loop = new FixedTimestepLoop({
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
       + `| npc=${npcStatus} lua=${luaStatus} `
-      + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus}`
+      + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus} `
+      + `| ${progStatus}`
       + (npc && npc.ksm.ac
         ? ` ${npc.setNames[npc.setIndex]}@${Math.floor(npc.ticks)}`
         : '');
@@ -462,6 +466,23 @@ async function initWebGPU(): Promise<(() => void) | null> {
     }
   } catch {
     aiStatus = 'err';
+  }
+
+  // ── progress 資料（physics/08–09：Enum 全域 enum 表 + Buff/Skill 條目真檔） ──
+  try {
+    const enumRes = await fetch('data/Enum.lua');
+    const buffRes = await fetch('data/BattleFieldBuffTemplet.lua');
+    const skillRes = await fetch('data/NewSkillTempletVer2.lua');
+    if (enumRes.ok && buffRes.ok && skillRes.ok) {
+      const enums = parseLuaTables(await enumRes.text());
+      const buffs = loadBuffTempletsFromLua(await buffRes.text(), enums);
+      const { templts, trees } = loadSkillTempletsFromLua(await skillRes.text(), enums);
+      progStatus = `buff=${buffs.length} skill=${templts.length}/${trees.length}`;
+    } else {
+      progStatus = 'missing';
+    }
+  } catch {
+    progStatus = 'err';
   }
 
   // 字元 atlas（doc05 §3：預烘焙字型 atlas；cell0=白 → 純色粒子不變）

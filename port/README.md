@@ -15,8 +15,8 @@
 | physics/04 狀態機（StateParam/USI/StateChange/連段鏈） | `src/game/stateMachine.ts` | ✅ 遷移與回調核心 |
 | physics/06 傷害管線（防禦率/乘算鏈/爆擊背擊/HitGap） | `src/combat/damage.ts` | ✅ 公式與計時器核心 |
 | physics/07 攻擊與連段（判定窗/EVENT_PROCESS_TIME/Elsword 門檻/技能鍵） | `src/combat/combo.ts` | ✅ 輸入窗與接段核心 |
-| physics/08 Buff 系統（BBT/BFT 枚舉、疊加語意、每幀迭代） | `src/game/buff.ts` | ✅ Templet 與容器核心 |
-| physics/09 技能樹（ST/ASUT/SA 142 枚舉、UserSkillTree、MP/冷卻/PowerRate） | `src/game/skillTree.ts` | ✅ 存取與進度核心 |
+| physics/08 Buff 系統（BBT/BFT 枚舉、疊加語意、每幀迭代） | `src/progress/buff.ts` | ✅ Templet 與容器核心 |
+| physics/09 技能樹（ST/ASUT/SA 142 枚舉、UserSkillTree、MP/冷卻/PowerRate） | `src/progress/skillTree.ts` | ✅ 存取與進度核心 |
 | physics/02 PhysicProcess（十五步核心/水域/重力旗標/TIME_SPEED/速度鏈） | `src/game/physic.ts` | ✅ 移動物理核心 |
 | physics/05 碰撞（CT 原語/兩集合/三層掃描/格擋/DamageData） | `src/combat/collision.ts` | ✅ 幾何與接線核心 |
 | **整合 demo**：可玩角色（十模組接線） | `src/game/player.ts` + `src/main.ts` | ✅ 走/跳/衝刺/連段可玩 |
@@ -32,7 +32,7 @@
 | assets/04 §6 蒙皮網格 demo（KAC 採樣→層級→palette→CPU 蒙皮→卡通雙 pass） | `src/anim/animEval.ts` + `main.ts` | ✅ 真檔 147 測（palette≈I/bbox） |
 | physics/04 狀態機 SCT_AI_* 訊息（enum/雙通道/EventProcess 規則求值/CT 表載入） | `src/game/stateMachine.ts` | ✅ 真檔 ANU 8 規則 |
 | physics/05–07 碰撞/傷害/連段（UnitToUnit §13 主迭代整合） | `src/combat/*` | ✅ 三模組 + 主迭代 |
-| physics/08–09 Buff/技能樹 | `src/progress/*` | ⬜ 路線 |
+| physics/08–09 Buff/技能樹（Enum.lua 哨兵 + Buff/Skill 真檔載入器） | `src/progress/*` | ✅ 兩模組 + 載入器 |
 | physics/10 §3 NPC AI（GUNPCAI 主循環：INIT_AI/targeting/moving/隨機跳） | `src/ai/npc.ts` | ✅ 真檔 ANU + 端到端 |
 | rendering/01–06 卡通管線（0 pixel shader、19 techniques） | `src/render/*` | ⬜ 路線（最大塊） |
 | rendering/07 背景載入 | `src/core/loadQueue.ts` | ⬜ 路線 |

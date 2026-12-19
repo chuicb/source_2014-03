@@ -155,8 +155,10 @@ export interface BuffBehavior {
 
 export interface BuffFinalizer {
   type: FinalizerType;
-  /** BFT_TIME 秒數；BFT_HIT_COUNT/HITTED_COUNT 次數 */
+  /** BFT_TIME 秒數；BFT_HIT_COUNT/HITTED_COUNT 次數（BattleField 檔內無此 key → undefined） */
   threshold?: number;
+  /** BUFF_DURATION_TIME_TYPE（X2BuffFinalizerTemplet.cpp:141 只讀此；時長另由呼叫端 Set） */
+  durationTimeType?: number;
 }
 
 export interface BuffTemplet {
@@ -386,3 +388,4 @@ export class BuffContainer {
     return this.instances.some((i) => i.templet.buffTempletId === buffTempletId);
   }
 }
+
