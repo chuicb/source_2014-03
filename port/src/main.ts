@@ -15,6 +15,8 @@ import {
   buildCartoonPipelines, packCartoonUniform, boxMesh,
 } from './render/cartoon.js';
 import { defaultRenderParam, CTT, type RenderParam } from './render/renderTypes.js';
+import { parseKsm, meshIndices, type KsmFile } from './anim/ksm.js';
+import { skinFrame, setDuration } from './anim/animEval.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
 import { PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue } from './render/picchar.js';
 import {
@@ -87,6 +89,28 @@ uiMgr.addDlg(uiDlg);
 // 按鈕標籤（rendering/05 FontArticle 隊列 → 合批字形）
 const uiTexts = new FontArticleQueue();
 uiTexts.push2DText('RESET HP', { pos: [1044, 650, 0], color: [1, 1, 1, 1] });
+
+// ── NPC 蒙皮網格狀態（assets/04 §6：真 KSM → CPU 蒙皮 → 卡通管線） ──
+interface NpcSubset {
+  start: number;
+  count: number;
+  color: [number, number, number, number];
+}
+interface NpcRig {
+  ksm: KsmFile;
+  setNames: string[];
+  setIndex: number;
+  ticks: number;
+  vBuf: GPUBuffer;
+  iBuf: GPUBuffer;
+  idxFormat: 'uint16' | 'uint32';
+  subsets: NpcSubset[];
+  totalVerts: number;
+  scale: number;
+  offset: [number, number, number];
+}
+let npc: NpcRig | null = null;
+let npcStatus = 'loading';
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
 // ── 鍵盤（pure/one 邊沿） ──
@@ -96,6 +120,14 @@ window.addEventListener('keydown', (e) => {
   if (!keys.has(e.code)) oneFrame.add(e.code);
   keys.add(e.code);
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyX', 'KeyZ'].includes(e.code)) e.preventDefault();
+  // 數字鍵 1-9 切換 NPC 動畫集（ANU.lua WAIT_ANIMATION_SET_NAME 同型）
+  if (e.code.startsWith('Digit') && npc) {
+    const n = Number(e.code.slice(5)) - 1;
+    if (n >= 0 && n < npc.setNames.length) {
+      npc.setIndex = n;
+      npc.ticks = 0;
+    }
+  }
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
 
@@ -157,6 +189,12 @@ const loop = new FixedTimestepLoop({
     devMgr.pumpBackground(); // §7.1 HIGH→LOW 消化 + 512KB 片預算讓位
     uiMgr.onFrameMove(1 / 60); // SetPos 補間 + 控制項（含按鈕 Point 補間）
     uiTexts.onFrameMove(1 / 60);
+    if (npc && npc.ksm.ac && npc.ksm.ac.sets.length > 0) {
+      const set = npc.ksm.ac.sets[npc.setIndex];
+      const dur = setDuration(set);
+      // LOOP（playback=0）：ticks 依 tps 推進取模
+      npc.ticks = dur > 0 ? (npc.ticks + set.ticksPerSecond / 60) % dur : 0;
+    }
     player.prevPureLeft = input.pureLeft;
     player.prevPureRight = input.pureRight;
     oneFrame.clear();
@@ -176,7 +214,11 @@ const loop = new FixedTimestepLoop({
       + `combo=${player.comboHits} line=${player.lineIndex} `
       + `| dummyHP=${dummy.hp.toFixed(0)}/${dummy.maxHp} hits=${dummy.hitCount} lastDmg=${dummy.lastDamage.toFixed(0)} `
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
-      + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending}`;
+      + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
+      + `| npc=${npcStatus}`
+      + (npc && npc.ksm.ac
+        ? ` ${npc.setNames[npc.setIndex]}@${Math.floor(npc.ticks)}`
+        : '');
   },
 });
 
@@ -239,6 +281,86 @@ async function initWebGPU(): Promise<(() => void) | null> {
   });
   const idxSrc = boxMesh(0, 0, 0, 1, 1, 1).indices;
   device.queue.writeBuffer(unitIdx, 0, idxSrc.buffer as ArrayBuffer, idxSrc.byteOffset, idxSrc.byteLength);
+
+  // ── NPC 蒙皮網格（assets/04 §6：fetch 真 KSM → FVF 頂點 + attribute 分組） ──
+  try {
+    const res = await fetch('motion/Motion_NPC_RUBEN_ANNE.x');
+    if (res.ok) {
+      const ksm = parseKsm(new Uint8Array(await res.arrayBuffer()));
+      const sets = ksm.ac?.sets ?? [];
+      if (sets.length > 0) {
+        const setNames = sets.map((x) => x.name ?? '?');
+        // 每 mesh × attribute（material index）配色（doc §5：Body/HairHand/face 分區）
+        const meshColors: [number, number, number, number][][] = [
+          [[0.30, 0.42, 0.72, 1], [0.55, 0.40, 0.30, 1], [0.92, 0.76, 0.64, 1]],
+          [[0.78, 0.80, 0.88, 1]], // Ann_Weapon
+          [[0.18, 0.18, 0.22, 1]], // AttackBox dummy
+        ];
+        let totalVerts = 0;
+        for (const m of ksm.meshes) totalVerts += m.numVertices;
+        const idx: number[] = [];
+        const subsets: NpcSubset[] = [];
+        let vertBase = 0;
+        ksm.meshes.forEach((m, mi) => {
+          const indices = meshIndices(m);
+          const attrs = m.attributes;
+          const colorOf = (a: number): [number, number, number, number] => {
+            const list = meshColors[mi] ?? [[0.6, 0.6, 0.6, 1]];
+            return list[Math.min(a, list.length - 1)];
+          };
+          let runStart = -1;
+          let runAttr = -1;
+          const flush = (endEl: number): void => {
+            if (runStart >= 0) {
+              subsets.push({ start: runStart, count: endEl - runStart, color: colorOf(runAttr) });
+            }
+          };
+          for (let f = 0; f < m.numFaces; f++) {
+            const a = attrs && f < attrs.length ? attrs[f] : 0;
+            if (a !== runAttr) {
+              flush(idx.length);
+              runStart = idx.length;
+              runAttr = a;
+            }
+            for (let k = 0; k < 3; k++) idx.push(indices[f * 3 + k] + vertBase);
+          }
+          flush(idx.length);
+          vertBase += m.numVertices;
+        });
+        const idx32 = ksm.meshes.some((m) => m.indexIs32);
+        const vBuf = device.createBuffer({
+          size: Math.max(24, totalVerts * 6 * 4),
+          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        });
+        const iBuf = device.createBuffer({
+          size: Math.max(6, idx.length * (idx32 ? 4 : 2)),
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        });
+        const idxArr = idx32 ? Uint32Array.from(idx) : Uint16Array.from(idx);
+        device.queue.writeBuffer(iBuf, 0, idxArr.buffer as ArrayBuffer);
+        npc = {
+          ksm,
+          setNames,
+          setIndex: 0,
+          ticks: 0,
+          vBuf,
+          iBuf,
+          idxFormat: idx32 ? 'uint32' : 'uint16',
+          subsets,
+          totalVerts,
+          scale: 0.55,
+          offset: [-250, 0, 60],
+        };
+        npcStatus = `${totalVerts}v/${subsets.length}sub/${setNames.length}sets`;
+      } else {
+        npcStatus = 'no sets';
+      }
+    } else {
+      npcStatus = 'missing';
+    }
+  } catch {
+    npcStatus = 'missing';
+  }
 
   // 字元 atlas（doc05 §3：預烘焙字型 atlas；cell0=白 → 純色粒子不變）
   const atlasCanvas = document.createElement('canvas');
@@ -383,6 +505,41 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     // 動畫 root 擺動（rendering/02 MotionOffset 語意，×4 放大可視）
     drawUnit(player.pos.x, player.pos.y + player.animOffsetY * 4, player.pos.z, playerParam, 0);
     drawUnit(dummy.pos.x, dummy.pos.y, dummy.pos.z, dummyParam, dummy.hitFlash);
+
+    // ②b NPC 蒙皮網格（assets/04 §6：KAC 採樣 → palette → CPU 蒙皮 → 卡通雙 pass）
+    if (npc && npc.ksm.ac && npc.ksm.ac.sets.length > 0) {
+      const set = npc.ksm.ac.sets[npc.setIndex];
+      const skinned = skinFrame(npc.ksm, set, npc.ticks);
+      const combined = new Float32Array(npc.totalVerts * 6);
+      let base = 0;
+      for (const mm of skinned.meshes) {
+        for (let v = 0; v < mm.numVerts; v++) {
+          const d = (base + v) * 6;
+          combined[d] = mm.verts[v * 6] * npc.scale + npc.offset[0];
+          combined[d + 1] = mm.verts[v * 6 + 1] * npc.scale + npc.offset[1];
+          combined[d + 2] = mm.verts[v * 6 + 2] * npc.scale + npc.offset[2];
+          combined[d + 3] = mm.verts[v * 6 + 3];
+          combined[d + 4] = mm.verts[v * 6 + 4];
+          combined[d + 5] = mm.verts[v * 6 + 5];
+        }
+        base += mm.numVerts;
+      }
+      device.queue.writeBuffer(npc.vBuf, 0, combined.buffer as ArrayBuffer);
+      pass.setBindGroup(0, cartoon.bindGroup);
+      pass.setVertexBuffer(0, npc.vBuf);
+      pass.setIndexBuffer(npc.iBuf, npc.idxFormat);
+      const npcStaging = new ArrayBuffer(112);
+      for (const sub of npc.subsets) {
+        const p: RenderParam = { ...defaultRenderParam(), color: sub.color };
+        packCartoonUniform(npcStaging, viewProj, p);
+        device.queue.writeBuffer(cartoon.uniformBuf, 0, npcStaging);
+        pass.setPipeline(cartoon.main);
+        pass.drawIndexed(sub.count, sub.start);
+        // p1 黑邊（反面外殼）
+        pass.setPipeline(cartoon.outline);
+        pass.drawIndexed(sub.count, sub.start);
+      }
+    }
 
     // ③ 粒子（側視 XY 平面 quad；textureID → atlas cell UV，doc05 §2.2）
     const pv: number[] = [];

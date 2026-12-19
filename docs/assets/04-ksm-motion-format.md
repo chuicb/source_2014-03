@@ -119,6 +119,12 @@ mesh[67] (空名)        V=9   F=8    → 攻擊盒 dummy（frame bound>0）
 | mesh 按部位分片 | 服裝換裝 = 換 mesh 子集的貼圖/幾何（對應 data015+ 部件 KOM） |
 | AttackBox frames | 骨骼掛點 → 對應 physics 06 的傷害判定框 |
 
+**已兌現（2026-12）**：`port/src/anim/animEval.ts` —— D3DX row-vector 慣例的
+`sampleSetLocals`（關鍵幀 lerp/nlerp）→ `evaluateWorld`（local×parentWorld）→
+`computePalette`（offsetMatrix×world）→ `skinFrame`（per-bone Σ w·(v×M)）；
+真檔 Motion_NPC_RUBEN_ANNE.x 驗證：靜止幀 palette≈I（maxErr<1e-2）、55 幀 bbox 合理，
+demo（`port/src/main.ts`，數字鍵 1-5 切換 Wait01/Bye/Talk/Wait02/Wait03）。
+
 ## 7. TODO
 
 - [x] `KACCompressedAnimationSet`（type=1）格式 —— writer/reader 均在 repo，見 §8.1。
