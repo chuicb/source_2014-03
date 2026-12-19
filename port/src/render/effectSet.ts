@@ -25,7 +25,7 @@
 //                             LIMIT_DISTANCE -1 :2346 → >0 才平方)
 //   X2Lib/X2EffectSet.cpp:2401  CAMERA_SHAKEn 迴圈（順序同上）
 //   X2Lib/X2EffectSet.cpp:2405  SHAKE_TYPE（DECT_INVALID 預設 → :2406 跳過）
-//   X2Lib/X2EffectSet.cpp:2409-2450  START_TIME 0、LIMIT_DISTANCE 0 :2413
+//   X2Lib/X2EffectSet.cpp:2409-2450  START_TIME 0、LIMIT_DISTANCE 缺省→sq=640,000(h:149) :2413
 //                             （EFFECTSET_CAMERASHAKE_DISTANCE_IGNORE：
 //                             IGNORE_DISTANCE(-1) → sq=-1 :2415-2416；
 //                             0≠d → sq=d²）、ONE_DIR_SPEED :2424、
@@ -80,6 +80,9 @@ export type EffectSetShakeType = (typeof SHAKE_TYPES)[number];
 
 /** IGNORE_DISTANCE（X2Define.h:34 = -1） */
 export const IGNORE_DISTANCE = -1;
+/** X2Define.h:31-32 — LIMIT_DISTANCE=800 → LIMIT_DISTANCE_SQ；shake 無 LIMIT 時 sq 預設 */
+export const LIMIT_DISTANCE = 800;
+export const LIMIT_DISTANCE_SQ = LIMIT_DISTANCE * LIMIT_DISTANCE;
 
 // ===== Lua 值模型 =====
 
@@ -135,7 +138,7 @@ export interface EffectSetCameraShake {
   shakeType: EffectSetShakeType;
   startTime: number; // :2409 0
   limitDistance: number; // :2413 0（可為 IGNORE_DISTANCE）
-  /** :2415-2422 IGNORE→-1、0≠d→d²、否則 0 */
+  /** :2415-2422 IGNORE→-1、0≠d→d²、否則 ctor LIMIT_DISTANCE_SQ=640,000（h:149） */
   limitDistanceSq: number;
   oneDirSpeed: number; // :2424 0
   oneDirAccel: number; // :2425 0
@@ -454,15 +457,19 @@ function mapEffect(raw: RawTable): EffectSetEffect {
     boneTraceTargetMesh: getBool(raw, 'BONE_TRACE_TARGET_MESH', false),
     traceUserTargetForce: getBool(raw, 'TRACE_USER_TARGET_FORCE', false),
     limitDistance,
-    // :2347-2350 d>0 → d²，否則 0（初值）
-    limitDistanceSq: limitDistance > 0 ? limitDistance * limitDistance : 0,
+    // :2347-2350（MODIFY_CREATE_EFFECT_SET_LIMIT_DISTANCE 活 Always.h:1263）：
+    // d>0 → d²；否則 sq 保持 EffectData ctor 預設 **-1**（h:322，spawn 檢查 >0 才擋）
+    limitDistanceSq: limitDistance > 0 ? limitDistance * limitDistance : -1,
     extra: extrasOf(raw, EFFECT_KEYS),
   };
 }
 
 function mapCameraShake(raw: RawTable): EffectSetCameraShake {
-  const limitDistance = getNumOrIdent(raw, 'LIMIT_DISTANCE', 0); // :2413
-  let limitDistanceSq = 0;
+  const limitDistance = getNumOrIdent(raw, 'LIMIT_DISTANCE', 0); // :2413（IGNORE ident → -1）
+  // :2414-2422（EFFECTSET_CAMERASHAKE_DISTANCE_IGNORE 活 Always.h:1189）：
+  // IGNORE(-1) → sq=IGNORE；0≠d → d²；缺省/0 → 不寫 → 保持 CameraShakeData ctor
+  // 預設 LIMIT_DISTANCE_SQ = 800² = 640,000（h:149 + X2Define.h:31-32）
+  let limitDistanceSq = LIMIT_DISTANCE_SQ;
   if (limitDistance === IGNORE_DISTANCE) {
     limitDistanceSq = IGNORE_DISTANCE; // :2415-2416
   } else if (limitDistance !== 0) {

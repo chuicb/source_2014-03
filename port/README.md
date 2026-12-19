@@ -29,6 +29,7 @@
 | rendering/03 §7 XMeshPlayer instance 生命週期（INSTANCE_STATE、PlayProcess 三型生命+crash、RunEvent 觸發排程 anim/global 不對稱條款照抄、½gdt² 積分+着地彈性） | `src/render/xmeshInstance.ts` | ✅ 狀態/動畫時鐘/觸發排程 + 真檔壓力（事件套用=第三階段） |
 | rendering/03 §7 XMeshPlayer 事件套用層（20× CXMeshEvent_*→屬性袋：fade 三段/VELOCITY flush+half-ratio/POSITION gap/CRASH 冷卻/final effTime、LOCAL_ROTATE→rotateLocal、dirSpeed+黑洞集成） | `src/render/xmeshInstance.ts` | ✅ 20 類全套用 + 真檔 Aisha/Arrow 整合 |
 | rendering/03 §10.5 EffectSet 編排層（AddEffectSetTemplet_LUA 全讀取契約：2,923 templet/17,370 effect/1,328 shake 解析、空名/重名先進先贏、ET/DECT_INVALID 跳過、缺號即斷、C++ 預設欄位、IGNORE_DISTANCE→sq=-1、SERV_ 鍵落 extra；KL bytecode→反編譯明文 3.5MB） | `src/render/effectSet.ts` | ✅ 真檔普查與 regex 基準對拍（播放排程=後續） |
+| rendering/03 §10 + X2EffectSet.cpp 播放排程（PlayEffectSet → EffectSetInstance 四相幀迴圈 Create/Delete/Update/CameraShake、ESTT_ANIM/CUSTOM 時間門與 coercion、START_WHEN_TRACE_TARGET_DEAD、LIMIT_DISTANCE、powerRate 決議、位置/縮放/旋轉合成 (GetEffectPosition/Scale/Rotation+offset)、DELETE_SHAKE_COUNT 翻轉計數、lifeTime/存活聚合、shake 9 型派發+距離門(640k/IGNORE)、GetZVector；注入 UnitView/EffectSink/CameraSink） | `src/render/effectSetPlayer.ts` | ✅ 真檔 2,923 set 一幀 17,370 spawn 對拍（排程=⑨） |
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |

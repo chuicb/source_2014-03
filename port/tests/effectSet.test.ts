@@ -24,6 +24,7 @@ import {
   EFFECT_SET_TIMER_TYPES,
   SHAKE_TYPES,
   IGNORE_DISTANCE,
+  LIMIT_DISTANCE_SQ,
 } from '../src/render/effectSet.js';
 
 const REAL_FILE = 'public/data/effectset/EffectSet.decompiled.lua';
@@ -70,6 +71,8 @@ describe('effectSet：C++ 引證行號（grep 實測）', () => {
     cite(83, /enum EFFECT_SET_TIMER_TYPE/, hLines);
     cite(91, /struct CameraShakeData/, hLines);
     cite(8, /enum SHAKE_TYPE/, camLines);
+    cite(31, /#define\s+LIMIT_DISTANCE\s+800/, defineLines);
+    cite(32, /#define\s+LIMIT_DISTANCE_SQ\s+LIMIT_DISTANCE \* LIMIT_DISTANCE/, defineLines);
     cite(34, /#define IGNORE_DISTANCE\s+-1/, defineLines);
     assert.match(alwaysLines[1846], /#define RIDING_SYSTEM/, 'Always.h:1847');
     // 枚舉列形（h:69-80 十值 / h:83-86 兩值 / KTDGCamera 十值）
@@ -125,7 +128,7 @@ g_pEffectSet:AddEffectSetTemplet_LUA({
     assert.equal(e.applyUnitRotation, true);
     assert.equal(e.applyInstanceScale, true);
     assert.equal(e.limitDistance, -1);
-    assert.equal(e.limitDistanceSq, 0);
+    assert.equal(e.limitDistanceSq, -1, 'EffectData ctor h:322 → spawn 檢查 >0 才擋');
     assert.deepEqual(e.extra, {});
 
     const s = t.cameraShakes[0];
@@ -150,7 +153,9 @@ g_pEffectSet:AddEffectSetTemplet_LUA({
     assert.equal(t.deleteShakeCount, -1, ':2222');
     assert.equal(t.cameraShakes[0].twoDirTimeGap, 0.05, ':2428');
     assert.equal(t.cameraShakes[0].startTime, 0, ':2409');
-    assert.equal(t.cameraShakes[0].limitDistanceSq, 0, '缺省 → 0');
+    assert.equal(
+      t.cameraShakes[0].limitDistanceSq, LIMIT_DISTANCE_SQ,
+      '缺省 → ctor LIMIT_DISTANCE_SQ=640,000（h:149）');
     assert.equal(t.effects[0].startTime, 0, ':2246');
   });
 });
@@ -293,14 +298,16 @@ describe('effectSet：真檔整合（decompiled 3.5MB；skip-if-missing）', () 
     const ign = shakes.filter((s) => s.limitDistance === IGNORE_DISTANCE);
     assert.equal(ign.length, 12, 'IGNORE_DISTANCE 全在 shake（effect 0）');
     for (const s of ign) assert.equal(s.limitDistanceSq, IGNORE_DISTANCE, ':2415');
-    const sqPos = shakes.filter((s) => s.limitDistanceSq > 0);
-    assert.equal(sqPos.length, 17, '非零非 ignore → d²');
-    for (const s of sqPos) {
+    const sqExplicit = shakes.filter(
+      (s) => s.limitDistance > 0 && s.limitDistanceSq > 0);
+    assert.equal(sqExplicit.length, 17, '顯式 d → d²');
+    for (const s of sqExplicit) {
       assert.equal(s.limitDistanceSq, s.limitDistance * s.limitDistance);
     }
     assert.equal(
-      shakes.filter((s) => s.limitDistanceSq === 0).length,
+      shakes.filter((s) => s.limitDistanceSq === LIMIT_DISTANCE_SQ).length,
       1328 - 12 - 17,
+      '缺省 → 640,000（800² 內才搖）',
     );
   });
 
