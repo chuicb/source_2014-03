@@ -34,6 +34,8 @@ import {
   type XFileData, type XMeshData, type XMaterial, type XFrameNode,
   type XAnimation, type XKeyTrack, type XSkinWeight,
 } from './xfile.js';
+import { KSM_MAGIC } from '../anim/ksm.js';
+import { parseKsmXFile } from './ksmX.js';
 
 // ---------------------------------------------------------------- 解壓
 const BZIP_MAGIC = 'xof 0303bzip';
@@ -519,15 +521,23 @@ export function parseBinaryX(stream: Uint8Array): XFileData {
  * 其餘（xof 0303txt）→ 文字 parser（ASCII ⊂ utf8） */
 export function parseXFileBytes(bytes: Uint8Array): XFileData {
   if (bytes.length >= 12 && asciiAt(bytes, 0, 12) === BZIP_MAGIC) {
-    return parseBinaryX(decompressBzipX(bytes));
+    const data = decompressBzipX(bytes);
+    // bzip 外層內也可能直接是 KSM（防御性；實測 82 檔皆 raw 'KSM '）
+    if (data.length >= 4 && asciiAt(data, 0, 4) === KSM_MAGIC) {
+      return parseKsmXFile(data);
+    }
+    return parseBinaryX(data);
+  }
+  // D 類 Part B：KSM 魔數檔（82 檔）→ 橋接 XFileData（蒙皮+KAC 動畫）
+  if (bytes.length >= 4 && asciiAt(bytes, 0, 4) === KSM_MAGIC) {
+    return parseKsmXFile(bytes);
   }
   if (bytes.length >= 16 && asciiAt(bytes, 0, 12) === BIN_MAGIC) {
     return parseBinaryX(bytes.subarray(16));
   }
-  // 非 xof 頭（KSM 魔數 82 檔等）→ 明確失敗走 xMeshFailed HUD，
-  // 勿餵 lexX 造成「靜默空資產」
+  // 非 xof 頭 → 明確失敗走 xMeshFailed HUD，勿餵 lexX 造成「靜默空資產」
   if (bytes.length < 4 || asciiAt(bytes, 0, 4) !== 'xof ') {
-    throw new Error('xfile: unknown header (KSM 魔數檔 → 蒙皮路由留待)');
+    throw new Error('xfile: unknown header');
   }
   // 文字檔（xof 0303txt …）為純 ASCII → utf8 解碼等價 latin1
   let s = '';

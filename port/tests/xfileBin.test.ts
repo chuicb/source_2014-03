@@ -128,9 +128,10 @@ test('census: 全部 bzip .X 可解析（1,173 檔；已知損壞 1 → 容錯�
   assert.ok(txt >= 8, `txt=${txt}`);
 });
 
-test('parseXFileBytes: 非 xof 頭（KSM 魔數）明確 throw（走 xMeshFailed HUD）', () => {
-  const ksm = new TextEncoder().encode('KSM \x00\x02\x00\x00rest-of-file');
-  assert.throws(() => parseXFileBytes(ksm), /unknown header/);
+test('parseXFileBytes: 非 xof 非 KSM 頭明確 throw（走 xMeshFailed HUD）', () => {
+  // Part B 後：'KSM ' 已路由 ksmX（真檔由 ksmX.test 覆蓋）；此處驗垃圾頭
+  const garbage = new TextEncoder().encode('ZZZZ\x00\x02\x00\x00rest-of-file');
+  assert.throws(() => parseXFileBytes(garbage), /unknown header/);
 });
 
 test('parseBinaryX: 合成二進位流（NAME/OPEN/CLOSE 最小樹）', () => {
