@@ -141,7 +141,8 @@ export interface PostEffectOptions {
 
 /**
  * CKTDGPostEffect 狀態機移植（建構/Begin/End/RenderPost 守門邏輯直譯；
- * D3D 呼叫改為回傳決策 —— 真 GPU 接線見檔頭「demo 接線留後續」）。
+ * D3D 呼叫改為回傳決策 —— **⑬-C GPU 接線已落 main.ts**：scene RT+depth、
+ * post chain、Delete/O 鍵，見檔頭）。
  */
 export class PostEffect {
   /** m_bEnable（cpp:30，預設 false） */

@@ -1,9 +1,10 @@
 # WebGPU 移植專案（port/）
 
 > 目標：以 `docs/` 的精讀文檔為規格，將 Elsword 2014-03 客戶端核心子系統
-> 重寫為 TypeScript + WebGPU。**路線圖 32 列全數完成**：純邏輯核心跑
-> `node --test`（212+ 用例，含 WGSL 離線解析閘），渲染為完整卡通管線
-> （19 techniques / cel+外框雙 pass / 真檔 KOM·KSM·lua 資料背景載入）。
+> 重寫為 TypeScript + WebGPU。**路線圖全數完成**：純邏輯核心跑
+> `node --test`（347 用例，含 WGSL 離線解析閘），渲染為完整卡通管線
+> （19 techniques / cel+外框雙 pass / 真檔 KOM·KSM·lua 資料背景載入
+> ＋粒子貼圖 atlas ＋ PostEffect depth/RT demo 接線）。
 
 ## docs §6 對應 → 模組路線圖
 
@@ -31,10 +32,12 @@
 | rendering/03 §10.5 EffectSet 編排層（AddEffectSetTemplet_LUA 全讀取契約：2,923 templet/17,370 effect/1,328 shake 解析、空名/重名先進先贏、ET/DECT_INVALID 跳過、缺號即斷、C++ 預設欄位、IGNORE_DISTANCE→sq=-1、SERV_ 鍵落 extra；KL bytecode→反編譯明文 3.5MB） | `src/render/effectSet.ts` | ✅ 真檔普查與 regex 基準對拍（播放排程=後續） |
 | rendering/03 §10 + X2EffectSet.cpp 播放排程（PlayEffectSet → EffectSetInstance 四相幀迴圈 Create/Delete/Update/CameraShake、ESTT_ANIM/CUSTOM 時間門與 coercion、START_WHEN_TRACE_TARGET_DEAD、LIMIT_DISTANCE、powerRate 決議、位置/縮放/旋轉合成 (GetEffectPosition/Scale/Rotation+offset)、DELETE_SHAKE_COUNT 翻轉計數、lifeTime/存活聚合、shake 9 型派發+距離門(640k/IGNORE)、GetZVector；注入 UnitView/EffectSink/CameraSink） | `src/render/effectSetPlayer.ts` | ✅ 真檔 2,923 set 一幀 17,370 spawn 對拍（排程=⑨） |
 | rendering/03 §10.1 特種事件 + runtime 補完（**16 事件全**：EVENT_TYPE_MAP+值分派 9 特類、SCALE 乘/part-final 捕捉、CRASH 閘+事件窗、BLACKHOLE/RESETCRASH 直設、TEXUV XY、STRETCH；**age 死亡** h:337 不再 eventTimer、dirSpeed/blackHoleSpeed 位移、序列 latency/trace gap/seq-velocity 軸旋轉、UseLand 貼地反彈、emitRadius 洞盒；粒子屬性 useLand214/trace64/blackHolePos/mesh/particleType 落值） | `src/render/particle.ts` + `particleScript.ts` | ✅ 331 tests + 真檔 UseLand 序列模擬不穿地 |
+| rendering/03 §10.x DamageEffect + EffectSet demo 接線（⑪-A：lexDamageLua/parse 3,117 defs 先進先贏＋匿名裸表/嵌套表跳過、DamageEffectSystem 迴圈 spawn/TIME/CAMERA/CREATE/DIE 遞迴 depth≤3、GameEffectSink 路由 particle index+stamp/mesh/damage、XMeshSystem 池、TrackingCamera shake 9 型、main.ts ES_DEMO_LIST 四件套輪播+HUD） | `src/render/damageEffect.ts` + `effectSetSink.ts` + `core/camera.ts` | ✅（⑪-A） |
+| rendering/05 §3 粒子貼圖 atlas（⑫-B：KOM→DDS 解 uncompressed/DXT1/DXT5 → 512 band PNG+atlas.json、cellRect id≥256、TEXTURE 事件名→id、atlas 先於粒子腳本 FIFO 載入） | `tools/build_particle_atlas.py` + `src/render/picchar.ts` + `particleScript.ts` | ✅ 四 demo 貼圖（⑫-B） |
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |
-| rendering/06 §4 後處理（CKTDGPostEffect 五 technique：透傳/Depth/13-tap 高斯/DOF depth-lerp/Filter01） | `src/render/postEffect.ts` + `postEffectShader.ts` | ✅ 真 fx 權重逐字 + WGSL 閘 + 狀態機（demo depth/RT 接線留後續） |
+| rendering/06 §4 後處理（CKTDGPostEffect 五 technique：透傳/Depth/13-tap 高斯/DOF depth-lerp/Filter01）＋⑬ depth/RT demo 接線（場景 RT=viewport×texScale + depth24plus 前置 → post chain → swapchain；Delete=enable/O=technique 循環；depth 取樣 non-filtering depthSamp） | `src/render/postEffect.ts` + `postEffectShader.ts` + `main.ts` | ✅ 真 fx 權重逐字 + WGSL 閘 + 狀態機 + demo 接線（⑬-C） |
 | assets/01 KOM V0.3 解析/提取（header/XML/algo0+2 XORCRCDecrypt/adler 驗證） | `src/core/kom.ts` | ✅ 真實檔 89/89 + 2/2 |
 | assets/04 KSM/KAC 動作模型（frame 樹/mesh/蒙皮/KAC keyframed unpack） | `src/anim/ksm.ts` | ✅ 真實檔 266 動畫全 unpack |
 | assets/04 §6 蒙皮網格 demo（KAC 採樣→層級→palette→CPU 蒙皮→卡通雙 pass） | `src/anim/animEval.ts` + `main.ts` | ✅ 真檔 147 測（palette≈I/bbox） |
