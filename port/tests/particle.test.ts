@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   MinMax,
   MinMaxVec3,
@@ -8,9 +9,11 @@ import {
   makeParticle,
   particleFrameMove,
   runEvent,
+  rotYawPitchRoll,
   type ParticleEvent,
   type ParticleState,
 } from '../src/render/particle.js';
+import { parseParticleScript } from '../src/render/particleScript.js';
 
 const seq = (vals: number[]) => {
   let i = 0;
@@ -193,4 +196,292 @@ test('Color fade 插值（§10.1 標準 fade）', () => {
   assert.equal(runEvent(e, p, 0.25, () => 0), true);
   assert.ok(Math.abs(p.color[0] - 1 / 3) < 1e-9, `r=${p.color[0]}`);
   assert.ok(Math.abs(p.color[2] - (1 + (0 - 1) * (1 / 3))) < 1e-9, `b=${p.color[2]}`);
+});
+
+// ---------------------------------------------------------------------------
+// ⑩ 特種事件 + runtime 補完（docs §10.1 數值表 / cpp 16 事件 OnFrameMove）
+// ---------------------------------------------------------------------------
+
+test('⑩ SCALE：非 fade 乘、fade part-final 捕捉（cpp:1908-1960）', () => {
+  // 非 fade：size ×= random（非覆寫）
+  const e: ParticleEvent = {
+    type: 'ET_SCALE', time: { min: 0.3, max: 0.3 }, fade: false,
+    final: [2, 3, 1],
+  };
+  const p = makeParticle([0, 0, 0], 1, 0);
+  p.size = [10, 20, 1];
+  p.eventTimerOld = 0.2;
+  p.eventTimer = 0.35;
+  assert.equal(runEvent(e, p, 0.1, () => 0), true);
+  assert.deepEqual(p.size, [20, 60, 1]);
+  // fade：① 捕 final（live 不動）→ ③ lerp 向 final → ② 定值
+  const ef: ParticleEvent = {
+    type: 'ET_SCALE', time: { min: 0.2, max: 0.6 }, fade: true,
+    final: [4, 4, 1],
+  };
+  const q = makeParticle([0, 0, 0], 2, 0);
+  q.size = [10, 10, 1];
+  q.eventTimerOld = 0.15;
+  q.eventTimer = 0.25;
+  assert.equal(runEvent(ef, q, 0.1, () => 0), true);
+  assert.deepEqual(q.sizeFinal, [40, 40, 1]); // ① 捕 size×random
+  // 同幀 ③（C++ if①; if②else③）：fOld clamp→min → ratio=(0.25−0.2)/(0.6−0.2)=0.125
+  assert.ok(Math.abs(q.size[0] - 13.75) < 1e-9, `s=${q.size[0]}`); // 10+0.125×30
+  // ③ 中段：ratio=(0.4−0.3)/(0.6−0.3)=1/3
+  q.eventTimerOld = 0.3;
+  q.eventTimer = 0.4;
+  runEvent(ef, q, 0.1, () => 0);
+  assert.ok(Math.abs(q.size[0] - 22.5) < 1e-9, `s=${q.size[0]}`); // 13.75+26.25/3
+  // ② 窗尾定值
+  q.eventTimerOld = 0.55;
+  q.eventTimer = 0.7;
+  runEvent(ef, q, 0.1, () => 0);
+  assert.deepEqual(q.size, [40, 40, 1]);
+});
+
+test('⑩ DIRSPEED：設值 + 方向位移（cpp:2471 / h:394-417）', () => {
+  const e: ParticleEvent = {
+    type: 'ET_DIR_SPEED', time: { min: 0, max: 0 }, fade: false, final: 300,
+  };
+  const p = makeParticle([0, 0, 0], 1, 0);
+  assert.equal(runEvent(e, p, 0, () => 0), true); // Initial
+  assert.equal(p.dirSpeed, 300);
+  // rotate=0 → 方向 (1,0,0)：pos.x += 300×dt
+  particleFrameMove(p, 0.1, [0, 0, 0]);
+  assert.ok(Math.abs(p.pos[0] - 30) < 1e-9, `x=${p.pos[0]}`);
+  // STRETCH 同路徑
+  const es: ParticleEvent = {
+    type: 'ET_STRETCH', time: { min: 0, max: 0 }, fade: false, final: 2.5,
+  };
+  assert.equal(runEvent(es, p, 0, () => 0), true);
+  assert.equal(p.stretchScale, 2.5);
+});
+
+test('⑩ BLACKHOLE：直設 + 序列圈 (bh−pos)/time 拉扯（cpp:2531 / :3034）', () => {
+  const e: ParticleEvent = {
+    type: 'ET_BLACKHOLE', time: { min: 0, max: 0 }, fade: false, final: 1,
+  };
+  const sys = new ParticleSystem(seq([0.5]));
+  sys.addTemplet(makeTemplet({
+    name: 'BH', emitRate: new MinMax(100), lifetime: new MinMax(10),
+    numParticles: 1, events: [e], blackHolePos: [100, 0, 0],
+  }));
+  const h = sys.createSequence('BH', [0, 0, 0])!;
+  const inst = sys.get(h)!;
+  sys.onFrameMove(0.1);
+  const p = inst.particles[0];
+  assert.equal(p.blackHoleTime, 1); // Initial 直設
+  // 上幀寫入 speed：序列圈在 frameMove 後算 (100−pos)/1 → 下幀消費
+  const x0 = p.pos[0];
+  sys.onFrameMove(0.1); // 寫入 speed=(100−pos)/time（本幀不消費）
+  sys.onFrameMove(0.1); // 消費上幀 speed → 位移
+  assert.ok(p.pos[0] > x0, `拉扯：${x0} → ${p.pos[0]}`);
+});
+
+test('⑩ RESETCRASH/CRASH：閘 + 事件窗（cpp:2545-2584）', () => {
+  const p = makeParticle([0, 0, 0], 5, 0);
+  const er: ParticleEvent = {
+    type: 'ET_RESET_CRASH', time: { min: 0, max: 0 }, fade: false, final: 0.2,
+  };
+  runEvent(er, p, 0, () => 0);
+  assert.equal(p.resetCrash, 0.2);
+  // Crash 窗 [1,2]：nowResetCrash(0) < resetCrash(0.2) → 閘擋
+  const ec: ParticleEvent = {
+    type: 'ET_CRASH', time: { min: 1, max: 2 }, fade: true,
+    final: [5, 0, 0],
+  };
+  p.eventTimerOld = 0.9;
+  p.eventTimer = 1.1;
+  runEvent(ec, p, 0.1, () => 0); // 觸發但閘擋
+  assert.deepEqual(p.crash, [0, 0, 0]);
+  assert.equal(p.nowResetCrash, 0); // 未消耗
+  // 推進過閘（nowResetCrash += dt 路徑）→ 消耗 + 窗內 random
+  p.nowResetCrash = 0.3;
+  p.eventTimerOld = 1.1;
+  p.eventTimer = 1.3;
+  runEvent(ec, p, 0.1, () => 0);
+  assert.equal(p.nowResetCrash, 0); // 消耗
+  assert.deepEqual(p.crash, [5, 0, 0]);
+  // 跨窗幀（fOld<max≤fNew）：觸發但 fNew 超窗 → (0,0,0)
+  p.nowResetCrash = 0.3;
+  p.eventTimerOld = 1.9;
+  p.eventTimer = 2.1;
+  runEvent(ec, p, 0.1, () => 0);
+  assert.deepEqual(p.crash, [0, 0, 0]);
+});
+
+test('⑩ TEX0UV/1UV/2UV：XY 落值（cpp:2172/2239/2305）', () => {
+  const p = makeParticle([0, 0, 0], 1, 0);
+  const mk = (t: 'ET_TEX0UV' | 'ET_TEX1UV' | 'ET_TEX2UV'): ParticleEvent => ({
+    type: t, time: { min: 0, max: 0 }, fade: false, final: [0.25, 0.75],
+  });
+  assert.equal(runEvent(mk('ET_TEX0UV'), p, 0, () => 0), true);
+  assert.equal(runEvent(mk('ET_TEX1UV'), p, 0, () => 0), true);
+  assert.equal(runEvent(mk('ET_TEX2UV'), p, 0, () => 0), true);
+  assert.deepEqual(p.texUV0, [0.25, 0.75]);
+  assert.deepEqual(p.texUV1, [0.25, 0.75]);
+  assert.deepEqual(p.texUV2, [0.25, 0.75]);
+});
+
+test('⑩ age 死亡：eventTimer 重置不續命（h:337 m_fAge ≥ m_fLifetime）', () => {
+  const p = makeParticle([0, 0, 0], 0.5, 0);
+  const et: ParticleEvent = {
+    type: 'ET_EVENTTIMER', time: { min: 0.1, max: 0.1 }, fade: false, final: 0,
+  };
+  // 0.1s 時把 eventTimer 歸零（C++ EVENTTIMER 事件語義）
+  p.eventTimerOld = 0.05;
+  p.eventTimer = 0.15;
+  runEvent(et, p, 0.1, () => 0);
+  assert.equal(p.eventTimer, 0); // 事件改寫時間軸（事件相位）
+  // 但 age 持續累積 → 仍於 0.5s 死亡
+  let frames = 0;
+  while (p.alive && frames < 20) {
+    particleFrameMove(p, 0.1, [0, 0, 0]);
+    frames++;
+  }
+  assert.equal(p.alive, false);
+  assert.ok(Math.abs(p.age - 0.5) < 1e-9, `age=${p.age}`); // 5×0.1（死亡幀先判不移）
+});
+
+test('⑩ rotYawPitchRoll：(1,0,0) 對位 dirFromRotateDeg（h:394）', () => {
+  // roll90°：(1,0,0) → (0,1,0)
+  const r = rotYawPitchRoll([1, 0, 0], 0, 0, 90);
+  assert.ok(Math.abs(r[0]) < 1e-9 && Math.abs(r[1] - 1) < 1e-9, `r=${r}`);
+  // pitch90°：(1,0,0) → (1,0,0) 不變（Rx 不動 x 軸）
+  const r2 = rotYawPitchRoll([1, 0, 0], 90, 0, 0);
+  assert.ok(Math.abs(r2[0] - 1) < 1e-9 && Math.abs(r2[1]) < 1e-9, `r2=${r2}`);
+  // yaw90°：(1,0,0) → (0,0,−1)（Ry：x'=cy·x+sy·z, z'=−sy·x+cy·z）
+  const r3 = rotYawPitchRoll([1, 0, 0], 0, 90, 0);
+  assert.ok(Math.abs(r3[2] + 1) < 1e-9, `r3=${r3}`);
+});
+
+test('⑩ latency：>0 凍結 time/發射（cpp:2960-2964）', () => {
+  const sys = new ParticleSystem(seq([0.5]));
+  sys.addTemplet(makeTemplet({
+    name: 'L', emitRate: new MinMax(100), lifetime: new MinMax(10),
+    numParticles: 5,
+  }));
+  const h = sys.createSequence('L', [0, 0, 0], { latency: 0.25 })!;
+  const inst = sys.get(h)!;
+  sys.onFrameMove(0.1); // latency 0.25→0.15：不發不推 time
+  assert.equal(inst.particles.length, 0);
+  assert.equal(inst.time, 0);
+  sys.onFrameMove(0.1); // →0.05
+  assert.equal(inst.particles.length, 0);
+  sys.onFrameMove(0.1); // 0.05>0 → 遞減後 return（C++ check-before）
+  assert.equal(inst.particles.length, 0);
+  sys.onFrameMove(0.1); // −0.05 不 >0 → 放行
+  assert.ok(inst.particles.length > 0);
+  assert.ok(inst.time > 0);
+});
+
+test('⑩ trace：序列位移 gap 套用粒子 + axis 軸（cpp:2993-3001）', () => {
+  const sys = new ParticleSystem(seq([0.5]));
+  sys.addTemplet(makeTemplet({
+    name: 'Tr', emitRate: new MinMax(100), lifetime: new MinMax(10),
+    numParticles: 3, trace: true,
+  }));
+  const h = sys.createSequence('Tr', [0, 0, 0], { axisAngle: [0, 0, 90] })!;
+  const inst = sys.get(h)!;
+  sys.onFrameMove(0.1);
+  const p = inst.particles[0];
+  const x0 = p.pos[0];
+  inst.pos = [50, 0, 0]; // 外部（EffectSet sink）SetPosition
+  sys.onFrameMove(0.1);
+  // gap = 50 → 粒子平移 + axis 軸記錄
+  assert.ok(Math.abs(p.pos[0] - (x0 + 50)) < 1e-9, `x=${p.pos[0]}`);
+  assert.deepEqual(p.axisRotateDegree, [0, 0, 90]);
+});
+
+test('⑩ seq velocity：序列自身速度×axis 旋轉位移（cpp:3002-3013）', () => {
+  const sys = new ParticleSystem(seq([0.5]));
+  sys.addTemplet(makeTemplet({
+    name: 'V', emitRate: new MinMax(0), lifetime: new MinMax(10), numParticles: 0,
+  }));
+  const h = sys.createSequence('V', [0, 0, 0], { velocity: [100, 0, 0] })!;
+  const inst = sys.get(h)!;
+  sys.onFrameMove(0.1);
+  assert.ok(Math.abs(inst.pos[0] - 10) < 1e-9, `x=${inst.pos[0]}`);
+  // axis yaw90°：速度旋到 −z
+  const h2 = sys.createSequence('V', [0, 0, 0], {
+    velocity: [100, 0, 0], axisAngle: [0, 90, 0],
+  })!;
+  const inst2 = sys.get(h2)!;
+  sys.onFrameMove(0.1);
+  assert.ok(Math.abs(inst2.pos[2] - (-10)) < 1e-9, `z=${inst2.pos[2]}`);
+});
+
+test('⑩ UseLand：落地貼地 + 低速歸零/高速減半反彈（cpp:3072-3103）', () => {
+  const sys = new ParticleSystem(seq([0.5]));
+  sys.addTemplet(makeTemplet({
+    name: 'Land', emitRate: new MinMax(100), lifetime: new MinMax(10),
+    numParticles: 3, useLand: true, landPos: -100, gravity: [0, 0, 0],
+  }));
+  const h = sys.createSequence('Land', [0, 0, 0])!;
+  const inst = sys.get(h)!;
+  sys.onFrameMove(0.1);
+  const p = inst.particles[0];
+  // 推到地下
+  p.pos[1] = -150;
+  p.velocity[1] = -30; // |vy| ≤ 50 → 歸零
+  sys.onFrameMove(0.1);
+  assert.equal(p.pos[1], -100); // 貼地
+  assert.equal(p.velocity[1], 0);
+  // 高速反彈：vy ×= −0.5
+  p.pos[1] = -150;
+  p.velocity[1] = -800;
+  sys.onFrameMove(0.1);
+  assert.equal(p.pos[1], -100);
+  assert.equal(p.velocity[1], 400);
+});
+
+test('⑩ emitRadiusMin 洞盒：偏移不入洞（cpp:5095-5130 PARTICLE_EMIT_REGION_TEST）', () => {
+  const sys = new ParticleSystem(seq([0.5, 0.5, 0.5, 0.5])); // coin 恆 ≥0.5 → 上半
+  sys.addTemplet(makeTemplet({
+    name: 'Hole', emitRate: new MinMax(100), lifetime: new MinMax(10),
+    numParticles: 100,
+    emitRadius: new MinMaxVec3(
+      new MinMax(-100, 100), new MinMax(-100, 100), new MinMax(-100, 100),
+    ),
+    emitRadiusMin: new MinMaxVec3(
+      new MinMax(-10, 10), new MinMax(-10, 10), new MinMax(-10, 10),
+    ),
+  }));
+  const h = sys.createSequence('Hole', [0, 0, 0])!;
+  const inst = sys.get(h)!;
+  for (let i = 0; i < 5; i++) sys.onFrameMove(0.05);
+  // 洞盒分支：每軸 coin → [r.min, mn.min]（= [−100,−10]）或 [mn.max, r.max]
+  for (const p of inst.particles) {
+    for (let a = 0; a < 3; a++) {
+      const v = p.pos[a];
+      const inHole = v > -10 && v < 10;
+      assert.equal(inHole, false, `axis${a} v=${v} 不入洞`);
+    }
+  }
+});
+
+test('⑩ 真檔整合：UseLand 序列模擬 → 粒子不穿地（landPos 預設 0）', (t) => {
+  const path = 'public/data/particle/GameMajorParticle.txt';
+  if (!existsSync(path)) {
+    t.skip('asset 未產出（data036.kom → port/public/data/particle/）');
+    return;
+  }
+  const r = parseParticleScript(readFileSync(path, 'utf8'));
+  const sys = new ParticleSystem(seq([0.3, 0.7, 0.3, 0.7, 0.3, 0.7]));
+  for (const q of r.sequences) sys.addTemplet(q);
+  const landSeqs = r.sequences.filter((q: { useLand: boolean }) => q.useLand);
+  assert.ok(landSeqs.length > 0);
+  const handles = landSeqs.slice(0, 40).map((q: { name: string }) =>
+    sys.createSequence(q.name, [0, 0, 0])!).filter(Boolean);
+  for (let i = 0; i < 60; i++) sys.onFrameMove(1 / 30);
+  let checked = 0;
+  for (const h of handles) {
+    const inst = sys.get(h);
+    if (!inst) continue;
+    for (const p of inst.particles) {
+      assert.ok(p.pos[1] >= -1e-6, `穿地 y=${p.pos[1]} seq=${inst.templet.name}`);
+      checked++;
+    }
+  }
+  assert.ok(checked > 0, '模擬需有存活粒子');
 });

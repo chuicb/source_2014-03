@@ -105,8 +105,10 @@ if (IsFade)   // 插值事件
 else          // 單發事件
     (fOld < Min && fNew ≥ Min) || (Min==0 && fOld==0)   → OnFrameMove（跨界一次）
 ```
-- 粒子出生時 `SetEventTimer(m_EventTimer.GetRandomNumInRange())`（:2605，
-  序列的 `EventTimer` MinMax 隨機初值）——錯開同批粒子的事件相位。
+- 事件相位錯開：`CParticleEvent_EventTimer::OnFrameMove`（cpp:2600-2606）
+  `part.SetEventTimer(m_EventTimer.GetRandomNumInRange())` —— :2605 是**事件處理器**
+  本體（m_EventTimer = 該事件的值 MinMax）；出生相位由 `Initial EventTimer`
+  事件（min==0 非 fade → CreateNewParticle 初值套用）達成。
 
 ## 4. 實例生命週期
 
@@ -148,8 +150,9 @@ m_Time += dt
 ### 4.3 `CParticle`（h:186-688）
 核心狀態：`m_vPos/m_vVelocity/m_vVelocityToAccumPos`（模擬積分）、`m_Color`、
 尺寸/旋轉/UV、`m_fEventTimer/Old/Velocity`（事件時鐘）、`BlackHoleTime`、
-可選 `m_pXSkinAnim`（PT_SKINMESH 粒子）/`m_pXMesh`。死亡條件 = EventTimer 超
-`Lifetime`（ET_EVENTTIMER 可改寫）。
+可選 `m_pXSkinAnim`（PT_SKINMESH 粒子）/`m_pXMesh`。死亡條件 = **`m_fAge ≥
+m_fLifetime`**（h:337；age 每幀 +dt、死亡幀先判不移動）—— `ET_EVENTTIMER`
+只改寫事件時鐘（事件相位），**不延續命**（h:309-341 OnFrameMove 實文）。
 
 ## 5. 渲染掛接（rendering/01 §3-§4 呼應）
 

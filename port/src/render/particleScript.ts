@@ -1,7 +1,7 @@
 // ===========================================================================
 // particleScript — 真粒子腳本檔（Game_*Particle.txt）tokenizer 與 block 解析
-// （roadmap 偏離①「tokenizer（§2 詞法）」收束；PT_MESH/SKINMESH 粒子渲染與
-//  特種事件（BlackHole/Crash 等）仍留 docs/rendering/03-particle.md §9）
+// （roadmap 偏離①「tokenizer（§2 詞法）」收束；PT_MESH/SKINMESH 粒子渲染仍留
+//  docs/rendering/03-particle.md §9；⑩ 起 16 事件全數解析落值）
 //
 // 對應原始碼：
 //   KTDXLIB/KTDGParticleSystem.h:81   enum TokenType（RealNumber…SeqStringProp）
@@ -34,11 +34,13 @@
 //       data036 另含 GameMajorParticle2..23 / GameMinor / UI*Particle 共24 檔）。
 //
 // 落值範圍（demo 渲染子集，particle.ts 契約）：
-//   • 序列屬性 → SequenceTemplet 欄位；無欄位者（particleType / blendModes /
-//     billboardType / Mesh / EmitRadiusMin / Trace / Z* / DrawCount 等）純驗證
-//     後丟棄 —— 與 PT_MESH/SKINMESH 渲染同留 §9。
-//   • 事件 → EventType 七類；TEXTURE（atlas 名→ID 未接線）與 §9 特種事件
-//     （SCALE/DIRSPEED/BLACKHOLETIME/RESETCRASH/CRASH/TEX0UV/1/2UV）分計跳過。
+//   • 序列屬性 → SequenceTemplet 欄位；useLand/trace/blackHolePos/landPos/
+//     emitRadiusMin/meshName/particleType 已落值；無欄位者（blendModes /
+//     billboardType / Z* / DrawCount / Screw* / LightPos / AddRotateRel 等）
+//     純驗證後丟棄。
+//   • 事件 → EventType **16 類全**（⑩：SCALE/DIRSPEED/BLACKHOLETIME/
+//     RESETCRASH/CRASH/TEX0UV/1/2UV/STRETCH 入映射）；TEXTURE（atlas 名→ID
+//     未接線）仍計數跳過。
 //   • ROTATE：C++ 目標為 rotateLocal XYZ 三分量（docs §10.1），demo 僅 Z 平面
 //     單軸旋轉 → 取 z 分量（y/x 分量另留 §9）。
 //   • 隨機值：序列屬性 random(a,b) 原生存 MinMax（Emitrate/Lifetime）；事件值
@@ -144,7 +146,7 @@ function determineTokenType(raw: string): ParticleToken {
     return { type: 'SeqVectorProp', value: v };
   }
   if (v === 'DIRSPEED' || v === 'BLACKHOLETIME' || v === 'EVENTTIMER'
-    || v === 'RESETCRASH' || v === 'SCALE') {
+    || v === 'RESETCRASH' || v === 'SCALE' || v === 'STRETCH') {
     return { type: 'ParticleNumericProp', value: v };
   }
   if (v === 'TEX0UV' || v === 'TEX1UV' || v === 'TEX2UV') {
@@ -229,11 +231,9 @@ export interface ParticleScriptParseResult {
   sequences: SequenceTemplet[];
   /** TEXTURE 事件（atlas 名→ID 未接線）跳過行數 */
   skippedTextureEvents: number;
-  /** §9 特種事件（SCALE/DIRSPEED/BLACKHOLETIME/RESETCRASH/CRASH/TEX0UV/1/2UV）行數 */
-  skippedSpecialEvents: number;
 }
 
-/** EventFactory（cpp:1670）× demo EventType 七類交集；其餘計數跳過 */
+/** EventFactory（cpp:1670）**16 類全**（⑩：特種 9 類入映射，其餘僅 TEXTURE 跳過） */
 const EVENT_TYPE_MAP: Record<string, EventType> = {
   SIZE: 'ET_SIZE',
   COLOR: 'ET_COLOR',
@@ -241,12 +241,17 @@ const EVENT_TYPE_MAP: Record<string, EventType> = {
   POSITION: 'ET_POSITION',
   ROTATE: 'ET_ROTATE',
   EVENTTIMER: 'ET_EVENTTIMER',
+  SCALE: 'ET_SCALE',
+  DIRSPEED: 'ET_DIR_SPEED',
+  BLACKHOLETIME: 'ET_BLACKHOLE',
+  RESETCRASH: 'ET_RESET_CRASH',
+  CRASH: 'ET_CRASH',
+  TEX0UV: 'ET_TEX0UV',
+  TEX1UV: 'ET_TEX1UV',
+  TEX2UV: 'ET_TEX2UV',
+  STRETCH: 'ET_STRETCH',
 };
 const EVENT_SKIP_TEXTURE = new Set(['TEXTURE']);
-const EVENT_SKIP_SPECIAL = new Set([
-  'SCALE', 'DIRSPEED', 'BLACKHOLETIME', 'RESETCRASH', 'CRASH',
-  'TEX0UV', 'TEX1UV', 'TEX2UV',
-]);
 
 interface NumRange {
   min: number;
@@ -391,13 +396,17 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
   };
 
   /** 標量事件值 → ParticleEvent.final（見檔頭隨機值規則） */
+  const SCALAR_SAMPLE: ReadonlySet<EventType> = new Set([
+    'ET_ROTATE', 'ET_EVENTTIMER', 'ET_SCALE', 'ET_DIR_SPEED',
+    'ET_BLACKHOLE', 'ET_RESET_CRASH', 'ET_STRETCH',
+  ]);
   const scalarFinal = (
     n: NumRange,
     mapped: EventType,
     isFade: boolean,
   ): { final: number; randomFinal: boolean } => {
     if (n.min === n.max) return { final: n.min, randomFinal: false };
-    if (!isFade && (mapped === 'ET_ROTATE' || mapped === 'ET_EVENTTIMER')) {
+    if (!isFade && SCALAR_SAMPLE.has(mapped)) {
       // 非 fade：docs §10.1 !IsFade → Set(GetRandomNumInRange()) 每次觸發抽樣
       return { final: new MinMax(n.min, n.max) as unknown as number, randomFinal: true };
     }
@@ -415,7 +424,7 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
       return { final: [v[0].min, v[1].min, v[2].min], randomFinal: false };
     }
     if (!isFade && (mapped === 'ET_SIZE' || mapped === 'ET_VELOCITY'
-      || mapped === 'ET_POSITION')) {
+      || mapped === 'ET_POSITION' || mapped === 'ET_CRASH')) {
       return {
         final: new MinMaxVec3(
           new MinMax(v[0].min, v[0].max),
@@ -441,7 +450,6 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
     version: 0,
     sequences: [],
     skippedTextureEvents: 0,
-    skippedSpecialEvents: 0,
   };
 
   // particlesystem "name" ver { … }
@@ -516,9 +524,7 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
         const mapped = EVENT_TYPE_MAP[prop.value];
         if (mapped === undefined) {
           if (EVENT_SKIP_TEXTURE.has(prop.value)) {
-            result.skippedTextureEvents++;
-          } else if (EVENT_SKIP_SPECIAL.has(prop.value)) {
-            result.skippedSpecialEvents++;
+            result.skippedTextureEvents++; // atlas 名→ID 未接線（§9）
           } else {
             // EventFactory 未識別 → 原檔 throw；真檔不至此
             throw new Error(`particleScript: unknown event type ${prop.value}`);
@@ -534,11 +540,24 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
           direct: !isFade,
         };
 
-        if (mapped === 'ET_EVENTTIMER' && typeof propValue !== 'string'
-          && !Array.isArray(propValue)) {
+        if ((mapped === 'ET_EVENTTIMER' || mapped === 'ET_SCALE'
+          || mapped === 'ET_DIR_SPEED' || mapped === 'ET_BLACKHOLE'
+          || mapped === 'ET_RESET_CRASH' || mapped === 'ET_STRETCH')
+          && typeof propValue !== 'string' && !Array.isArray(propValue)) {
           const s = scalarFinal(propValue, mapped, isFade);
           ev.final = s.final;
           if (s.randomFinal) ev.randomFinal = true;
+        } else if (mapped === 'ET_TEX0UV' || mapped === 'ET_TEX1UV'
+          || mapped === 'ET_TEX2UV') {
+          // XY(u,v) → [u,v]：fade 需定值 → 分量中點（真檔無實例 → 中點近似）
+          if (!Array.isArray(propValue) || typeof propValue === 'string'
+            || propValue.length !== 2) {
+            throw new Error(`particleScript: ${prop.value} expects XY(...)`);
+          }
+          ev.final = [
+            (propValue[0].min + propValue[0].max) / 2,
+            (propValue[1].min + propValue[1].max) / 2,
+          ];
         } else if (mapped === 'ET_ROTATE') {
           // rotateLocal XYZ（docs §10.1）→ demo 取 z 分量（Z 平面單軸）
           if (!Array.isArray(propValue) || typeof propValue === 'string'
@@ -597,7 +616,8 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
               case 'TRIGGERCOUNT': templet.triggerCount = Math.round(mid); break;
               case 'TRIGGERTIME': templet.triggerTime = mid; break;
               case 'LAYER': templet.layer = Math.round(mid); break;
-              default: break; // DRAWCOUNT/LANDPOS/SCREW* 無 templet 欄位 → 純驗證
+              case 'LANDPOS': templet.landPos = mid; break; // cpp:1401 SetLandPosition
+              default: break; // DRAWCOUNT/SCREW* 無 templet 欄位 → 純驗證
             }
             break;
           }
@@ -605,12 +625,19 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
             expectEquals();
             const v = readVec3();
             if (t.value === 'EMITRADIUS') {
-              // cpp:1402 SetEmitRadius(XYZ) → m_Min=m_Max=v；預設 EmitRadiusMin=0，
-              // 生成偏移 x∈[0, comp.m_Max]（cpp:5101）→ MinMax(0, comp.max)
+              // cpp:1402 SetEmitRadius(XYZ) → ProcessVector:6076 m_Min=(a.min,…)
+              // m_Max=(a.max,…) → GetRandomNumInRange 每軸 [min,max]（固定值即定點）
               templet.emitRadius = new MinMaxVec3(
-                new MinMax(0, v[0].max),
-                new MinMax(0, v[1].max),
-                new MinMax(0, v[2].max),
+                new MinMax(v[0].min, v[0].max),
+                new MinMax(v[1].min, v[1].max),
+                new MinMax(v[2].min, v[2].max),
+              );
+            } else if (t.value === 'EMITRADIUSMIN') {
+              // cpp:1403 SetEmitRadiusMin → 洞盒發射（:5095-5130）
+              templet.emitRadiusMin = new MinMaxVec3(
+                new MinMax(v[0].min, v[0].max),
+                new MinMax(v[1].min, v[1].max),
+                new MinMax(v[2].min, v[2].max),
               );
             } else if (t.value === 'GRAVITY') {
               // demo gravity 為定值向量 → random 分量取中點
@@ -619,27 +646,39 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
                 (v[1].min + v[1].max) / 2,
                 (v[2].min + v[2].max) / 2,
               ];
+            } else if (t.value === 'BLACKHOLEPOS') {
+              // cpp:1406 SetBlackHolePosition(v.GetRandomNumInRange())
+              templet.blackHolePos = [
+                (v[0].min + v[0].max) / 2,
+                (v[1].min + v[1].max) / 2,
+                (v[2].min + v[2].max) / 2,
+              ];
             }
-            // EMITRADIUSMIN/BLACKHOLEPOS/LIGHTPOS/ADDROTATEREL → 純驗證
+            // LIGHTPOS/ADDROTATEREL → 純驗證
             break;
           }
           case 'SeqBoolProp': {
             expectEquals();
-            next(); // TRUE/FALSE → UnknownToken，僅驗證
+            const b = next(); // TRUE/FALSE → UnknownToken
+            if (t.value === 'USELAND') templet.useLand = b.value === 'TRUE';
+            else if (t.value === 'TRACE') templet.trace = b.value === 'TRUE';
+            // ZWRITEENABLE/ZENABLE/RESOLUTIONCONVERT/APPLYUNITSCALE/… → 純驗證
             break;
           }
           case 'SeqStringProp': {
             expectEquals();
             const s = readString();
             if (t.value === 'FINALPARTICLELIST') templet.finalSeqNameList.push(s);
-            // MESH/SKINMESH/CHANGETEXXET/… → 純驗證（Mesh 粒子留 §9）
+            else if (t.value === 'MESH') templet.meshName = s; // PT_MESH 渲染留 §9
+            // SKINMESH/CHANGETEXXET/… → 純驗證
             break;
           }
           default: {
             // SeqAlphaBlendMode / SeqCullMode / SeqParticleType / SeqMeshRenderType /
             // SeqBillboardType：值為 D3DBLEND_*/D3DCULL_*/PT_*/BT_* → 純驗證
             expectEquals();
-            next();
+            const v = next();
+            if (t.type === 'SeqParticleTypeProp') templet.particleType = v.value;
             break;
           }
         }

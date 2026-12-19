@@ -3,20 +3,25 @@
  *
  * 規格：docs/rendering/03-particle.md
  * - §2 token-stream 格式（Initial/Fade so From A to B → CMinMax + 插值事件）
- * - §3 事件模型（EVENT_TYPE 子集）+ §3.1 RunEvent 觸發語義（cpp:5402：
- *   fade：fNew≥min && fOld<max 窗內每幀；單發：跨界一次 || (min==0&&fOld==0)）
+ * - §3 事件模型（**16 類全**，EventFactory :1670）+ §3.1 RunEvent 觸發語義
+ *   （cpp:5402：fade：fNew≥min && fOld<max 窗內每幀；單發：跨界一次 ||
+ *   (min==0&&fOld==0)）
  * - §4.1 CreateSequence（cpp:655：模板克隆、handle=index+stamp、池 0x10000）
- * - §4.2 Sequence OnFrameMove（cpp:2938：latency/trigger/emit 積分（分數結轉）/
- *   粒子迴圈 RunEvent+積分+死亡→特效鏈/發射 rate×dt）
- * - §4.3 CParticle（h:186-688：EventTimer/Old 每幀、死亡=超 Lifetime）
- * - §10.1 16 事件數值語義（fade 共通式：fOld≤min→Final random、
- *   max≤fNew→定值、否則 ratio=(fNew−fOld)/(max−fOld) 線性）
- * - §10.3 CreateNewParticle 初值順序（球半徑 offset → Initial 事件 min==0）
+ * - §4.2 Sequence OnFrameMove（cpp:2938-3266：latency→STOP→trace gap→
+ *   seq velocity 位移→trigger 閘→粒子圈（死亡特效鏈/RunEvent/useLand）→
+ *   發射 rate×dt 數+excess→InChain）
+ * - §4.3 CParticle OnFrameMove（h:309-430：age/eventTimerOld/eventTimer/
+ *   nowResetCrash 每幀；**死亡 = age ≥ lifetime**（h:337，非 eventTimer）；
+ *   位移 = velocityToAccum（Euler 簡化）→ dirSpeed 向量 → blackHoleSpeed）
+ * - §10.1 16 事件數值語義（fade 共通式 + 特種：SCALE 非 fade 乘、
+ *   Crash 閘+窗、BlackHole/ResetCrash 直設、TEXUV XY、STRETCH）
+ * - §10.3 CreateNewParticle 初值順序（emitRadius[Min] 洞盒 → Initial 事件）
  * - §8 WebGPU 對應（CPU 模擬、instanced quad、blend per sequence）
  *
- * 骨架偏離點：tokenizer（§2 詞法）與 PT_MESH/SKINMESH 粒子、BlackHole/
- * Crash 等特種事件留 roadmap；事件子集 = COLOR/SIZE/VELOCITY/ROTATE/
- * POSITION/EVENTTIMER/TEXTURE。
+ * 骨架偏離點：tokenizer（§2 詞法）與 PT_MESH/SKINMESH 粒子渲染留 §9；
+ * velocityToAccumPos 積分簡化為 Euler（pos+=vel×dt）；SIZE/VELOCITY fade
+ * 終值以事件固定值近似（① 即設）—— part-final 捕捉語義僅特種類實作；
+ * positionGap 直設為直接改 pos；dirSpeed 方向用 rotate 單軸（demo z 平面）。
  */
 
 // ---------------------------------------------------------------------------
@@ -59,7 +64,10 @@ export class MinMaxVec3 {
 
 export type EventType =
   | 'ET_COLOR' | 'ET_SIZE' | 'ET_VELOCITY' | 'ET_POSITION'
-  | 'ET_ROTATE' | 'ET_EVENTTIMER' | 'ET_TEXTURE';
+  | 'ET_ROTATE' | 'ET_EVENTTIMER' | 'ET_TEXTURE'
+  // ⑩ 特種 9 類（EventFactory :1670；docs §10.1 數值表）
+  | 'ET_SCALE' | 'ET_DIR_SPEED' | 'ET_BLACKHOLE' | 'ET_RESET_CRASH'
+  | 'ET_CRASH' | 'ET_TEX0UV' | 'ET_TEX1UV' | 'ET_TEX2UV' | 'ET_STRETCH';
 
 export interface ParticleState {
   pos: [number, number, number];
@@ -72,6 +80,32 @@ export interface ParticleState {
   textureID: number;
   lifetime: number;
   alive: boolean;
+  /** h:314 age 每幀 +；h:337 死亡 = age ≥ lifetime（eventTimer 只驅事件相位） */
+  age: number;
+  /** DirSpeed 事件值（h:396 dirVec×dirSpeed×dt 消費） */
+  dirSpeed: number;
+  /** BlackHoleTime 事件值（>0 時序列圈寫 blackHoleSpeed） */
+  blackHoleTime: number;
+  /** h:389 pos += blackHoleSpeed×dt（序列圈每幀重算 (bhPos−pos)/time） */
+  blackHoleSpeed: [number, number, number];
+  /** Crash 事件值（渲染期位移，h:631；SKINMESH 亦有 posCrash 消費） */
+  crash: [number, number, number];
+  /** ResetCrash 事件值（Crash 閘） */
+  resetCrash: number;
+  /** h:316 每幀 +dt；Crash 事件消耗（cpp:2547-2550） */
+  nowResetCrash: number;
+  /** TEX0/1/2UV 事件值（UV 位移，render 留待） */
+  texUV0: [number, number];
+  texUV1: [number, number];
+  texUV2: [number, number];
+  /** STRETCH 事件值（h:218 預設 1） */
+  stretchScale: number;
+  /** part-final 捕捉（特種 fade：① 窗首捕、② 窗尾設、③ lerp 向它） */
+  sizeFinal: [number, number, number];
+  dirSpeedFinal: number;
+  stretchScaleFinal: number;
+  /** h:306 速度旋轉軸（trace 序列 SetAxisRotateDegree；位移向量旋轉用） */
+  axisRotateDegree: [number, number, number];
 }
 
 export interface ParticleEvent {
@@ -80,8 +114,12 @@ export interface ParticleEvent {
   time: { min: number; max: number };
   /** IsFade：插值 vs 單發 */
   fade: boolean;
-  /** 目標值（fade 終值 / 單發值）；randomable 用 MinMax */
-  final: number | [number, number, number] | [number, number, number, number];
+  /** 目標值（fade 終值 / 單發值）；randomable 用 MinMax；TEXUV 為 [x,y] */
+  final:
+    | number
+    | [number, number]
+    | [number, number, number]
+    | [number, number, number, number];
   randomFinal?: boolean;
   /** 直接設型（EVENTTIMER/TEXTURE/單發） */
   direct?: boolean;
@@ -104,6 +142,11 @@ function randFinal3(e: ParticleEvent, rng: Rng): [number, number, number] {
   return f;
 }
 
+/** 特種 fade：① 捕 part-final（不動 live）的類（cpp Scale:1914 / DirSpeed:2477 / Stretch:2632） */
+const CAPTURE_TYPES: ReadonlySet<EventType> = new Set([
+  'ET_SCALE', 'ET_DIR_SPEED', 'ET_STRETCH',
+]);
+
 /**
  * RunEvent 觸發 + §10.1 共通數值語義。
  * 回傳本幀是否執行。
@@ -121,6 +164,24 @@ export function runEvent(
     // SIMULATION 建置：fNew ≥ min && fOld < max（窗內每幀）
     if (!(fNew >= e.time.min && fOld < e.time.max)) return false;
     ran = true;
+    if (e.type === 'ET_CRASH') {
+      crashBody(e, part, rng);
+      return ran;
+    }
+    if (CAPTURE_TYPES.has(e.type)) {
+      // §10.1 特種 fade：①fOld≤min 捕 final ②max≤fNew 設 live ③clamp 線性
+      if (fOld <= e.time.min) captureFinal(e, part, rng);
+      if (e.time.max <= fNew) {
+        setFromFinal(e, part);
+      } else {
+        let lo = fOld;
+        if (lo < e.time.min) lo = e.time.min;
+        const denom = e.time.max - lo || 1;
+        const ratio = Math.min(1, Math.max(0, (fNew - lo) / denom));
+        lerpToFinal(e, part, ratio);
+      }
+      return ran;
+    }
     // §10.1 共通 fade 式
     if (fOld <= e.time.min) {
       applyFinal(e, part, rng, true); // ① SetFinal(random)
@@ -138,9 +199,74 @@ export function runEvent(
       return false;
     }
     ran = true;
+    if (e.type === 'ET_CRASH') {
+      crashBody(e, part, rng);
+      return ran;
+    }
     applyFinal(e, part, rng, false);
   }
   return ran;
+}
+
+/**
+ * Crash 事件體（cpp:2545-2568）：閘 nowResetCrash < resetCrash → 不動；
+ * 否則消耗（=0）→ 事件窗內 random、窗外 (0,0,0)。fade/單發同體。
+ */
+function crashBody(e: ParticleEvent, part: ParticleState, rng: Rng): void {
+  if (part.nowResetCrash < part.resetCrash) return;
+  part.nowResetCrash = 0;
+  const inWin = part.eventTimer >= e.time.min && part.eventTimer <= e.time.max;
+  part.crash = inWin ? randFinal3(e, rng) : [0, 0, 0];
+}
+
+/** ① 捕 part-final（SIZE 捕 size×random 等，cpp Scale:1916） */
+function captureFinal(e: ParticleEvent, part: ParticleState, rng: Rng): void {
+  switch (e.type) {
+    case 'ET_SCALE': {
+      const r = randFinal3(e, rng);
+      part.sizeFinal = [part.size[0] * r[0], part.size[1] * r[1], part.size[2] * r[2]];
+      break;
+    }
+    case 'ET_DIR_SPEED':
+      part.dirSpeedFinal = randFinal(e, rng);
+      break;
+    case 'ET_STRETCH':
+      part.stretchScaleFinal = randFinal(e, rng);
+      break;
+    default:
+      break;
+  }
+}
+
+/** ② 窗尾：live ← final */
+function setFromFinal(e: ParticleEvent, part: ParticleState): void {
+  switch (e.type) {
+    case 'ET_SCALE': part.size = [...part.sizeFinal]; break;
+    case 'ET_DIR_SPEED': part.dirSpeed = part.dirSpeedFinal; break;
+    case 'ET_STRETCH': part.stretchScale = part.stretchScaleFinal; break;
+    default: break;
+  }
+}
+
+/** ③ live → final 線性 */
+function lerpToFinal(e: ParticleEvent, part: ParticleState, ratio: number): void {
+  switch (e.type) {
+    case 'ET_SCALE':
+      part.size = [
+        part.size[0] + (part.sizeFinal[0] - part.size[0]) * ratio,
+        part.size[1] + (part.sizeFinal[1] - part.size[1]) * ratio,
+        part.size[2] + (part.sizeFinal[2] - part.size[2]) * ratio,
+      ];
+      break;
+    case 'ET_DIR_SPEED':
+      part.dirSpeed += (part.dirSpeedFinal - part.dirSpeed) * ratio;
+      break;
+    case 'ET_STRETCH':
+      part.stretchScale += (part.stretchScaleFinal - part.stretchScale) * ratio;
+      break;
+    default:
+      break;
+  }
 }
 
 function applyFinal(e: ParticleEvent, part: ParticleState, rng: Rng, _useRandom: boolean): void {
@@ -169,6 +295,33 @@ function applyFinal(e: ParticleEvent, part: ParticleState, rng: Rng, _useRandom:
       break;
     case 'ET_TEXTURE':
       part.textureID = e.final as number;
+      break;
+    case 'ET_SCALE': {
+      // 非 fade：size ×= random（cpp:1910-1912，非覆寫）
+      const r = randFinal3(e, rng);
+      part.size = [part.size[0] * r[0], part.size[1] * r[1], part.size[2] * r[2]];
+      break;
+    }
+    case 'ET_DIR_SPEED':
+      part.dirSpeed = randFinal(e, rng);
+      break;
+    case 'ET_STRETCH':
+      part.stretchScale = randFinal(e, rng);
+      break;
+    case 'ET_BLACKHOLE':
+      part.blackHoleTime = randFinal(e, rng); // cpp:2531-2533 直設（無窗）
+      break;
+    case 'ET_RESET_CRASH':
+      part.resetCrash = randFinal(e, rng); // cpp:2574-2576 直設
+      break;
+    case 'ET_TEX0UV':
+      part.texUV0 = [...(e.final as [number, number])];
+      break;
+    case 'ET_TEX1UV':
+      part.texUV1 = [...(e.final as [number, number])];
+      break;
+    case 'ET_TEX2UV':
+      part.texUV2 = [...(e.final as [number, number])];
       break;
     default:
       break;
@@ -206,6 +359,36 @@ function applyInterp(e: ParticleEvent, part: ParticleState, ratio: number): void
 }
 
 // ---------------------------------------------------------------------------
+// 旋轉（D3DXMatrixRotationYawPitchRoll 對位：M = Ry(yaw)·Rx(pitch)·Rz(roll)）
+// ---------------------------------------------------------------------------
+
+/**
+ * 以 Yaw(y)/Pitch(x)/Roll(z) 度旋轉向量。
+ * 對位 D3DXVec3Transform(RotationYawPitchRoll)（CParticle::OnFrameMove :394-402、
+ * 序列 seq-velocity :3008-3013）；(1,0,0) 特例 = dirFromRotateDeg 同式。
+ */
+export function rotYawPitchRoll(
+  v: [number, number, number],
+  xDeg: number,
+  yDeg: number,
+  zDeg: number,
+): [number, number, number] {
+  const d = Math.PI / 180;
+  const cx = Math.cos(xDeg * d); const sx = Math.sin(xDeg * d);
+  const cy = Math.cos(yDeg * d); const sy = Math.sin(yDeg * d);
+  const cz = Math.cos(zDeg * d); const sz = Math.sin(zDeg * d);
+  // M = Ry·Rx·Rz（驗 col1 = dirFromRotateDeg）
+  const m00 = cy * cz + sy * sx * sz; const m01 = -cy * sz + sy * sx * cz; const m02 = sy * cx;
+  const m10 = cx * sz; const m11 = cx * cz; const m12 = -sx;
+  const m20 = -sy * cz + cy * sx * sz; const m21 = sy * sz + cy * sx * cz; const m22 = cy * cx;
+  return [
+    m00 * v[0] + m01 * v[1] + m02 * v[2],
+    m10 * v[0] + m11 * v[1] + m12 * v[2],
+    m20 * v[0] + m21 * v[1] + m22 * v[2],
+  ];
+}
+
+// ---------------------------------------------------------------------------
 // §4.3 CParticle
 // ---------------------------------------------------------------------------
 
@@ -225,25 +408,70 @@ export function makeParticle(
     textureID: 0,
     lifetime,
     alive: true,
+    age: 0,
+    dirSpeed: 0,
+    blackHoleTime: 0,
+    blackHoleSpeed: [0, 0, 0],
+    crash: [0, 0, 0],
+    resetCrash: 0,
+    nowResetCrash: 0,
+    texUV0: [0, 0],
+    texUV1: [0, 0],
+    texUV2: [0, 0],
+    stretchScale: 1, // h:218
+    sizeFinal: [0, 0, 1],
+    dirSpeedFinal: 0,
+    stretchScaleFinal: 1,
+    axisRotateDegree: [0, 0, 0],
   };
 }
 
-/** 每幀：Old=cur、cur+=dt、積分、死亡判定（EventTimer > Lifetime） */
+/**
+ * 每幀（h:309-430 對位）：age/nowResetCrash 遞增 → 死亡先判（age≥lifetime
+ * → 不移動不跑事件）→ 位移（axis 旋轉 → dirSpeed → blackHoleSpeed）→
+ * velocity+gravity 積分（Euler 簡化，偏離見檔頭）。
+ * 回傳本幀後是否存活。
+ */
 export function particleFrameMove(
   p: ParticleState,
   dt: number,
   gravity: [number, number, number],
-): void {
-  if (!p.alive) return;
+): boolean {
+  if (!p.alive) return false;
+  p.age += dt;
   p.eventTimerOld = p.eventTimer;
   p.eventTimer += dt;
-  p.pos[0] += p.velocity[0] * dt;
-  p.pos[1] += p.velocity[1] * dt;
-  p.pos[2] += p.velocity[2] * dt;
+  p.nowResetCrash += dt; // h:316
+  // h:337 死亡 = age ≥ lifetime（先判：死亡幀不移動）
+  if (p.age >= p.lifetime) {
+    p.alive = false;
+    return false;
+  }
+  // 位移：velocity×dt（可被 axisRotate 旋轉，h:345-373；Euler 簡化 accum）
+  let disp: [number, number, number] = [p.velocity[0] * dt, p.velocity[1] * dt, p.velocity[2] * dt];
+  const ax = p.axisRotateDegree;
+  if (ax[0] !== 0 || ax[1] !== 0 || ax[2] !== 0) {
+    disp = rotYawPitchRoll(disp, ax[0], ax[1], ax[2]);
+  }
+  p.pos[0] += disp[0];
+  p.pos[1] += disp[1];
+  p.pos[2] += disp[2];
+  // dirSpeed：rotate 單軸方向 × dirSpeed × dt（h:394-417；demo z 平面簡化）
+  if (p.dirSpeed !== 0) {
+    const dir = rotYawPitchRoll([1, 0, 0], 0, 0, p.rotate);
+    p.pos[0] += dir[0] * p.dirSpeed * dt;
+    p.pos[1] += dir[1] * p.dirSpeed * dt;
+    p.pos[2] += dir[2] * p.dirSpeed * dt;
+  }
+  // blackHoleSpeed（序列圈上幀寫入）（h:389）
+  p.pos[0] += p.blackHoleSpeed[0] * dt;
+  p.pos[1] += p.blackHoleSpeed[1] * dt;
+  p.pos[2] += p.blackHoleSpeed[2] * dt;
+  // 積分：vel += g×dt
   p.velocity[0] += gravity[0] * dt;
   p.velocity[1] += gravity[1] * dt;
   p.velocity[2] += gravity[2] * dt;
-  if (p.eventTimer > p.lifetime) p.alive = false;
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -256,6 +484,8 @@ export interface SequenceTemplet {
   numParticles: number;
   emitRate: MinMax; // /秒
   emitRadius: MinMaxVec3;
+  /** §10.3c 洞盒（EMITRADIUSMIN；≠0 → 挖洞發射，cpp:5095-5130） */
+  emitRadiusMin: MinMaxVec3;
   gravity: [number, number, number];
   layer: number;
   /** 特效鏈：粒子死亡時在屍體位置 CreateSequence（§4.2） */
@@ -264,6 +494,23 @@ export interface SequenceTemplet {
   /** TriggerCount ≤ m_Count → 停發（§4.2） */
   triggerCount: number; // 0=無限
   triggerTime: number; // 秒，0=無限
+  /** UseLand：粒子落地反彈（cpp:3072-3103；landPos 為地平面 y） */
+  useLand: boolean;
+  landPos: number;
+  /** Trace：逐幀位置差套用粒子（cpp:2993-3001）+ 軸旋轉 */
+  trace: boolean;
+  /** BlackHolePos：序列黑洞中心（SetBlackHoleSpeed (bh−pos)/time） */
+  blackHolePos: [number, number, number] | null;
+  /** PT_*（PT_2D_PLANE/PT_MESH/PT_SKINMESH；mesh 渲染留 §9） */
+  particleType: string;
+  meshName: string;
+  // CreateSequence 覆寫欄（§4.1 cpp:655 參數；非模板預設）
+  /** 延遲啟動秒數（cpp:2960 m_LatencyTime） */
+  latency?: number;
+  /** 序列自身速度（cpp:3002-3013 位移×axis 旋轉） */
+  velocity?: [number, number, number];
+  /** 序列旋轉軸（emit 偏移與位移共用，cpp:5121-5133） */
+  axisAngle?: [number, number, number];
 }
 
 export function makeTemplet(over: Partial<SequenceTemplet> & { name: string }): SequenceTemplet {
@@ -272,12 +519,19 @@ export function makeTemplet(over: Partial<SequenceTemplet> & { name: string }): 
     numParticles: 100,
     emitRate: new MinMax(50),
     emitRadius: new MinMaxVec3(new MinMax(0), new MinMax(0), new MinMax(0)),
+    emitRadiusMin: new MinMaxVec3(new MinMax(0), new MinMax(0), new MinMax(0)),
     gravity: [0, 0, 0],
     layer: 14,
     finalSeqNameList: [],
     events: [],
     triggerCount: 0,
     triggerTime: 0,
+    useLand: false,
+    landPos: 0,
+    trace: false,
+    blackHolePos: null,
+    particleType: 'PT_2D_PLANE',
+    meshName: '',
     ...over,
   };
 }
@@ -316,6 +570,9 @@ export class ParticleSystem {
       emitRate?: MinMax;
       triggerCount?: number;
       triggerTime?: number;
+      latency?: number;
+      velocity?: [number, number, number];
+      axisAngle?: [number, number, number];
       /** PicChar 常駐序列（X2Data LoadPicChar 終身一顆，doc05 §2）：空不自刪 */
       manual?: boolean;
     } = {},
@@ -388,7 +645,7 @@ export class ParticleSystem {
 }
 
 // ---------------------------------------------------------------------------
-// §4.2 CParticleEventSequence::OnFrameMove
+// §4.2 CParticleEventSequence::OnFrameMove（cpp:2938-3266）
 // ---------------------------------------------------------------------------
 
 export class SeqInstance {
@@ -404,6 +661,14 @@ export class SeqInstance {
   private spawnFinal: (name: string, pos: [number, number, number]) => void;
   /** 常駐（手動）序列：空不自刪 —— PicChar 序列終身存活（doc05 §2） */
   readonly manual: boolean;
+  /** 延遲啟動（cpp:2960：>0 遞減 return，不推 time 不發射） */
+  latency: number;
+  /** 序列速度（cpp:3002；CreateSequence 覆寫） */
+  private readonly velocity: [number, number, number];
+  /** 序列旋轉軸（cpp:3008 + emit 偏移 :5121） */
+  private readonly axisAngle: [number, number, number];
+  /** Trace 上幀序列位置（cpp:2993 gap = pos − oldPos） */
+  private oldPos: [number, number, number];
 
   constructor(
     templet: SequenceTemplet & { manual?: boolean },
@@ -413,25 +678,82 @@ export class SeqInstance {
   ) {
     this.templet = templet;
     this.pos = [...pos];
+    this.oldPos = [...pos];
     this.rng = rng;
     this.spawnFinal = spawnFinal;
     this.manual = templet.manual === true;
+    this.latency = templet.latency ?? 0;
+    this.velocity = templet.velocity ?? [0, 0, 0];
+    this.axisAngle = templet.axisAngle ?? [0, 0, 0];
   }
 
   onFrameMove(dt: number): void {
     if (this.bDelete) return;
+    // latency（cpp:2960-2964：>0 遞減 return —— time/發射全凍結）
+    if (this.latency > 0) {
+      this.latency -= dt;
+      return;
+    }
+    // trace gap（cpp:2993-3001：本幀序列位移 → 套用粒子）
+    let gap: [number, number, number] | null = null;
+    if (this.templet.trace) {
+      gap = [
+        this.pos[0] - this.oldPos[0],
+        this.pos[1] - this.oldPos[1],
+        this.pos[2] - this.oldPos[2],
+      ];
+      this.oldPos = [...this.pos];
+    }
+    // 序列自身速度位移（cpp:3002-3013：axis 旋轉後加到 m_Position）
+    if (this.velocity[0] !== 0 || this.velocity[1] !== 0 || this.velocity[2] !== 0) {
+      const d = rotYawPitchRoll(
+        [this.velocity[0] * dt, this.velocity[1] * dt, this.velocity[2] * dt],
+        this.axisAngle[0], this.axisAngle[1], this.axisAngle[2],
+      );
+      this.pos[0] += d[0];
+      this.pos[1] += d[1];
+      this.pos[2] += d[2];
+    }
     // trigger 閘（§4.2）
     const trigTimeOut = this.templet.triggerTime > 0 && this.time >= this.templet.triggerTime;
     const trigCountOut = this.templet.triggerCount > 0 && this.emitted >= this.templet.triggerCount;
     const stopped = trigTimeOut || trigCountOut;
 
-    // 粒子迴圈
+    // 粒子迴圈（cpp:3018-3117：死亡→特效鏈；RunEvent→useLand）
     for (const p of this.particles) {
       if (!p.alive) continue;
-      particleFrameMove(p, dt, this.templet.gravity);
-      for (const e of this.templet.events) runEvent(e, p, dt, this.rng);
-      if (!p.alive && this.templet.finalSeqNameList.length > 0) {
+      if (!particleFrameMove(p, dt, this.templet.gravity)) {
+        // 死亡幀：特效鏈（cpp:3024-3032）——事件不跑（OnFrameMove false 先行）
         for (const n of this.templet.finalSeqNameList) this.spawnFinal(n, [...p.pos]);
+        continue;
+      }
+      if (gap !== null) {
+        p.pos[0] += gap[0];
+        p.pos[1] += gap[1];
+        p.pos[2] += gap[2];
+        p.axisRotateDegree = this.axisAngle; // cpp:3030 SetAxisRotateDegree
+      }
+      // blackHoleSpeed 重算（cpp:3034-3038：上幀消費後更新）
+      const bh = this.templet.blackHolePos;
+      if (bh !== null && p.blackHoleTime > 0) {
+        p.blackHoleSpeed = [
+          (bh[0] - p.pos[0]) / p.blackHoleTime,
+          (bh[1] - p.pos[1]) / p.blackHoleTime,
+          (bh[2] - p.pos[2]) / p.blackHoleTime,
+        ];
+      }
+      // RunEvent（cpp:3054）
+      for (const e of this.templet.events) runEvent(e, p, dt, this.rng);
+      // UseLand（cpp:3072-3103：落地貼地 + 低速歸零 / 高速減速反彈）
+      if (this.templet.useLand && p.pos[1] < this.templet.landPos) {
+        p.pos[1] = this.templet.landPos;
+        if (p.velocity[1] < 0) {
+          if (Math.abs(p.velocity[1]) <= 50) {
+            p.velocity[1] = 0;
+          } else {
+            p.velocity[1] *= -0.5;
+          }
+        }
       }
     }
     // 回收死亡粒子
@@ -481,20 +803,53 @@ export class SeqInstance {
     return p;
   }
 
-  /** §10.3 CreateNewParticle 初值順序（emitRadius offset → Initial 事件 min==0） */
+  /**
+   * §10.3 CreateNewParticle 初值順序（emitRadius 偏移（洞盒/軸旋轉）→
+   * Initial 事件 min==0）。
+   */
   private createParticle(): void {
-    const off = this.templet.emitRadius.random(this.rng);
+    const off = this.emitOffset();
     const pos: [number, number, number] = [
       this.pos[0] + off[0], this.pos[1] + off[1], this.pos[2] + off[2],
     ];
     const lifetime = this.templet.lifetime.random(this.rng);
-    // 粒子出生錯開相位（§3.1：SetEventTimer(random in range)）
-    const start = this.templet.lifetime.random(this.rng) * 0; // 骨架：0 起（EventTimer MinMax 未載）
+    // 粒子出生錯開相位（§3.1：SetEventTimer(random in range)）—— 骨架 0 起
+    const start = this.templet.lifetime.random(this.rng) * 0;
     const p = makeParticle(pos, lifetime, start);
     // ⑤ Initial 事件（min==0）一次性套用
     for (const e of this.templet.events) {
       if (e.time.min === 0 && !e.fade) runEvent(e, p, 0, this.rng);
     }
     this.particles.push(p);
+  }
+
+  /** emitRadius 偏移（cpp:5095-5133：洞盒分支（PARTICLE_EMIT_REGION_TEST）
+   * 或 GetRandomNumInRange；axisAngle 非零 → YawPitchRoll 旋轉偏移） */
+  private emitOffset(): [number, number, number] {
+    const r = this.templet.emitRadius;
+    const mn = this.templet.emitRadiusMin;
+    const zeroMin =
+      mn.x.min === 0 && mn.x.max === 0 && mn.y.min === 0 && mn.y.max === 0
+      && mn.z.min === 0 && mn.z.max === 0;
+    let off: [number, number, number];
+    if (!zeroMin) {
+      // 洞盒：各軸 50/50 取 [radius.min, min.min] 或 [min.max, radius.max]（:5097-5121）
+      const coin = this.rng() < 0.5;
+      off = [
+        coin ? r.x.min + (mn.x.min - r.x.min) * this.rng()
+          : mn.x.max + (r.x.max - mn.x.max) * this.rng(),
+        coin ? r.y.min + (mn.y.min - r.y.min) * this.rng()
+          : mn.y.max + (r.y.max - mn.y.max) * this.rng(),
+        coin ? r.z.min + (mn.z.min - r.z.min) * this.rng()
+          : mn.z.max + (r.z.max - mn.z.max) * this.rng(),
+      ];
+    } else {
+      off = r.random(this.rng);
+    }
+    const ax = this.templet.axisAngle ?? [0, 0, 0];
+    if (ax[0] !== 0 || ax[1] !== 0 || ax[2] !== 0) {
+      return rotYawPitchRoll(off, ax[0], ax[1], ax[2]);
+    }
+    return off;
   }
 }

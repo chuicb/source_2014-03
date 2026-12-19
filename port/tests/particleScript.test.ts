@@ -8,6 +8,7 @@ import {
   parseParticleScript,
   tokenizeParticleScript,
 } from '../src/render/particleScript.js';
+import type { SequenceTemplet } from '../src/render/particle.js';
 
 // data036.kom（5,713,949 B，gitignore local）→ GameMajorParticle.txt 已提取
 // （cwd = port/，同 aiNpc REAL_ANU 相對路徑模式）
@@ -92,11 +93,12 @@ test('parse：序列屬性 → SequenceTemplet（§10.2 屬性表）', () => {
   assert.equal(s.emitRate.min, 100);
   assert.equal(s.emitRate.max, 100);
   assert.equal(s.numParticles, 10);
-  // Emitradius XYZ → 生成偏移 [0, comp.max]（cpp:5101）
+  // Emitradius XYZ → ProcessVector:6076 m_Min=min m_Max=max → 每軸 [min,max]
+  // （固定值即定點偏移；⑩ 修正原 [0,comp.max] 誤讀）
   assert.deepEqual(
     [s.emitRadius.x.min, s.emitRadius.x.max, s.emitRadius.y.min, s.emitRadius.y.max,
       s.emitRadius.z.min, s.emitRadius.z.max],
-    [0, 100, 0, -50, 0, 0],
+    [100, 100, -50, -50, 0, 0],
   );
   // Gravity random 分量 → 中點（demo 定值向量）
   assert.deepEqual(s.gravity, [0, -200, 0]);
@@ -109,9 +111,10 @@ test('parse：序列屬性 → SequenceTemplet（§10.2 屬性表）', () => {
 test('parse：事件行四種時間修飾（ProcessTime cpp:6338）+ 跳過計數', () => {
   const r = parseParticleScript(MINI);
   const s = r.sequences[0];
-  // 事件屬性頻序：Size, Color, EventTimer, Velocity, Position（Texture/Crash 跳過）
-  assert.equal(s.events.length, 5);
-  const [size, color, timer, vel, pos] = s.events;
+  // 事件屬性頻序：Size, Color, EventTimer, Velocity, Position, Crash（⑩ 入列；
+  // Texture 跳過）
+  assert.equal(s.events.length, 6);
+  const [size, color, timer, vel, pos, crash] = s.events;
 
   // Initial → time [0,0] 非 fade
   assert.deepEqual(size, {
@@ -135,9 +138,12 @@ test('parse：事件行四種時間修飾（ProcessTime cpp:6338）+ 跳過計�
   assert.equal(pos.fade, false);
   assert.deepEqual(pos.time, { min: 0, max: 2.0 });
   assert.deepEqual(pos.final, [0, 0, 0]);
-  // TEXTURE（atlas 未接線）與 Crash（§9）分計跳過
+  // ⑩ Crash（Initial XYZ 固定值）→ ET_CRASH 落值（閘/窗在 runEvent crashBody）
+  assert.equal(crash.type, 'ET_CRASH');
+  assert.equal(crash.fade, false);
+  assert.deepEqual(crash.final, [1, 2, 3]);
+  // TEXTURE（atlas 未接線）仍計數跳過
   assert.equal(r.skippedTextureEvents, 1);
-  assert.equal(r.skippedSpecialEvents, 1);
 });
 
 test('parse：非 fade 可抽樣型事件 → MinMax + randomFinal（§10.1 !IsFade 抽樣）', () => {
@@ -216,7 +222,7 @@ test('真檔 GameMajorParticle.txt：全檔解析 + 事件計數', (t) => {
   assert.equal(r.sequences.length, 497);
 
   // 事件屬性計數（獨立 grep 對齊：Color677 Size887 Rotate328 Position67
-  // Velocity192 EventTimer5；Texture315；BH7 Crash7 ResetCrash2）
+  // Velocity192 EventTimer5；Texture315；⑩ 特種：BH7 Crash7 ResetCrash2）
   const byType = (ty: string) =>
     r.sequences.reduce((n, s) => n + s.events.filter((e) => e.type === ty).length, 0);
   assert.equal(byType('ET_COLOR'), 677);
@@ -226,7 +232,22 @@ test('真檔 GameMajorParticle.txt：全檔解析 + 事件計數', (t) => {
   assert.equal(byType('ET_VELOCITY'), 192);
   assert.equal(byType('ET_EVENTTIMER'), 5);
   assert.equal(r.skippedTextureEvents, 315);
-  assert.equal(r.skippedSpecialEvents, 7 + 7 + 2);
+  // ⑩ 特種事件全入列（原 skippedSpecialEvents 16 → 落值）
+  assert.equal(byType('ET_BLACKHOLE'), 7);
+  assert.equal(byType('ET_CRASH'), 7);
+  assert.equal(byType('ET_RESET_CRASH'), 2);
+  // 序列屬性落值：UseLand214 Trace64 BlackHolePos1 Mesh196 ParticleType497
+  const withProp = (pred: (q: SequenceTemplet) => boolean) =>
+    r.sequences.filter(pred).length;
+  assert.equal(withProp((q) => q.useLand), 214);
+  assert.equal(withProp((q) => q.trace), 64);
+  assert.equal(withProp((q) => q.blackHolePos !== null), 1);
+  assert.equal(withProp((q) => q.meshName !== ''), 196);
+  // particleType 分佈（grep：53 2D / 248 3D / 195 MESH / 1 SKINMESH）
+  assert.equal(withProp((q) => q.particleType === 'PT_2D_PLANE'), 53);
+  assert.equal(withProp((q) => q.particleType === 'PT_3D_PLANE'), 248);
+  assert.equal(withProp((q) => q.particleType === 'PT_MESH'), 195);
+  assert.equal(withProp((q) => q.particleType === 'PT_SKINMESH'), 1);
 });
 
 test('真檔 GameFight：戰鬥結尾橫幅序列（檔首實際值）', (t) => {
