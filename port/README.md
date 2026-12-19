@@ -1,8 +1,9 @@
 # WebGPU 移植專案（port/）
 
 > 目標：以 `docs/` 的精讀文檔為規格，將 Elsword 2014-03 客戶端核心子系統
-> 重寫為 TypeScript + WebGPU。本目錄是骨架階段：純邏輯核心（loop/camera/
-> linemap/pathfinder）已可跑單元測試，渲染管線為最小 clear + 幀內示範。
+> 重寫為 TypeScript + WebGPU。**路線圖 32 列全數完成**：純邏輯核心跑
+> `node --test`（212+ 用例，含 WGSL 離線解析閘），渲染為完整卡通管線
+> （19 techniques / cel+外框雙 pass / 真檔 KOM·KSM·lua 資料背景載入）。
 
 ## docs §6 對應 → 模組路線圖
 

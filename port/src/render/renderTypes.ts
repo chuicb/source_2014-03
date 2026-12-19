@@ -10,8 +10,8 @@
  *   ramp→sampler 查表）
  * - §8.3 BeginRender 參數套用全表、§8.4 FOG_WORLD 霧公式（cpp:348-410）
  *
- * 骨架偏離點：LIGHT_FLOW 的 texOffset 滾動 uniform 已建欄位、shader 未接；
- * PostEffect DOF（§4）未實作。
+ * 骨架偏離點：texOffsetStage1 已接 ramp 滾動（cartoon fsCartoon，§6 UV 滾動）、
+ * stage0/2 因 demo 無 albedo 紋理保留欄位未用；PostEffect DOF（§4）未實作。
  */
 
 // ---------------------------------------------------------------------------
