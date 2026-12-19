@@ -27,6 +27,7 @@
 | rendering/03 粒子（事件模型/發射積分/handle 池/特效鏈/火花 demo + §2 真腳本 tokenizer） | `src/render/particle.ts` + `particleScript.ts` | ✅ CPU 模擬+blend 渲染 + 真 GameMajorParticle 解析 |
 | rendering/03 §7 XMeshPlayer 姊妹系統（XMESHPLAYER/TEMPLET、LIFE_TYPE、事件三區 Global/Die/Anim） | `src/render/xmeshPlayer.ts` | ✅ 真檔 3,339 模板 + 16,962 事件解析 |
 | rendering/03 §7 XMeshPlayer instance 生命週期（INSTANCE_STATE、PlayProcess 三型生命+crash、RunEvent 觸發排程 anim/global 不對稱條款照抄、½gdt² 積分+着地彈性） | `src/render/xmeshInstance.ts` | ✅ 狀態/動畫時鐘/觸發排程 + 真檔壓力（事件套用=第三階段） |
+| rendering/03 §7 XMeshPlayer 事件套用層（20× CXMeshEvent_*→屬性袋：fade 三段/VELOCITY flush+half-ratio/POSITION gap/CRASH 冷卻/final effTime、LOCAL_ROTATE→rotateLocal、dirSpeed+黑洞集成） | `src/render/xmeshInstance.ts` | ✅ 20 類全套用 + 真檔 Aisha/Arrow 整合 |
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |

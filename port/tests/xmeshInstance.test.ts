@@ -327,9 +327,13 @@ describe('xmeshInstance：真檔整合', () => {
       const names = r0.fired.map((f) => f.name);
       assert.ok(names.includes('ANINAME'), 'Global Initial AniName 觸發');
       assert.ok(names.includes('ANISPEED'), 'Global Initial AniSpeed 觸發');
-      for (let i = 0; i < 11; i++) inst.update(0.1);
-      assert.equal(inst.state, 'IS_PLAY', 't=1.1 尚未回捲計次（緣延一幀）');
-      inst.update(0.1); // 名目時鐘回捲 → ended 緣 → count1 === max → 死
+      // ⑦：initial ANISPEED=0.6 已套用 → 名目時鐘以 0.6×dt 推進
+      // （C++ SetPlaySpeed 對位）：t>k×0.06，k=17 時 1.02>1 回捲設緣、
+      // k=18 讀 ended → count1===max → 死
+      assert.equal(inst.aniPlaySpeed, 0.6, 'ANISPEED 套用（cpp:2999）');
+      for (let i = 0; i < 17; i++) inst.update(0.1);
+      assert.equal(inst.state, 'IS_PLAY', 't=1.02 於第17幀回捲、緣延一幀');
+      inst.update(0.1); // 讀 ended 緣 → 死
       assert.equal(inst.state, 'IS_DIE');
     },
   );
