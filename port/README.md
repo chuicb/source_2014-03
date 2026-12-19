@@ -27,13 +27,14 @@
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 單緒 pump demo |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |
+| assets/01 KOM V0.3 解析/提取（header/XML/algo0+2 XORCRCDecrypt/adler 驗證） | `src/core/kom.ts` | ✅ 真實檔 89/89 + 2/2 |
 | physics/04 狀態機 SCT_AI_* 訊息 | `src/game/stateMachine.ts` | ⬜ 路線 |
 | physics/05–07 碰撞/傷害/連段 | `src/combat/*` | ⬜ 路線 |
 | physics/08–09 Buff/技能樹 | `src/progress/*` | ⬜ 路線 |
 | physics/10 §3 NPC AI（GUNPCAI 主循環） | `src/ai/npc.ts` | ⬜ 路線 |
 | rendering/01–06 卡通管線（0 pixel shader、19 techniques） | `src/render/*` | ⬜ 路線（最大塊） |
 | rendering/07 背景載入 | `src/core/loadQueue.ts` | ⬜ 路線 |
-| assets/01–02 KOM V0.3 + KL→Lua | `src/data/kom.ts`（WASM/JS 解析） | ⬜ 路線（census 已備） |
+| assets/02 KL→Lua（KOM 內 lua 反編譯） | `tools/kl_decompile.py`（直吃產物，assets/05 同決策） | ⬜ 路線 |
 | assets/03 173 包 census | `../../docs/assets/03-kom-census.tsv` | ✅ 資料就緒 |
 | assets/04 KSM 動作格式 | `src/anim/ksm.ts` | ⬜ 路線 |
 | assets/05 xls→lua 資料表 | 不移植；直接吃反編譯 lua（4,498 檔 100%） | ✅ 決策 |
