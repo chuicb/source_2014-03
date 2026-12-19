@@ -1,7 +1,7 @@
 // ===========================================================================
 // particleScript — 真粒子腳本檔（Game_*Particle.txt）tokenizer 與 block 解析
-// （roadmap 偏離①「tokenizer（§2 詞法）」收束；PT_MESH/SKINMESH 粒子渲染仍留
-//  docs/rendering/03-particle.md §9；⑩ 起 16 事件全數解析落值）
+// （roadmap 偏離①「tokenizer（§2 詞法）」收束；⑩ 起 16 事件全數解析落值；
+//  D 類：PT_MESH 粒子渲染接線 main.ts、SPHERICAL_EMIT token 解析）
 //
 // 對應原始碼：
 //   KTDXLIB/KTDGParticleSystem.h:81   enum TokenType（RealNumber…SeqStringProp）
@@ -35,16 +35,17 @@
 //
 // 落值範圍（demo 渲染子集，particle.ts 契約）：
 //   • 序列屬性 → SequenceTemplet 欄位；useLand/trace/blackHolePos/landPos/
-//     emitRadiusMin/meshName/particleType 已落值；無欄位者（blendModes /
-//     billboardType / Z* / DrawCount / Screw* / LightPos / AddRotateRel 等）
-//     純驗證後丟棄。
+//     emitRadiusMin/meshName/particleType/sourceBlend/destBlend 已落值；
+//     D 類補 SPHERICAL_EMITRADIUS/AZIMUTH/POLAR/ROTATION（cpp:1372-1374/
+//     :1420，AZ/POLAR/ROTATION deg×π/180）；無欄位者（billboardType / Z* /
+//     DrawCount / Screw* / LightPos / AddRotateRel 等）純驗證後丟棄。
 //   • 事件 → EventType **16 類全**（⑩：SCALE/DIRSPEED/BLACKHOLETIME/
 //     RESETCRASH/CRASH/TEX0UV/1/2UV/STRETCH 入映射）；TEXTURE（atlas 名→ID
 //     未接線）仍計數跳過。
-//   • ROTATE：C++ 目標為 rotateLocal XYZ 三分量（docs §10.1），demo 僅 Z 平面
-//     單軸旋轉 → 取 z 分量（y/x 分量另留 §9）。
+//   • ROTATE：D 類 XYZ 三分量全存（LOCAL_ROTATE_EFFECT → rotateLocal，
+//     docs §10.1；particle.rotate 為 rotate+rotateLocal 合一欄）。
 //   • 隨機值：序列屬性 random(a,b) 原生存 MinMax（Emitrate/Lifetime）；事件值
-//     random —— 非 fade 且可抽樣型（SIZE/VELOCITY/POSITION 向量、ROTATE z、
+//     random —— 非 fade 且可抽樣型（SIZE/VELOCITY/POSITION/ROTATE 向量、
 //     EVENTTIMER 標量）→ MinMax 族 + randomFinal，applyFinal 每次觸發抽樣
 //     （docs §10.1：!IsFade → Set(GetRandomNumInRange())）；fade 需定值 tuple 走
 //     applyInterp（demo 無 C++ 窗首 SetFinal 快取）→ 分量 (a+b)/2 中點；
@@ -138,11 +139,15 @@ function determineTokenType(raw: string): ParticleToken {
   if (v === 'LIFETIME' || v === 'EMITRATE' || v === 'NUMPARTICLES'
     || v === 'TRIGGERCOUNT' || v === 'TRIGGERTIME' || v === 'DRAWCOUNT'
     || v === 'LANDPOS' || v === 'LAYER' || v === 'SCREWVALUE'
-    || v === 'SCREWROTATESPEED') {
+    || v === 'SCREWROTATESPEED'
+    // D 類 SPHERICAL_EMIT 標量（cpp:1372-1374；RADIUS 不轉、AZ/POLAR deg→rad）
+    || v === 'SPHERICAL_EMITRADIUS' || v === 'SPHERICAL_EMITAZIMUTH'
+    || v === 'SPHERICAL_EMITPOLAR') {
     return { type: 'SeqNumericProp', value: v };
   }
   if (v === 'GRAVITY' || v === 'EMITRADIUS' || v === 'EMITRADIUSMIN'
-    || v === 'BLACKHOLEPOS' || v === 'LIGHTPOS' || v === 'ADDROTATEREL') {
+    || v === 'BLACKHOLEPOS' || v === 'LIGHTPOS' || v === 'ADDROTATEREL'
+    || v === 'SPHERICAL_EMITROTATION') { // D 類（cpp:1420 deg→rad）
     return { type: 'SeqVectorProp', value: v };
   }
   if (v === 'DIRSPEED' || v === 'BLACKHOLETIME' || v === 'EVENTTIMER'
@@ -590,14 +595,31 @@ export function parseParticleScript(
             (propValue[1].min + propValue[1].max) / 2,
           ];
         } else if (mapped === 'ET_ROTATE') {
-          // rotateLocal XYZ（docs §10.1）→ demo 取 z 分量（Z 平面單軸）
+          // D 類：rotateLocal XYZ 三分量全存（docs §10.1；LOCAL_ROTATE_EFFECT）
           if (!Array.isArray(propValue) || typeof propValue === 'string'
             || propValue.length !== 3) {
             throw new Error('particleScript: Rotate expects XYZ(...)');
           }
-          const s = scalarFinal(propValue[2], mapped, isFade);
-          ev.final = s.final;
-          if (s.randomFinal) ev.randomFinal = true;
+          const fixed = propValue.every((c) => c.min === c.max);
+          if (fixed) {
+            ev.final = [propValue[0].min, propValue[1].min, propValue[2].min];
+          } else if (!isFade) {
+            // 非 fade 隨機 → MinMaxVec3 + randomFinal（§10.1 !IsFade 抽樣，
+            // applyFinal randFinal3 每次觸發抽樣——同 SIZE/VELOCITY/POSITION）
+            ev.final = new MinMaxVec3(
+              new MinMax(propValue[0].min, propValue[0].max),
+              new MinMax(propValue[1].min, propValue[1].max),
+              new MinMax(propValue[2].min, propValue[2].max),
+            ) as unknown as [number, number, number];
+            ev.randomFinal = true;
+          } else {
+            // fade 隨機 → 分量中點定值（applyInterp 需 tuple）
+            ev.final = [
+              (propValue[0].min + propValue[0].max) / 2,
+              (propValue[1].min + propValue[1].max) / 2,
+              (propValue[2].min + propValue[2].max) / 2,
+            ];
+          }
         } else if (mapped === 'ET_COLOR') {
           if (!Array.isArray(propValue) || typeof propValue === 'string'
             || propValue.length !== 4) {
@@ -648,6 +670,19 @@ export function parseParticleScript(
               case 'TRIGGERTIME': templet.triggerTime = mid; break;
               case 'LAYER': templet.layer = Math.round(mid); break;
               case 'LANDPOS': templet.landPos = mid; break; // cpp:1401 SetLandPosition
+              // D 類 SPHERICAL_EMIT（cpp:1372-1374：RADIUS 原值、
+              // AZIMUTH/POLAR deg×π/180 —— 發射時已是弧度）
+              case 'SPHERICAL_EMITRADIUS':
+                templet.sphericalEmitRadius = new MinMax(n.min, n.max);
+                break;
+              case 'SPHERICAL_EMITAZIMUTH':
+                templet.sphericalEmitAzimuth =
+                  new MinMax(n.min * Math.PI / 180, n.max * Math.PI / 180);
+                break;
+              case 'SPHERICAL_EMITPOLAR':
+                templet.sphericalEmitPolar =
+                  new MinMax(n.min * Math.PI / 180, n.max * Math.PI / 180);
+                break;
               default: break; // DRAWCOUNT/SCREW* 無 templet 欄位 → 純驗證
             }
             break;
@@ -684,6 +719,13 @@ export function parseParticleScript(
                 (v[1].min + v[1].max) / 2,
                 (v[2].min + v[2].max) / 2,
               ];
+            } else if (t.value === 'SPHERICAL_EMITROTATION') {
+              // D 類（cpp:1420：random 分量 ×π/180 → 弧度）
+              templet.sphericalEmitRotation = [
+                ((v[0].min + v[0].max) / 2) * Math.PI / 180,
+                ((v[1].min + v[1].max) / 2) * Math.PI / 180,
+                ((v[2].min + v[2].max) / 2) * Math.PI / 180,
+              ];
             }
             // LIGHTPOS/ADDROTATEREL → 純驗證
             break;
@@ -700,16 +742,22 @@ export function parseParticleScript(
             expectEquals();
             const s = readString();
             if (t.value === 'FINALPARTICLELIST') templet.finalSeqNameList.push(s);
-            else if (t.value === 'MESH') templet.meshName = s; // PT_MESH 渲染留 §9
+            else if (t.value === 'MESH') templet.meshName = s; // D 類 PT_MESH 渲染
             // SKINMESH/CHANGETEXXET/… → 純驗證
             break;
           }
           default: {
             // SeqAlphaBlendMode / SeqCullMode / SeqParticleType / SeqMeshRenderType /
-            // SeqBillboardType：值為 D3DBLEND_*/D3DCULL_*/PT_*/BT_* → 純驗證
+            // SeqBillboardType：值為 D3DBLEND_*/D3DCULL_*/PT_*/BT_*
             expectEquals();
             const v = next();
             if (t.type === 'SeqParticleTypeProp') templet.particleType = v.value;
+            else if (t.type === 'SeqAlphaBlendModeProp') {
+              // D 類：blend 存值（PT_MESH 管線變體 xMeshPipeFor 用；cpp:1346-1348）
+              if (t.value === 'SOURCEBLENDMODE') templet.sourceBlend = v.value;
+              else if (t.value === 'DESTBLENDMODE') templet.destBlend = v.value;
+            }
+            // CullMode/MeshRenderType/BillBoardType → 純驗證
             break;
           }
         }

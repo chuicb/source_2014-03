@@ -13,6 +13,13 @@
 
 用法：python3 tools/extract_xmesh.py [--kom-dir DIR] [--script PATH]
       [--mesh FILE ...]（--mesh = 只萃取指定檔，除錯用）
+      [--particle-script PATH]（D 類 PT_MESH：掃粒子 script 的 Mesh="…"，
+       .Y 即文字 X 檔；合併進既有 meshes.json，已抽檔不重抽、texture 保留）
+
+D 類背景：GameMajorParticle.txt 有 195 個 particleType=PT_MESH 序列（155 個
+唯一 Mesh 檔名，多為 .Y 擴名）——KOM 實測 .Y 即 `xof 0303txt` 文字 X
+（Head_MarkerR2.Y = 7,408B），與 .X 同 parser；先前 ⑮ 只掃 GameMajorXMeshPlayer
+的 MeshName=.X，粒子這批未抽。
 """
 import argparse, glob, json, os, re, struct, sys
 
@@ -82,19 +89,36 @@ def main() -> int:
     ap.add_argument('--kom-dir', default=DEFAULT_KOM_DIR)
     ap.add_argument('--script', default=DEFAULT_SCRIPT)
     ap.add_argument('--mesh', action='append', default=[], help='只萃取指定 .X（除錯）')
+    ap.add_argument('--particle-script', metavar='PATH',
+                    help='D 類 PT_MESH：改掃粒子 script 的 Mesh="…"（.Y 即文字 X）'
+                         '並**合併**進既有 meshes.json（不清舊檔）')
     args = ap.parse_args()
 
-    # 1) templet MeshName 集合
+    # 1) templet MeshName 集合（--particle-script → 粒子 script 的 Mesh= 檔名）
     if args.mesh:
         wanted = list(dict.fromkeys(args.mesh))
     else:
-        if not os.path.exists(args.script):
-            print(f'MISS script {args.script}', file=sys.stderr)
+        script = args.particle_script or args.script
+        if not os.path.exists(script):
+            print(f'MISS script {script}', file=sys.stderr)
             return 1
-        text = open(args.script, encoding='latin1').read()
-        wanted = list(dict.fromkeys(re.findall(r'MeshName\s*=\s*"([^"]+)"', text)))
+        text = open(script, encoding='latin1').read()
+        pat = (r'Mesh\s*=\s*"([^"]+)"' if args.particle_script
+               else r'MeshName\s*=\s*"([^"]+)"')
+        wanted = list(dict.fromkeys(re.findall(pat, text)))
     want = {n.lower(): n for n in wanted}
-    print(f'MeshName unique: {len(want)}')
+    print(f'{"Mesh=" if args.particle_script else "MeshName"} unique: {len(want)}')
+
+    # 合併模式（--particle-script）：既有 manifest 條目保留、已抽過的檔不重抽
+    manifest: list = []
+    if args.particle_script:
+        man_path = os.path.join(OUT_DIR, 'meshes.json')
+        if os.path.exists(man_path):
+            old = json.load(open(man_path, encoding='utf-8'))
+            for e in old.get('meshes', []):
+                manifest.append(e)
+                want.pop(e['file'].lower(), None)
+            print(f'append mode: keep {len(manifest)} existing, new want {len(want)}')
 
     # 2) kom XML 索引（first hit wins；不解壓）——兩次 pass：
     #    pass-A 收 .X；pass-B 補貼圖（TextureFilename 事後才知）
@@ -134,7 +158,6 @@ def main() -> int:
         return out
 
     os.makedirs(OUT_DIR, exist_ok=True)
-    manifest = []
     tex_need: dict[str, str] = {}   # lower tga → 原名
     tex_png: dict[str, str] = {}    # lower tga → png檔名
     n_mesh = n_tex = 0
@@ -175,9 +198,15 @@ def main() -> int:
         n_tex += 1
 
     # manifest texture 欄位指到 png（無 tga → null）
+    # 合併模式：既有條目已是 png 名 → 只重映射本次新抽的 .tga 原名
     for e in manifest:
-        tl = (e['texture'] or '').lower()
-        e['texture'] = tex_png.get(tl) if e['texture'] else None
+        t = e['texture']
+        if not t:
+            continue
+        if t.lower().endswith('.tga'):
+            e['texture'] = tex_png.get(t.lower())
+        elif not t.lower().endswith('.png'):
+            e['texture'] = None  # 非 tga（dds 等）→ 無 png，同舊版 null
 
     with open(os.path.join(OUT_DIR, 'meshes.json'), 'w', encoding='utf-8') as fh:
         json.dump({'meshes': manifest}, fh, ensure_ascii=False, indent=1)

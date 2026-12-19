@@ -4,9 +4,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { WgslReflect } from 'wgsl_reflect/wgsl_reflect.module.js';
 import {
   parseXFile, evalTrack, mat4FromTRS, mat4FromRaw, mat4ToTRS, mat4Mul,
-  xFrameLocalMatrix, X_TICKS_PER_SECOND, X_MESH_WGSL,
+  quatFromYawPitchRoll, xFrameLocalMatrix, X_TICKS_PER_SECOND, X_MESH_WGSL,
   type XFileData, type XAnimation, type XFrameNode,
 } from '../src/render/xfile.js';
+import { rotYawPitchRoll } from '../src/render/particle.js';
 
 const X_PATH = 'public/data/xmesh/Effect_ElSword_FlameGagerLand.X';
 function loadReal(): XFileData | null {
@@ -164,9 +165,13 @@ test('manifest meshes.json v2：全 templet .X 索引（⑮ 懶載入）', (t) =
   const names = new Set(man.meshes.map((m) => m.file));
   assert.ok(names.has('Effect_ElSword_FlameGagerLand.X'), 'demo mesh 在 manifest');
   for (const m of man.meshes) {
-    assert.ok(m.file.toLowerCase().endsWith('.x'), m.file);
+    // D 類：粒子 PT_MESH 的 .Y（= 文字 X，頭 `xof 0303txt`）同入 manifest
+    const lf = m.file.toLowerCase();
+    assert.ok(lf.endsWith('.x') || lf.endsWith('.y'), m.file);
     if (m.texture !== null) assert.ok(m.texture.endsWith('.png'), m.texture);
   }
+  // D 類粒子 mesh 樣本（GameMajorParticle.txt Mesh= → .Y）
+  assert.ok(names.has('Head_MarkerR2.y'), 'PT_MESH .Y 在 manifest');
 });
 
 // ------------------------------------------------------- 真檔（fixture 缺 → skip）
@@ -249,4 +254,30 @@ test('X_MESH_WGSL 可反射 + 光照/blend 要件（⑯ offline 閘）', () => {
   // UBO 欄位序 = main.ts pack（mvp/model/color/light/emissive/specular/eye）
   assert.match(X_MESH_WGSL, /mvp : mat4x4f,/);
   assert.match(X_MESH_WGSL, /model : mat4x4f,/);
+});
+
+test('quatFromYawPitchRoll：與 rotYawPitchRoll 同式（M=Ry·Rx·Rz，D 類）', () => {
+  // mat4FromTRS(quat) 旋轉任意向量 = particle.rotYawPitchRoll 同結果
+  const v: [number, number, number] = [0.3, 0.7, -0.2];
+  for (const e of [[30, 60, 90], [0, 0, 45], [10, -20, 30], [-70, 15, 0]]) {
+    const m = mat4FromTRS([0, 0, 0], quatFromYawPitchRoll(e[0], e[1], e[2]), [1, 1, 1]);
+    const out: [number, number, number] = [
+      m[0] * v[0] + m[4] * v[1] + m[8] * v[2],
+      m[1] * v[0] + m[5] * v[1] + m[9] * v[2],
+      m[2] * v[0] + m[6] * v[1] + m[10] * v[2],
+    ];
+    const exp = rotYawPitchRoll(v, e[0], e[1], e[2]);
+    for (let i = 0; i < 3; i++) {
+      assert.ok(
+        Math.abs(out[i] - exp[i]) < 1e-6,
+        `euler=${e} i=${i} out=${out[i]} exp=${exp[i]}`,
+      );
+    }
+  }
+  // 單軸特例：yaw 90° → (1,0,0) 變 (0,0,−1)（col0 = m[0..2]）
+  const q = quatFromYawPitchRoll(0, 90, 0);
+  const m = mat4FromTRS([0, 0, 0], q, [1, 1, 1]);
+  assert.ok(Math.abs(m[0]) < 1e-6, `m[0]=${m[0]}`);
+  assert.ok(Math.abs(m[1]) < 1e-6, `m[1]=${m[1]}`);
+  assert.ok(Math.abs(m[2] - -1) < 1e-6, `m[2]=${m[2]}`);
 });

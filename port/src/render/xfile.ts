@@ -572,6 +572,34 @@ export function xFrameLocalMatrix(
   return mat4FromTRS(pos, quat, scale);
 }
 
+/**
+ * D 類：Yaw(y)/Pitch(x)/Roll(z)（**度**）→ quat，M = Ry·Rx·Rz —— 與
+ * particle.rotYawPitchRoll 同式（D3DXMatrixRotationYawPitchRoll 對位）。
+ * 用途：PT_MESH 粒子與 XMesh 實例世界矩陣的 R 分量
+ * （KTDGXMeshPlayer.cpp:1842-1844 GetMatrix().Rotate(rotate+rotateLocal)）。
+ */
+export function quatFromYawPitchRoll(
+  xDeg: number,
+  yDeg: number,
+  zDeg: number,
+): [number, number, number, number] {
+  const d = Math.PI / 360; // 半角
+  const sx = Math.sin(xDeg * d); const cx = Math.cos(xDeg * d);
+  const sy = Math.sin(yDeg * d); const cy = Math.cos(yDeg * d);
+  const sz = Math.sin(zDeg * d); const cz = Math.cos(zDeg * d);
+  // q = qy ⊗ qx ⊗ qz（Hamilton；Q = [x, y, z, w]）
+  const qm = (
+    a: [number, number, number, number],
+    b: [number, number, number, number],
+  ): [number, number, number, number] => [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+  return qm([0, sy, 0, cy], qm([sx, 0, 0, cx], [0, 0, sz, cz]));
+}
+
 // ---------------------------------------------------------------- ⑯ shader
 /** XMesh mesh WGSL（⑯：半 Lambert + Blinn-Phong + emissive；法線 null → fullbright。
  *  UBO 208B = mvp16+model16+color4+light4+emissive4+specular4+eye4；見 main.ts pack） */

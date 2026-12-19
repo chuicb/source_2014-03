@@ -29,8 +29,8 @@ import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/partic
 import { parseParticleScript } from './render/particleScript.js';
 import { parseXMeshScript, xMeshBlendFactor } from './render/xmeshPlayer.js';
 import {
-  mat4Mul, mat4FromTRS, xFrameLocalMatrix, X_TICKS_PER_SECOND,
-  X_MESH_WGSL,
+  mat4Mul, mat4FromTRS, quatFromYawPitchRoll, xFrameLocalMatrix,
+  X_TICKS_PER_SECOND, X_MESH_WGSL,
   type XFrameNode, type XAnimation, type XMeshData, type XMaterial, type Mat4,
 } from './render/xfile.js';
 import { parseXFileBytes } from './render/xfileBin.js';
@@ -1337,8 +1337,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     // ②c XMesh mesh 實例（⑭ XMesh mesh 渲染接線：fullbright alpha + depth；
     //    tick = aniTime 秒 × 4800 ticks/s（cpp fAniMaxTime 慣例）；層級合成
     //    M = instance(T·S) × outer(anim TRS|bind) × inner(FTM)，見 xfile.ts 檔頭）
-    if (xMeshAssets.size > 0) {
-      const drawTree = (
+    //    D 類：drawTree 提升作用域 —— 粒子 PT_MESH 分支（③）亦共用）
+    const drawTree = (
         asset: XMeshAsset, nodes: readonly XFrameNode[], parent: Mat4,
         anims: XAnimation[] | undefined, tick: number,
         color: readonly [number, number, number, number],
@@ -1382,6 +1382,7 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
           drawTree(asset, node.children, world, anims, tick, color, pipe);
         }
       };
+      if (xMeshAssets.size > 0) {
       for (const { inst, scale } of xmeshSystem.visible()) {
         // templet MeshName 即 .X 檔名（KTDGXMeshPlayer.cpp:1368 OpenXMesh(meshName)）
         const file = inst.templetData.meshName;
@@ -1393,10 +1394,16 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         else { const k = asset.animSets.keys().next(); setKey = k.done ? undefined : k.value; }
         const anims = setKey !== undefined ? asset.animSets.get(setKey) : undefined;
         const tick = inst.aniTime * X_TICKS_PER_SECOND;
-        // 實例矩陣 = T(pos)·S(scale)（rotate/dirSpeed 旋轉 = D 類留待）
+        // D 類：實例矩陣 = T(pos)·R(rotate+rotateLocal)·S(scale)
+        // （cpp:1842-1844 GetMatrix().Rotate(vRot deg) → .Move → .Scale）
+        const rd = inst.rotate;
+        const rl = inst.rotateLocal;
+        const quat = quatFromYawPitchRoll(
+          rd[0] + rl[0], rd[1] + rl[1], rd[2] + rl[2],
+        );
         const mi = mat4FromTRS(
           [inst.pos[0], inst.pos[1], inst.pos[2]],
-          [0, 0, 0, 1],
+          quat,
           [scale[0], scale[1], scale[2]],
         );
         const td = inst.templetData;
@@ -1407,7 +1414,35 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
 
     // ③ 粒子（側視 XY 平面 quad；textureID → atlas cell UV，doc05 §2.2）
     const pv: number[] = [];
-    for (const { p: pt, scale } of particles.visibleParticles()) {
+    for (const { p: pt, scale, templet } of particles.visibleParticles()) {
+      // D 類 PT_MESH/PT_SKINMESH：per-particle mesh 繪製（cpp:3433-3437 分派
+      // → OnFrameRenderMesh_Draw cpp:4709+：矩陣 Move(posCrash)→
+      // RotateDegree(rotate+rotateLocal)→Scale(size×scaleFactor)、
+      // color=part.color；SKINMESH 同路 —— 骨骼動畫留待 → 靜態 bind 近似，
+      // 同 XSkinMesh 政策；MeshRenderType RT_*卡通描邊留待 → 標準管線）
+      if (templet.particleType === 'PT_MESH'
+        || templet.particleType === 'PT_SKINMESH') {
+        const file = templet.meshName;
+        if (file !== '') {
+          if (!xMeshAssets.has(file)) triggerXMesh(file); // ⑮ 懶載入首用
+          else {
+            const asset = xMeshAssets.get(file)!;
+            if (asset.bind) {
+              const quat = quatFromYawPitchRoll(
+                pt.rotate[0], pt.rotate[1], pt.rotate[2],
+              );
+              const mi = mat4FromTRS(
+                [pt.pos[0], pt.pos[1], pt.pos[2]],
+                quat,
+                [pt.size[0] * scale[0], pt.size[1] * scale[1], pt.size[2] * scale[2]],
+              );
+              const pipe = xMeshPipeFor(templet.sourceBlend, templet.destBlend);
+              drawTree(asset, asset.roots, mi, undefined, 0, pt.color, pipe);
+            }
+          }
+        }
+        continue; // cpp m_pXMesh null → return（不畫 quad）
+      }
       const sx = Math.max(2, pt.size[0]) * scale[0]; // ⑪ SetScaleFactor（h:1431）
       const sy = Math.max(2, pt.size[0]) * scale[1];
       const [x, y, z] = pt.pos;

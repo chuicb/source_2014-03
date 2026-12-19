@@ -100,13 +100,20 @@ test('粒子積分 + 死亡（§4.3 EventTimer > Lifetime）', () => {
   const p = makeParticle([0, 0, 0], 0.5, 0);
   p.velocity = [100, 0, 0];
   particleFrameMove(p, 0.1, [0, -50, 0]);
-  assert.ok(Math.abs(p.pos[0] - 10) < 1e-9);
+  // D 類 accum 消費制（h:345-351）：本幀位移來自上幀 flush 的
+  // velocityToAccum（此處尚無 → 0）；gravity 立即入 v 與 0.5·dt²·g
+  assert.ok(Math.abs(p.pos[0] - 0) < 1e-9);
   assert.ok(Math.abs(p.velocity[1] - (-5)) < 1e-9);
-  assert.equal(p.eventTimerOld, 0);
+  assert.ok(Math.abs(p.velocityToAccum[1] - (-0.25)) < 1e-9); // 0.5·0.01·(−50)
+  // 序列圈 flush 语义：accum += v×dt → 下幀 move 消費
+  p.velocityToAccum[0] += p.velocity[0] * 0.1; // 100×0.1 = 10
+  particleFrameMove(p, 0.1, [0, 0, 0]);
+  assert.ok(Math.abs(p.pos[0] - 10) < 1e-9, `pos.x=${p.pos[0]}`);
+  assert.equal(p.eventTimerOld, 0.1);
   assert.ok(p.alive);
   // 推到超生命
   for (let i = 0; i < 6; i++) particleFrameMove(p, 0.1, [0, 0, 0]);
-  assert.ok(!p.alive); // 0.6 > 0.5
+  assert.ok(!p.alive); // 0.7 > 0.5（age 0.1×7）
 });
 
 test('發射積分：分數結轉 + numParticles 上限（§4.2）', () => {
@@ -484,4 +491,93 @@ test('⑩ 真檔整合：UseLand 序列模擬 → 粒子不穿地（landPos 預�
     }
   }
   assert.ok(checked > 0, '模擬需有存活粒子');
+});
+
+// ---------------------------------------------------------------- D 類（效果全做）
+
+test('D 類 VELOCITY 單發 → velocityToAccum flush鏈（cpp:2000-2006/:5486）', () => {
+  const sys = new ParticleSystem(seq([0]));
+  sys.addTemplet(makeTemplet({
+    name: 'Vel', emitRate: new MinMax(0), lifetime: new MinMax(10),
+    events: [{
+      type: 'ET_VELOCITY', time: { min: 0.5, max: 0.5 }, fade: false,
+      final: [100, 0, 0],
+    }],
+  }));
+  const h = sys.createSequence('Vel', [0, 0, 0])!;
+  const inst = sys.get(h)!;
+  const p = inst.spawnAt([0, 0, 0]);
+  p.velocity = [10, 0, 0];
+  // 幀1（dt 0.4）：move 消費 0 → 事件未跨界 → 圈尾 flush(0.4)：10×0.4
+  sys.onFrameMove(0.4);
+  assert.ok(Math.abs(p.velocityToAccum[0] - 4) < 1e-9, `a=${p.velocityToAccum[0]}`);
+  // 幀2（dt 0.2，跨 min=0.5）：move 先消費 4 → pos=4；事件 flush(0.5)
+  // 補舊速 10×0.1 → 設 100 → 圈尾 flush(0.6) 補 100×0.1 → accum=11
+  sys.onFrameMove(0.2);
+  assert.ok(Math.abs(p.pos[0] - 4) < 1e-9, `pos=${p.pos[0]}`);
+  assert.equal(p.velocity[0], 100);
+  assert.ok(Math.abs(p.velocityToAccum[0] - 11) < 1e-9, `a=${p.velocityToAccum[0]}`);
+  // 幀3（dt 0.1）：move 消費 11 → pos=15；圈尾 flush → 100×0.1
+  sys.onFrameMove(0.1);
+  assert.ok(Math.abs(p.pos[0] - 15) < 1e-9, `pos=${p.pos[0]}`);
+});
+
+test('D 類 POSITION fade → PositionGap（cpp:2106-2157 + h:373）', () => {
+  const e: ParticleEvent = {
+    type: 'ET_POSITION', time: { min: 0.2, max: 0.6 }, fade: true,
+    final: [100, 0, 0],
+  };
+  const p = makeParticle([0, 0, 0], 10, 0);
+  // 窗首：① 捕 positionFinal + ③ gap=(final−pos)×ratio
+  // lo=max(fOld,min)=0.2、denom=0.4、ratio=(0.3−0.2)/0.4=0.25 → gap.x=25
+  p.eventTimerOld = 0.1;
+  p.eventTimer = 0.3;
+  assert.equal(runEvent(e, p, 0.2, () => 0), true);
+  assert.equal(p.positionFinal[0], 100);
+  assert.ok(Math.abs(p.positionGap[0] - 25) < 1e-9, `gap=${p.positionGap[0]}`);
+  assert.equal(p.pos[0], 0); // ③ 不動 pos
+  // h:373 move 消費 gap
+  particleFrameMove(p, 0.1, [0, 0, 0]);
+  assert.ok(Math.abs(p.pos[0] - 25) < 1e-9, `pos=${p.pos[0]}`);
+  // 窗尾 ②：pos=rand（final 定值 → 100）、gap=0
+  p.eventTimerOld = 0.55;
+  p.eventTimer = 0.7;
+  assert.equal(runEvent(e, p, 0.1, () => 0), true);
+  assert.equal(p.pos[0], 100);
+  assert.equal(p.positionGap[0], 0);
+});
+
+test('D 類 dirSpeed 全軸方向：rotate=(0,90,0) → (1,0,0) 轉 −Z（h:375-389）', () => {
+  const p = makeParticle([0, 0, 0], 10, 0);
+  p.dirSpeed = 10;
+  p.rotate = [0, 90, 0];
+  particleFrameMove(p, 0.1, [0, 0, 0]);
+  assert.ok(Math.abs(p.pos[2] - -1) < 1e-9, `z=${p.pos[2]}`);
+  assert.ok(Math.abs(p.pos[0]) < 1e-9);
+  // pitch=(90,0,0)：Rx(90) · (1,0,0) = (1,0,0) 不動；驗 roll=(0,0,90) → +Y
+  const p2 = makeParticle([0, 0, 0], 10, 0);
+  p2.dirSpeed = 10;
+  p2.rotate = [0, 0, 90];
+  particleFrameMove(p2, 0.1, [0, 0, 0]);
+  assert.ok(Math.abs(p2.pos[1] - 1) < 1e-9, `y=${p2.pos[1]}`);
+});
+
+test('D 類 SPHERICAL_EMIT 發射：球座標 offset（cpp:5057-5084）', () => {
+  const sys = new ParticleSystem(seq([0]));
+  sys.addTemplet(makeTemplet({
+    name: 'Sph', emitRate: new MinMax(10), numParticles: 1,
+    lifetime: new MinMax(10),
+    sphericalEmitRadius: new MinMax(10), // 固定 10
+    sphericalEmitAzimuth: new MinMax(0), // 0 弧度
+    sphericalEmitPolar: new MinMax(0),
+  }));
+  const h = sys.createSequence('Sph', [5, 0, 0])!;
+  const inst = sys.get(h)!;
+  sys.onFrameMove(1); // 發射 1 顆
+  assert.equal(inst.particles.length, 1);
+  const p = inst.particles[0];
+  // offset = [10·cos0·cos0, 10·sin0, 10·sin0·cos0] = [10,0,0] → pos=[15,0,0]
+  assert.ok(Math.abs(p.pos[0] - 15) < 1e-9, `x=${p.pos[0]}`);
+  assert.ok(Math.abs(p.pos[1]) < 1e-9);
+  assert.ok(Math.abs(p.pos[2]) < 1e-9);
 });

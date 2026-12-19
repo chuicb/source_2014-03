@@ -163,9 +163,14 @@ test('parse：非 fade 可抽樣型事件 → MinMax + randomFinal（§10.1 !IsF
   assert.equal(mv.x.max, 20);
   const rot = s.events[1];
   assert.equal(rot.randomFinal, true);
-  const mm = rot.final as unknown as { min: number; max: number };
-  assert.equal(mm.min, 0);
-  assert.equal(mm.max, 360);
+  // D 類：Rotate XYZ 三分量 → MinMaxVec3（x/y 固定 0、z random(0,360)）
+  const rm = rot.final as unknown as {
+    x: { min: number; max: number }; z: { min: number; max: number };
+  };
+  assert.equal(rm.x.min, 0);
+  assert.equal(rm.x.max, 0);
+  assert.equal(rm.z.min, 0);
+  assert.equal(rm.z.max, 360);
 });
 
 test('parse：錯誤路徑（C++ throw 對位）', () => {
@@ -354,4 +359,47 @@ test('⑫=B atlas.json：格式 + demo 四貼圖 id 覆蓋（asset skip 規則�
   // atlas.png 存在且為 PNG 魔數
   const png = readFileSync('public/data/particle/atlas.png');
   assert.deepEqual([...png.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+});
+
+test('D 類 SPHERICAL_EMIT token 解析（cpp:1372-1376/:1420 度→弧度）', () => {
+  const script = [
+    'particlesystem "S" 1 { eventsequence "E" {',
+    '  Lifetime = 1',
+    '  SPHERICAL_EMITRADIUS = random(50, 100)',
+    '  SPHERICAL_EMITAZIMUTH = random(0, 360)',
+    '  SPHERICAL_EMITPOLAR = random(-90, 90)',
+    '  SPHERICAL_EMITROTATION = XYZ(10, 20, 30)',
+    '  Initial  Size = XYZ(1, 1, 1)',
+    '} }',
+  ].join('\n');
+  const s = parseParticleScript(script).sequences[0];
+  assert.ok(s.sphericalEmitRadius !== undefined);
+  assert.equal(s.sphericalEmitRadius.min, 50); // RADIUS 不轉
+  assert.equal(s.sphericalEmitRadius.max, 100);
+  assert.ok(s.sphericalEmitAzimuth !== undefined);
+  assert.ok(Math.abs(s.sphericalEmitAzimuth.max - 2 * Math.PI) < 1e-9); // 360°
+  assert.ok(s.sphericalEmitPolar !== undefined);
+  assert.ok(Math.abs(s.sphericalEmitPolar.min - -Math.PI / 2) < 1e-9); // −90°
+  const rot = s.sphericalEmitRotation!;
+  assert.ok(Math.abs(rot[0] - 10 * Math.PI / 180) < 1e-9);
+  assert.ok(Math.abs(rot[1] - 20 * Math.PI / 180) < 1e-9);
+  assert.ok(Math.abs(rot[2] - 30 * Math.PI / 180) < 1e-9);
+});
+
+test('D 類 SOURCEBLENDMODE/DESTBLENDMODE 落值（PT_MESH 管線變體）', () => {
+  const script = [
+    'particlesystem "S" 1 { eventsequence "E" {',
+    '  Lifetime = 1',
+    '  SourceBlendMode = D3DBLEND_ONE',
+    '  DestBlendMode = D3DBLEND_ONE',
+    '  ParticleType = PT_MESH',
+    '  Mesh = "Head_MarkerR2.y"',
+    '  Initial  Size = XYZ(1, 1, 1)',
+    '} }',
+  ].join('\n');
+  const s = parseParticleScript(script).sequences[0];
+  assert.equal(s.sourceBlend, 'D3DBLEND_ONE');
+  assert.equal(s.destBlend, 'D3DBLEND_ONE');
+  assert.equal(s.particleType, 'PT_MESH');
+  assert.equal(s.meshName, 'Head_MarkerR2.y');
 });
