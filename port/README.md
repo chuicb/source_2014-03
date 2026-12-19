@@ -34,7 +34,7 @@
 | physics/05–07 碰撞/傷害/連段（UnitToUnit §13 主迭代整合） | `src/combat/*` | ✅ 三模組 + 主迭代 |
 | physics/08–09 Buff/技能樹（Enum.lua 哨兵 + Buff/Skill 真檔載入器） | `src/progress/*` | ✅ 兩模組 + 載入器 |
 | physics/10 §3 NPC AI（GUNPCAI 主循環：INIT_AI/targeting/moving/隨機跳） | `src/ai/npc.ts` | ✅ 真檔 ANU + 端到端 |
-| rendering/01–06 卡通管線（0 pixel shader、19 techniques） | `src/render/*` | ⬜ 路線（最大塊） |
+| rendering/01–06 卡通管線（0 pixel shader、19 techniques） | `src/render/*` | ✅ 五 pipeline 變體 + 雙 pass + ramp |
 | rendering/07 §5 fetch 佇列（IO 階→DeviceManager 交棒；init 資料背景化） | `src/core/loadQueue.ts` | ✅ 真檔背景載入 |
 | assets/02 KL→Lua（KOM 內 lua 反編譯 → 資料直吃） | `tools/kl_decompile.py`（自動降級梯）+ `src/data/luaTable.ts` | ✅ 真檔 4,498/4,498 + INIT_PHYSIC 覆寫 |
 | assets/03 173 包 census | `../../docs/assets/03-kom-census.tsv` | ✅ 資料就緒 |

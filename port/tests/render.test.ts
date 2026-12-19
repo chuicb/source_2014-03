@@ -10,9 +10,12 @@ import {
   applyRenderParamToUniforms,
   computeFog,
   fogFactor,
+  flowFactor,
+  FLOW_FREQ,
   type RenderParam,
 } from '../src/render/renderTypes.js';
-import { packCartoonUniform, boxMesh, CARTOON_UNIFORM_SIZE } from '../src/render/cartoon.js';
+import { packCartoonUniform, boxMesh, CARTOON_UNIFORM_SIZE, celRampData } from '../src/render/cartoon.js';
+import { variantFor, allVariants } from '../src/render/techniques.js';
 
 test('RENDER_TYPE ↔ technique 名稱表（docs §1，19 techniques）', () => {
   assert.equal(Object.keys(RT).length, 19);
@@ -107,4 +110,148 @@ test('packCartoonUniform 112B 佈局 + boxMesh 幾何', () => {
     assert.ok(Math.abs(Math.hypot(nx, ny, nz) - 1) < 1e-6);
   }
   assert.equal(Math.max(...m.indices), 23); // 索引範圍
+});
+
+// ---------------------------------------------------------------------------
+// rendering/01–06 聚合：cel ramp（CTT×4 階）/ pack 擴充欄位 / flow 頻帶
+// ---------------------------------------------------------------------------
+
+test('cartoon：celRampData 10 型皆 256×4、配方兩兩相異', () => {
+  const datas: Uint8Array[] = [];
+  for (let ctt = 0; ctt < 10; ctt++) {
+    const d = celRampData(ctt);
+    assert.equal(d.length, 1024, `ctt=${ctt} size`);
+    datas.push(d);
+  }
+  for (let a = 0; a < 10; a++) {
+    for (let b = a + 1; b < 10; b++) {
+      assert.ok(!datas[a].every((v, i) => v === datas[b][i]), `ctt ${a} vs ${b} distinct`);
+    }
+  }
+});
+
+test('cartoon：celRampData 色帶語意（NORMAL 單調 / DAMAGE 紅 / INVINCIBLE 白 / PETRIFIED 灰）', () => {
+  const normal = celRampData(CTT.CTT_NORMAL);
+  for (let x = 1; x < 256; x++) {
+    assert.ok(normal[x * 4] >= normal[(x - 1) * 4], `normal band monotonic @${x}`);
+  }
+  const avg = (d: Uint8Array, off: number) => {
+    let s = 0;
+    for (let x = 0; x < 256; x++) s += d[x * 4 + off];
+    return s / 256;
+  };
+  assert.ok(avg(celRampData(CTT.CTT_DAMAGE), 0) > avg(celRampData(CTT.CTT_DAMAGE), 2) + 40, 'damage redder');
+  assert.ok(Math.abs(avg(normal, 0) - avg(normal, 2)) < 2, 'normal neutral');
+  assert.ok(avg(celRampData(CTT.CTT_INVINCIBLE), 0) >= 220, 'invincible near-white');
+  const pet = celRampData(CTT.CTT_PETRIFIED);
+  assert.ok(Math.abs(avg(pet, 0) - avg(pet, 2)) < 16, 'petrified gray');
+});
+
+test('cartoon：packCartoonUniform flow 欄位（240B；f[28..35] 由變體決定）', () => {
+  const vp = new Float32Array(16);
+  for (let i = 0; i < 16; i++) vp[i] = i + 1;
+  const p: RenderParam = {
+    ...defaultRenderParam(),
+    renderType: RT.RT_LIGHT_FLOW_WORLD_Y,
+    fLightFlowWide: 0.5,
+    fLightFlowImpact: 2.5,
+  };
+  const buf = new ArrayBuffer(CARTOON_UNIFORM_SIZE);
+  packCartoonUniform(buf, vp, p);
+  const f = new Float32Array(buf);
+  assert.equal(CARTOON_UNIFORM_SIZE, 240);
+  assert.equal(f[28], 0.5);
+  assert.equal(f[29], 2.5);
+  assert.equal(f[30], variantFor(RT.RT_LIGHT_FLOW_WORLD_Y).flowAxis); // 1
+  assert.equal(f[31], variantFor(RT.RT_LIGHT_FLOW_WORLD_Y).flowSpace); // 0=world
+  const pp: RenderParam = { ...p, renderType: RT.RT_LIGHT_FLOW_LOCAL_POINT, lightFlowPoint: [3, 4, 0] };
+  packCartoonUniform(buf, vp, pp);
+  const f2 = new Float32Array(buf);
+  assert.equal(f2[32], 3);
+  assert.equal(f2[33], 4);
+  assert.equal(f2[35], 1); // usePoint（POINT 型）
+  packCartoonUniform(buf, vp, p);
+  assert.equal(new Float32Array(buf)[35], 0); // 非 POINT
+});
+
+test('cartoon：packCartoonUniform §8.4 霧欄位（f[36..48]；bFog → fogEye.w）', () => {
+  const vp = new Float32Array(16);
+  for (let i = 0; i < 16; i++) vp[i] = i + 1;
+  const on: RenderParam = {
+    ...defaultRenderParam(),
+    bFog: true, bFogShow: true,
+    fogNearX: 0, fogFarX: 10000, fogNearY: 0, fogFarY: 3000,
+    fogDensity: 0.25, fogColor: [0.1, 0.2, 0.3, 1],
+  };
+  const buf = new ArrayBuffer(CARTOON_UNIFORM_SIZE);
+  packCartoonUniform(buf, vp, on, [10, 20, 30]);
+  const f = new Float32Array(buf);
+  assert.equal(f[43], 1); // fogEye.w = bFog
+  assert.equal(f[40], 10);
+  assert.equal(f[41], 20);
+  assert.equal(f[42], 30);
+  assert.ok(Math.abs(f[36] - 1) < 1e-6); // far/(far−near) = 10000/10000
+  assert.ok(Math.abs(f[37] - -1 / 10000) < 1e-9);
+  assert.ok(Math.abs(f[44] - 0.1) < 1e-6, 'fogColor.r (f32)');
+  assert.equal(f[48], 0.25); // density
+  packCartoonUniform(buf, vp, { ...defaultRenderParam() });
+  assert.equal(new Float32Array(buf)[43], 0); // 關霧
+});
+
+test('cartoon：packCartoonUniform texOffset 欄位（f[52..57]；stage1=ramp 滾動）', () => {
+  const vp = new Float32Array(16);
+  for (let i = 0; i < 16; i++) vp[i] = i + 1;
+  const p: RenderParam = {
+    ...defaultRenderParam(),
+    texOffsetStage0: [0.1, 0.2],
+    texOffsetStage1: [0.3, 0.4],
+    texOffsetStage2: [0.5, 0.6],
+  };
+  const buf = new ArrayBuffer(CARTOON_UNIFORM_SIZE);
+  packCartoonUniform(buf, vp, p);
+  const f = new Float32Array(buf);
+  const approx = (got: number, want: number) => assert.ok(Math.abs(got - want) < 1e-6, `${got} ≈ ${want}`);
+  approx(f[52], 0.1);
+  approx(f[53], 0.2);
+  approx(f[54], 0.3); // stage1.x = ramp 滾動（fsCartoon）
+  approx(f[55], 0.4);
+  approx(f[56], 0.5);
+  approx(f[57], 0.6);
+  // 前28 float 相容回歸
+  assert.equal(f[0], 1);
+  assert.equal(f[15], 16);
+  assert.equal(f[16], 1);
+  approx(f[27], 1.2); // fOutLineWide || CARTOON_OUTLINE_WIDTH（f32 回讀）
+});
+
+test('renderTypes：flowFactor 頻帶式（wide=0→0；WORLD_X 用 x；POINT 徑向；Y/Z 軸）', () => {
+  const p: RenderParam = { ...defaultRenderParam(), renderType: RT.RT_LIGHT_FLOW_WORLD_X };
+  assert.equal(flowFactor(p, [123, 45, 67]), 0); // wide=0
+  const q: RenderParam = { ...p, fLightFlowWide: 2, fLightFlowImpact: 0 };
+  assert.ok(Math.abs(flowFactor(q, [0, 0, 0]) - 1) < 1e-9); // sin(0)=0 → 2×0.5
+  const xc = Math.PI / FLOW_FREQ;
+  assert.ok(Math.abs(flowFactor(q, [xc, 99, 99]) - 1) < 1e-6); // sin(π)=0
+  assert.ok(Math.abs(flowFactor(q, [0, 777, 0]) - 1) < 1e-9); // y 不影響 WORLD_X
+  const pt: RenderParam = {
+    ...defaultRenderParam(),
+    renderType: RT.RT_LIGHT_FLOW_WORLD_POINT,
+    fLightFlowWide: 1,
+    fLightFlowImpact: 0,
+    lightFlowPoint: [10, 0, 0],
+  };
+  const want = 0.5 + 0.5 * Math.sin(5 * FLOW_FREQ); // 距離5
+  assert.ok(Math.abs(flowFactor(pt, [10, 3, 4]) - want) < 1e-9);
+  const y: RenderParam = { ...pt, renderType: RT.RT_LIGHT_FLOW_WORLD_Y, lightFlowPoint: [0, 0, 0] };
+  // wide=1、sin(π)=0 → band=0.5 → 0.5
+  assert.ok(Math.abs(flowFactor(y, [0, Math.PI / FLOW_FREQ, 0]) - 0.5) < 1e-6);
+  const z: RenderParam = { ...pt, renderType: RT.RT_LIGHT_FLOW_LOCAL_Z, lightFlowPoint: [0, 0, 0] };
+  assert.ok(Math.abs(flowFactor(z, [0, 0, 0]) - 0.5) < 1e-9); // coord=0 → 0.5×1
+});
+
+test('techniques：allVariants 19 型、pipeline 鍵5、越界抛錯', () => {
+  const all = allVariants();
+  assert.equal(all.length, 19);
+  assert.equal(all.map((v) => v.name).join(','), TECHNIQUE_NAMES.join(','));
+  assert.throws(() => variantFor(19));
+  assert.throws(() => variantFor(-1));
 });

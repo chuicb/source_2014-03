@@ -15,9 +15,10 @@ import { loadBuffTempletsFromLua } from './progress/buffData.js';
 import { loadSkillTempletsFromLua } from './progress/skillData.js';
 import { Dummy } from './game/dummy.js';
 import {
-  buildCartoonPipelines, packCartoonUniform, boxMesh,
+  buildCartoonPipelines, packCartoonUniform, boxMesh, CARTOON_UNIFORM_SIZE,
 } from './render/cartoon.js';
-import { defaultRenderParam, CTT, type RenderParam } from './render/renderTypes.js';
+import { defaultRenderParam, CTT, RT, TECHNIQUE_NAMES, type RenderParam, type RenderType } from './render/renderTypes.js';
+import { variantFor } from './render/techniques.js';
 import { parseKsm, meshIndices, type KsmFile } from './anim/ksm.js';
 import { skinFrame, setDuration } from './anim/animEval.js';
 import { parseLuaTables, type LuaTable } from './data/luaTable.js';
@@ -129,10 +130,14 @@ const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 // ── 鍵盤（pure/one 邊沿） ──
 const keys = new Set<string>();
 const oneFrame = new Set<string>();
+/** KeyR 循環 dummy 的 RENDER_TYPE（19 technique 預覽；docs06 §1） */
+let dummyRenderType: RenderType = RT.RT_CARTOON_BLACK_EDGE;
+
 window.addEventListener('keydown', (e) => {
   if (!keys.has(e.code)) oneFrame.add(e.code);
   keys.add(e.code);
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyX', 'KeyZ'].includes(e.code)) e.preventDefault();
+  if (e.code === 'KeyR') dummyRenderType = (((dummyRenderType as number) + 1) % 19) as RenderType;
   // 數字鍵 1-9 切換 NPC 動畫集（ANU.lua WAIT_ANIMATION_SET_NAME 同型）
   if (e.code.startsWith('Digit') && npc) {
     const n = Number(e.code.slice(5)) - 1;
@@ -292,6 +297,7 @@ const loop = new FixedTimestepLoop({
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
       + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
       + `| npc=${npcStatus} lua=${luaStatus} `
+      + `| RT ${TECHNIQUE_NAMES[dummyRenderType]}[R] `
       + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus} `
       + `| ${progStatus}`
       + (npc && npc.ksm.ac
@@ -646,20 +652,28 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       const p: RenderParam = hitFlash > 0
         ? { ...param, cartoonTexType: CTT.CTT_DAMAGE, color: [1, 0.4, 0.4, 1] }
         : param;
-      const staging = new ArrayBuffer(112);
-      packCartoonUniform(staging, viewProj, p);
+      // §8.1/techniques：renderType → pipeline 變體 + 條件外框 + CTT ramp
+      const uv = variantFor(p.renderType);
+      const staging = new ArrayBuffer(CARTOON_UNIFORM_SIZE);
+      packCartoonUniform(staging, viewProj, p, cam.eye);
       device.queue.writeBuffer(cartoon.uniformBuf, 0, staging);
-      pass.setBindGroup(0, cartoon.bindGroup);
+      pass.setBindGroup(0, cartoon.rampGroups[p.cartoonTexType]);
       pass.setVertexBuffer(0, unitVerts);
       pass.setIndexBuffer(unitIdx, 'uint16');
-      // p0 卡通
-      pass.setPipeline(cartoon.main);
+      pass.setPipeline(cartoon.pipelines[uv.pipeline]);
       pass.drawIndexed(36);
-      // p1 黑邊（cull front，法線膨脹）
-      pass.setPipeline(cartoon.outline);
-      pass.drawIndexed(36);
+      if (uv.outlinePass) { // p1 黑邊（cull front 法線膨脹；RT 1–4 才有）
+        pass.setPipeline(cartoon.pipelines.outline);
+        pass.drawIndexed(36);
+      }
     };
 
+    // KeyR 循環 dummy technique（§1）；flow 型：wide>0 + impact 隨時間驅動
+    dummyParam.renderType = dummyRenderType;
+    if (variantFor(dummyRenderType).shading === 'flow') {
+      dummyParam.fLightFlowWide = 0.6;
+      dummyParam.fLightFlowImpact = performance.now() / 400;
+    }
     // 動畫 root 擺動（rendering/02 MotionOffset 語意，×4 放大可視）
     drawUnit(player.pos.x, player.pos.y + player.animOffsetY * 4, player.pos.z, playerParam, 0);
     drawUnit(dummy.pos.x, dummy.pos.y, dummy.pos.z, dummyParam, dummy.hitFlash);
@@ -683,19 +697,21 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         base += mm.numVerts;
       }
       device.queue.writeBuffer(npc.vBuf, 0, combined.buffer as ArrayBuffer);
-      pass.setBindGroup(0, cartoon.bindGroup);
       pass.setVertexBuffer(0, npc.vBuf);
       pass.setIndexBuffer(npc.iBuf, npc.idxFormat);
-      const npcStaging = new ArrayBuffer(112);
+      const npcStaging = new ArrayBuffer(CARTOON_UNIFORM_SIZE);
       for (const sub of npc.subsets) {
         const p: RenderParam = { ...defaultRenderParam(), color: sub.color };
-        packCartoonUniform(npcStaging, viewProj, p);
+        const nv = variantFor(p.renderType);
+        packCartoonUniform(npcStaging, viewProj, p, cam.eye);
         device.queue.writeBuffer(cartoon.uniformBuf, 0, npcStaging);
-        pass.setPipeline(cartoon.main);
+        pass.setBindGroup(0, cartoon.rampGroups[p.cartoonTexType]);
+        pass.setPipeline(cartoon.pipelines[nv.pipeline]);
         pass.drawIndexed(sub.count, sub.start);
-        // p1 黑邊（反面外殼）
-        pass.setPipeline(cartoon.outline);
-        pass.drawIndexed(sub.count, sub.start);
+        if (nv.outlinePass) { // p1 黑邊（反面外殼）
+          pass.setPipeline(cartoon.pipelines.outline);
+          pass.drawIndexed(sub.count, sub.start);
+        }
       }
     }
 

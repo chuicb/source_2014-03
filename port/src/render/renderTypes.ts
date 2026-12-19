@@ -211,10 +211,10 @@ export interface FogUniforms {
 }
 
 /** bFogShow && bFog 才設；否則 g_bFog=false */
-export function computeFog(p: RenderParam, eye: [number, number, number]): FogUniforms {
+export function computeFog(p: RenderParam, eye: readonly [number, number, number]): FogUniforms {
   if (!(p.bFogShow && p.bFog)) {
     return {
-      g_fFog: [0, 0, 0, 0], g_fEye: eye, g_fColor: p.fogColor,
+      g_fFog: [0, 0, 0, 0], g_fEye: [eye[0], eye[1], eye[2]], g_fColor: p.fogColor,
       g_fDensity: p.fogDensity, g_bFog: false,
     };
   }
@@ -225,7 +225,7 @@ export function computeFog(p: RenderParam, eye: [number, number, number]): FogUn
       p.fogFarX / (x || 1), -1 / (x || 1),
       p.fogFarY / (y || 1), 1 / (y || 1),
     ],
-    g_fEye: eye,
+    g_fEye: [eye[0], eye[1], eye[2]],
     g_fColor: p.fogColor,
     g_fDensity: p.fogDensity,
     g_bFog: true,
@@ -241,4 +241,43 @@ export function fogFactor(fog: FogUniforms, worldPos: [number, number, number]):
   const xfog = fog.g_fFog[0] + Math.sqrt(dx * dx + dy * dy + dz * dz) * fog.g_fFog[1];
   const yfog = fog.g_fFog[2] + worldPos[1] * fog.g_fFog[3];
   return Math.max(xfog, yfog) - fog.g_fDensity;
+}
+
+// ---------------------------------------------------------------------------
+// §6 LIGHT_FLOW 頻帶（骨架近似；fx :1358-1492 未逐行移植 —— 本式為 TS/WGSL
+// 共同規格，shader 以同式實作）
+// ---------------------------------------------------------------------------
+
+/**
+ * 流光增強係數 ∈ [0, wide]：
+ * - 軸向（axis 0..2）：coord = 世界座標該軸分量
+ * - POINT（axis 3）：coord = 距 lightFlowPoint 徑向距離
+ * - 頻帶：`wide × (0.5 + 0.5 × sin(coord × FLOW_FREQ + impact))`
+ * - impact = 相位（呼叫端以時間驅動）；wide = 振幅（fLightFlowWide）
+ * - LOCAL/World：demo 無世界矩陣 → 同座標（骨架偏離點見 techniques header）
+ */
+export const FLOW_FREQ = 0.05;
+
+export function flowFactor(p: RenderParam, worldPos: [number, number, number]): number {
+  if (p.fLightFlowWide === 0) return 0;
+  let coord: number;
+  if (p.renderType === RT.RT_LIGHT_FLOW_WORLD_POINT
+    || p.renderType === RT.RT_LIGHT_FLOW_LOCAL_POINT) {
+    const dx = worldPos[0] - p.lightFlowPoint[0];
+    const dy = worldPos[1] - p.lightFlowPoint[1];
+    const dz = worldPos[2] - p.lightFlowPoint[2];
+    coord = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  } else if (
+    p.renderType === RT.RT_LIGHT_FLOW_WORLD_Y || p.renderType === RT.RT_LIGHT_FLOW_LOCAL_Y
+  ) {
+    coord = worldPos[1];
+  } else if (
+    p.renderType === RT.RT_LIGHT_FLOW_WORLD_Z || p.renderType === RT.RT_LIGHT_FLOW_LOCAL_Z
+  ) {
+    coord = worldPos[2];
+  } else {
+    coord = worldPos[0];
+  }
+  const band = 0.5 + 0.5 * Math.sin(coord * FLOW_FREQ + p.fLightFlowImpact);
+  return p.fLightFlowWide * band;
 }
