@@ -29,15 +29,47 @@
 // §3 字元 atlas — cell 索引 = 字元碼（0..255），cell 0 = 白格（無字型粒子用）
 // ---------------------------------------------------------------------------
 
-export const ATLAS = { SIZE: 512, CELL: 32, GRID: 16 } as const;
+export const ATLAS = { SIZE: 512, HEIGHT: 1024, CELL: 32, GRID: 16, BAND_Y: 512 } as const;
 
-/** 字元碼 → atlas UV rect（列優先：col = code%16、row = floor(code/16)；v 向下） */
+/** 粒子貼圖 band cell（⑫=B atlas.json；座標在 band 內，y 向下 → 畫面 BAND_Y+y） */
+export interface ParticleCell {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+let particleCells: readonly ParticleCell[] = [];
+
+/** atlas.json 載入後注入（main.ts onReady；早於粒子腳本解析） */
+export function setParticleCells(cells: readonly ParticleCell[]): void {
+  particleCells = cells;
+}
+
+/**
+ * textureID → atlas UV rect。
+ * - 0..255：字元格（doc05 §3；cell0 白 → 純色粒子）
+ * - ≥256：粒子貼圖 band（⑫=B atlas.json，id=firstId+；未知 id → 白格）
+ * v 向下（WebGPU）。
+ */
 export function cellRect(code: number): { u0: number; v0: number; u1: number; v1: number } {
+  if (code >= 256) {
+    const c = particleCells.find((k) => k.id === code);
+    if (c) {
+      const x = c.x / ATLAS.SIZE;
+      const y = (ATLAS.BAND_Y + c.y) / ATLAS.HEIGHT;
+      return { u0: x, v0: y, u1: (c.x + c.w) / ATLAS.SIZE, v1: (c.y + c.h + ATLAS.BAND_Y) / ATLAS.HEIGHT };
+    }
+    code = 0; // 未知粒子 id → 白格
+  }
   const c = Math.max(0, Math.min(255, code | 0));
   const col = c % ATLAS.GRID;
   const row = (c / ATLAS.GRID) | 0;
-  const s = ATLAS.CELL / ATLAS.SIZE;
-  return { u0: col * s, v0: row * s, u1: (col + 1) * s, v1: (row + 1) * s };
+  const su = ATLAS.CELL / ATLAS.SIZE;
+  const sv = ATLAS.CELL / ATLAS.HEIGHT; // 畫布 512×1024：字元格只佔上半
+  return { u0: col * su, v0: row * sv, u1: (col + 1) * su, v1: (row + 1) * sv };
 }
 
 // ---------------------------------------------------------------------------

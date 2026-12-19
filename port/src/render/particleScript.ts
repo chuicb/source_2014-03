@@ -229,8 +229,10 @@ export interface ParticleScriptParseResult {
   name: string;
   version: number;
   sequences: SequenceTemplet[];
-  /** TEXTURE 事件（atlas 名→ID 未接線）跳過行數 */
+  /** TEXTURE 事件跳過行數（**未提供** textureIds 時；⑫=B 提供後走解析） */
   skippedTextureEvents: number;
+  /** TEXTURE 名不在 atlas.json → 落白格（id 0）的次數 */
+  unknownTextureNames: number;
 }
 
 /** EventFactory（cpp:1670）**16 類全**（⑩：特種 9 類入映射，其餘僅 TEXTURE 跳過） */
@@ -271,7 +273,15 @@ function unquote(raw: string): string {
  * 事件行：[fade so] from a to b | at t | initial | final，接 prop = value。
  * 錯誤即 throw（原檔為 throw 字串，此處 Error）。
  */
-export function parseParticleScript(text: string): ParticleScriptParseResult {
+export interface ParticleScriptOpts {
+  /** ⑫=B：atlas.json 名（小寫）→ textureID（≥256 band）。缺 → TEXTURE 事件照舊跳過 */
+  textureIds?: ReadonlyMap<string, number>;
+}
+
+export function parseParticleScript(
+  text: string,
+  opts?: ParticleScriptOpts,
+): ParticleScriptParseResult {
   const tokens = tokenizeParticleScript(text);
   let i = 0;
 
@@ -450,6 +460,7 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
     version: 0,
     sequences: [],
     skippedTextureEvents: 0,
+    unknownTextureNames: 0,
   };
 
   // particlesystem "name" ver { … }
@@ -521,10 +532,30 @@ export function parseParticleScript(text: string): ParticleScriptParseResult {
         }
         const propValue = readEventValue(prop);
 
+        // ⑫=B：TEXTURE → ET_TEXTURE（name→atlas id；Initial Texture / at t Texture 同路）
+        if (prop.value === 'TEXTURE') {
+          if (!opts?.textureIds) {
+            result.skippedTextureEvents++; // 無 atlas 圖 → 舊跳過語意
+            continue;
+          }
+          if (typeof propValue !== 'string') {
+            throw new Error('particleScript: Texture expects quoted name');
+          }
+          const id = opts.textureIds.get(propValue.toLowerCase()) ?? 0;
+          if (id === 0) result.unknownTextureNames++;
+          templet.events.push({
+            type: 'ET_TEXTURE',
+            time: { min: time.min, max: time.max },
+            fade: isFade,
+            final: id,
+            direct: !isFade,
+          });
+          continue;
+        }
         const mapped = EVENT_TYPE_MAP[prop.value];
         if (mapped === undefined) {
           if (EVENT_SKIP_TEXTURE.has(prop.value)) {
-            result.skippedTextureEvents++; // atlas 名→ID 未接線（§9）
+            result.skippedTextureEvents++; // 無 opts 時已於上方處理；此處防 EVENT_TYPE_MAP 變更
           } else {
             // EventFactory 未識別 → 原檔 throw；真檔不至此
             throw new Error(`particleScript: unknown event type ${prop.value}`);

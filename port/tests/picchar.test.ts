@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  setParticleCells,
   ATLAS,
   cellRect,
   alignOrigin,
@@ -23,16 +24,38 @@ const seq = (vals: number[]) => {
 
 test('cellRect：字元碼 → atlas cell UV（doc05 §2.1 字元即索引）', () => {
   const white = cellRect(0); // 白格（無字型粒子）
-  assert.deepEqual(white, { u0: 0, v0: 0, u1: 32 / 512, v1: 32 / 512 });
+  assert.deepEqual(white, { u0: 0, v0: 0, u1: 32 / 512, v1: 32 / ATLAS.HEIGHT });
   const A = cellRect(65); // col=1, row=4
   assert.equal(A.u0, 32 / 512);
-  assert.equal(A.v0, (4 * 32) / 512);
+  assert.equal(A.v0, (4 * 32) / ATLAS.HEIGHT); // 512×1024：v 除畫布高
   assert.equal(A.u1, (2 * 32) / 512);
-  assert.equal(A.v1, (5 * 32) / 512);
-  // 越界夾到 0..255
-  assert.deepEqual(cellRect(999), cellRect(255));
+  assert.equal(A.v1, (5 * 32) / ATLAS.HEIGHT);
+  // 負值夾 0；≥256 走 band（未注入 → 白格 cell0）
   assert.deepEqual(cellRect(-5), cellRect(0));
+  assert.deepEqual(cellRect(999), cellRect(0));
   assert.equal(ATLAS.GRID * ATLAS.CELL, ATLAS.SIZE); // 16×32=512 滿版
+});
+
+test('cellRect：粒子 band（⑫=B atlas.json id≥256）+ 未知 id → 白格', () => {
+  setParticleCells([
+    { id: 256, name: 'smoke02.dds', x: 0, y: 0, w: 64, h: 64 },
+    { id: 259, name: 'GroundShockWave02.dds', x: 0, y: 256, w: 256, h: 256 },
+  ]);
+  // smoke02：band (0,0,64,64) → 畫布 y=512..576
+  const r = cellRect(256);
+  assert.equal(r.u0, 0);
+  assert.equal(r.v0, ATLAS.BAND_Y / ATLAS.HEIGHT);
+  assert.equal(r.u1, 64 / ATLAS.SIZE);
+  assert.equal(r.v1, (ATLAS.BAND_Y + 64) / ATLAS.HEIGHT);
+  // GroundShockWave：y=256 → 768..1024
+  const g = cellRect(259);
+  assert.equal(g.v0, (ATLAS.BAND_Y + 256) / ATLAS.HEIGHT);
+  assert.equal(g.v1, 1); // 滿底
+  // 未知 band id → 白格（不炸）
+  assert.deepEqual(cellRect(300), cellRect(0));
+  // 字元格不受 band 注入影響
+  assert.equal(cellRect(65).v0, (4 * 32) / ATLAS.HEIGHT);
+  setParticleCells([]); // 還原（測試序獨立）
 });
 
 test('alignOrigin：LEFT/CENTER/RIGHT 排版（doc05 §2.2 ALINE_TYPE）', () => {

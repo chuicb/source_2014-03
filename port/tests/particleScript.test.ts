@@ -291,3 +291,67 @@ test('真檔：DamageImpact random Emitrate / SummonLightVertical FinalParticleL
   // Gravity = XYZ(0, random(-2000, -3000), 0) → 中點 -2500 於檔中
   assert.ok(r.sequences.some((q) => q.gravity[1] === -2500));
 });
+
+test('⑫=B TEXTURE 事件：textureIds 解析 → ET_TEXTURE 落 id；無 opts → 舊跳過', () => {
+  const script = [
+    'particlesystem "S" 1.00 {',
+    '\teventsequence "TexSeq"',
+    '\t{',
+    '\t\tLifetime = 1',
+    '\t\tInitial\tTexture = "Smoke02.dds"',
+    '\t\tat 0.5 Texture = "missing.dds"',
+    '\t}',
+    '}',
+  ].join('\n');
+  const ids = new Map([['smoke02.dds', 256]]);
+  const r = parseParticleScript(script, { textureIds: ids });
+  const tex = r.sequences[0].events.filter((e) => e.type === 'ET_TEXTURE');
+  assert.equal(tex.length, 2);
+  assert.equal(tex[0].final, 256); // 名小寫查表
+  assert.equal(tex[0].direct, true); // initial 非 fade
+  assert.deepEqual(tex[0].time, { min: 0, max: 0 });
+  assert.equal(tex[1].final, 0); // 未知名 → 白格
+  assert.equal(tex[1].time.min, 0.5);
+  assert.equal(r.unknownTextureNames, 1);
+  assert.equal(r.skippedTextureEvents, 0); // 有 opts 不走跳過
+
+  // 無 opts → 舊語意（跳過 + 計數）
+  const r2 = parseParticleScript(script);
+  assert.equal(r2.sequences[0].events.filter((e) => e.type === 'ET_TEXTURE').length, 0);
+  assert.equal(r2.skippedTextureEvents, 2);
+});
+
+test('⑫=B atlas.json：格式 + demo 四貼圖 id 覆蓋（asset skip 規則同上）', (t) => {
+  const path = 'public/data/particle/atlas.json';
+  if (!existsSync(path)) {
+    t.skip('asset 未產出（tools/build_particle_atlas.py）');
+    return;
+  }
+  const j = JSON.parse(readFileSync(path, 'utf8')) as {
+    band: number; firstId: number;
+    cells: { id: number; name: string; x: number; y: number; w: number; h: number }[];
+  };
+  assert.equal(j.band, 512);
+  assert.equal(j.firstId, 256);
+  assert.equal(j.cells.length, 4);
+  const names = new Set(j.cells.map((c) => c.name.toLowerCase()));
+  for (const want of ['smoke02.dds', 'colorballgray.dds',
+    'ice_crystal_ring01.dds', 'groundshockwave02.dds']) {
+    assert.ok(names.has(want), want);
+  }
+  // 矩形唯一且不重疊、皆在 band 內、id 連續
+  const ids = j.cells.map((c) => c.id).sort((a, b) => a - b);
+  assert.deepEqual(ids, [256, 257, 258, 259]);
+  for (const c of j.cells) {
+    assert.ok(c.x >= 0 && c.y >= 0 && c.x + c.w <= 512 && c.y + c.h <= 512, c.name);
+    for (const d of j.cells) {
+      if (d === c) continue;
+      const overlap = c.x < d.x + d.w && d.x < c.x + c.w
+        && c.y < d.y + d.h && d.y < c.y + c.h;
+      assert.ok(!overlap, `${c.name} ∩ ${d.name}`);
+    }
+  }
+  // atlas.png 存在且為 PNG 魔數
+  const png = readFileSync('public/data/particle/atlas.png');
+  assert.deepEqual([...png.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+});

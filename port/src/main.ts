@@ -32,7 +32,9 @@ import { EffectSetPlayer } from './render/effectSetPlayer.js';
 import { parseEffectSetScript, type EffectSetTemplet } from './render/effectSet.js';
 import { GameEffectSink, XMeshSystem, simpleUnitView } from './render/effectSetSink.js';
 import { DamageEffectSystem, parseDamageEffectScript } from './render/damageEffect.js';
-import { PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue } from './render/picchar.js';
+import {
+  PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue, setParticleCells,
+} from './render/picchar.js';
 import {
   DialogManager, UIDialog, UIChannel, DialogLayer, type UIDrawCmd,
 } from './render/uiDialog.js';
@@ -153,6 +155,9 @@ const effectPlayer = new EffectSetPlayer([], {
   },
 });
 /** demo 輪播清單（particle/damage/shake 各型覆蓋） */
+/** ⑫=B atlas.json 名（小寫）→ textureID；atlas.json onReady 先於粒子腳本（FIFO） */
+let particleTexIds: ReadonlyMap<string, number> | undefined;
+let atlasStatus = 'atlas…';
 const ES_DEMO_LIST = [
   'EffectSet_ELSWORD_WINDMILL', // particle+damage+shake
   'EffectSet_ELSWORD_ROLLING_SMASH', // particle+damage+shake
@@ -350,6 +355,7 @@ const loop = new FixedTimestepLoop({
       + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
       + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} xm=${xmStatus} `
       + `| es=${esStatus} play=${esPlayed}/${esTried} live=${effectPlayer.liveInstances.length} `
+      + `| ${atlasStatus} `
       + `de=${deStatus} dmgLive=${damageSystem.stats().live} xmLive=${xmeshSystem.stats().live} `
       + `| RT ${TECHNIQUE_NAMES[dummyRenderType]}[R] `
       + `| ani ${player.anim.track.set?.name ?? '-'} `
@@ -606,11 +612,41 @@ async function initWebGPU(): Promise<(() => void) | null> {
     },
   });
 
+  // ⑫=B 粒子貼圖 atlas（band512 + 名→id 表；須早於粒子腳本 → 同優先 FIFO）
+  loadQueue.open('data/particle/atlas.json', EPriority.PRIORITY_HIGH, {
+    onReady: (rec) => {
+      try {
+        const j = JSON.parse(decode(rec)) as {
+          cells: { id: number; name: string; x: number; y: number; w: number; h: number }[];
+        };
+        const m = new Map<string, number>();
+        for (const c of j.cells) m.set(c.name.toLowerCase(), c.id);
+        particleTexIds = m;
+        setParticleCells(j.cells);
+        atlasStatus = `atlas ${j.cells.length}`;
+      } catch {
+        atlasStatus = 'atlas-err';
+      }
+    },
+  });
+  loadQueue.open('data/particle/atlas.png', EPriority.PRIORITY_HIGH, {
+    onReady: (rec) => {
+      void createImageBitmap(new Blob([rec.data as BlobPart])).then((bm) => {
+        const ctx = atlasCanvas.getContext('2d')!;
+        ctx.drawImage(bm, 0, ATLAS.BAND_Y); // band → 畫布下半（512..1024）
+        device.queue.copyExternalImageToTexture(
+          { source: atlasCanvas }, { texture: atlasTex }, [ATLAS.SIZE, ATLAS.HEIGHT],
+        );
+        atlasStatus += ' +png';
+      }).catch(() => { atlasStatus += ' png-err'; });
+    },
+  });
+
   // 真粒子腳本（rendering/03 §2 token-stream；data036 → GameMajorParticle.txt）
   loadQueue.open('data/particle/GameMajorParticle.txt', EPriority.PRIORITY_HIGH, {
     onReady: (rec) => {
       try {
-        const parsed = parseParticleScript(decode(rec));
+        const parsed = parseParticleScript(decode(rec), { textureIds: particleTexIds });
         for (const sq of parsed.sequences) particles.addTemplet(sq); // ⑪ 真序列入池
         ptStatus = `OK ${parsed.sequences.length}seq`;
       } catch {
@@ -718,7 +754,7 @@ async function initWebGPU(): Promise<(() => void) | null> {
   // 字元 atlas（doc05 §3：預烘焙字型 atlas；cell0=白 → 純色粒子不變）
   const atlasCanvas = document.createElement('canvas');
   atlasCanvas.width = ATLAS.SIZE;
-  atlasCanvas.height = ATLAS.SIZE;
+  atlasCanvas.height = ATLAS.HEIGHT; // 上半字元格 + 下半粒子 band（⑫=B）
   {
     const ctx = atlasCanvas.getContext('2d')!;
     ctx.fillStyle = '#fff';
@@ -734,11 +770,13 @@ async function initWebGPU(): Promise<(() => void) | null> {
     }
   }
   const atlasTex = device.createTexture({
-    size: [ATLAS.SIZE, ATLAS.SIZE],
+    size: [ATLAS.SIZE, ATLAS.HEIGHT],
     format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
   });
-  device.queue.copyExternalImageToTexture({ source: atlasCanvas }, { texture: atlasTex }, [ATLAS.SIZE, ATLAS.SIZE]);
+  device.queue.copyExternalImageToTexture(
+    { source: atlasCanvas }, { texture: atlasTex }, [ATLAS.SIZE, ATLAS.HEIGHT],
+  );
 
   // 粒子管線（§8：blend per sequence；逐幀四邊形 + atlas 採樣，doc05 §3）
   const partModule = device.createShaderModule({
