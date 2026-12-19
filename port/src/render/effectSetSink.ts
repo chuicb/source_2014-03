@@ -86,6 +86,16 @@ export class XMeshSystem {
     return this.scales.get(h) ?? null;
   }
 
+  /** ⑭ 渲染列舉：活實例 + renderScale（setScale 記帳=Vec3 物件；缺省
+   *  instance.size=tuple —— 兩型別在此統一成 tuple） */
+  *visible(): Iterable<{ handle: number; inst: XMeshInstance; scale: [number, number, number] }> {
+    for (const [h, inst] of this.instances) {
+      if ((inst.state as XMeshInstanceState) === 'IS_DIE') continue;
+      const s = this.scales.get(h);
+      yield { handle: h, inst, scale: s ? [s.x, s.y, s.z] : inst.size };
+    }
+  }
+
   /** IS_DIE → 移除（PlayEnd/壽命盡，⑦ 狀態機） */
   frameMove(dt: number): void {
     for (const [h, inst] of [...this.instances]) {

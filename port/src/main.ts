@@ -28,6 +28,10 @@ import { applyInitPhysic } from './game/physic.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
 import { parseParticleScript } from './render/particleScript.js';
 import { parseXMeshScript } from './render/xmeshPlayer.js';
+import {
+  parseXFile, mat4Mul, mat4FromTRS, xFrameLocalMatrix, X_TICKS_PER_SECOND,
+  type XFrameNode, type XAnimation, type XMeshData, type Mat4,
+} from './render/xfile.js';
 import { EffectSetPlayer } from './render/effectSetPlayer.js';
 import { parseEffectSetScript, type EffectSetTemplet } from './render/effectSet.js';
 import { GameEffectSink, XMeshSystem, simpleUnitView } from './render/effectSetSink.js';
@@ -138,6 +142,13 @@ let npcStatus = 'loading';
 let luaStatus = 'loading';
 let ptStatus = 'loading'; // 真粒子腳本（data036 GameMajorParticle.txt）即時解析
 let xmStatus = 'loading'; // 真 XMeshPlayer 腳本（data036 GameMajorXMeshPlayer.txt）
+let xmAssetsStatus = 'loading'; // ⑭ 特效 .X 資產（data002.kom → tools/extract_xmesh.py）
+// ⑭ demo：templet meshName → data002.kom 特效 .X（僅 FLAME_GEYSER 兩件；
+// 全對照表（.X 內檔名 vs 腳本名，如 FlameGeyser≠FlameGager）留待）
+const X_MESH_FILE: Record<string, string> = {
+  FlameGeyserLand: 'Effect_ElSword_FlameGagerLand.X',
+  FlameGeyser: 'Effect_ElSword_FlameGager.X',
+};
 let esStatus = 'loading'; // ⑪ EffectSet 編排（data036 EffectSet.decompiled.lua）
 let deStatus = 'loading'; // ⑪ DamageEffect（data036 DamageEffect.lua KLM→明文）
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
@@ -169,7 +180,7 @@ const ES_DEMO_LIST = [
   'EffectSet_ELSWORD_WINDMILL', // particle+damage+shake
   'EffectSet_ELSWORD_ROLLING_SMASH', // particle+damage+shake
   'EffectSet_Rena_Wind_Sneaker_Foot', // particle
-  'EffectSet_ELSWORD_FLAME_GEYSER', // damage（mesh 渲染留 §9）
+  'EffectSet_ELSWORD_FLAME_GEYSER', // ⑭ mesh（FlameGeyserLand）+ damage
 ];
 let esDemoIdx = 0;
 let esPlayed = 0;
@@ -366,7 +377,7 @@ const loop = new FixedTimestepLoop({
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
       + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
-      + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} xm=${xmStatus} `
+      + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} xm=${xmStatus}/${xmAssetsStatus} `
       + `| es=${esStatus} play=${esPlayed}/${esTried} live=${effectPlayer.liveInstances.length} `
       + `| ${atlasStatus} `
       + `de=${deStatus} dmgLive=${damageSystem.stats().live} xmLive=${xmeshSystem.stats().live} `
@@ -685,6 +696,7 @@ async function initWebGPU(): Promise<(() => void) | null> {
     },
   });
 
+
   // ⑪ EffectSet 編排明文（data036 EffectSet.lua KLM → kl_decompile → 140,942 行）
   loadQueue.open('data/effectset/EffectSet.decompiled.lua', EPriority.PRIORITY_HIGH, {
     onReady: (rec) => {
@@ -885,6 +897,138 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     });
   const partBind = mkPartBind(partCamBuf); // 世界粒子
   const partBindUI = mkPartBind(uiCamBuf); // UI（screen space）
+
+  // ── ⑭ XMesh mesh 渲染管線（XMesh mesh 渲染接線）：fullbright alpha 混合、
+  //    cull none（XMeshTemplet cull 預設 D3DCULL_NONE、h:349）、depth24plus
+  //    寫入（bZEnable TRUE；BlendMode 變體/光照/法線/EffectInstance 留待）──
+  const xMeshModule = device.createShaderModule({
+    code: /* wgsl */ `
+struct U { mvp : mat4x4f, color : vec4f };
+@group(0) @binding(0) var<uniform> u : U;
+@group(0) @binding(1) var tex : texture_2d<f32>;
+@group(0) @binding(2) var smp : sampler;
+struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
+@vertex fn vs(@location(0) p : vec3f, @location(1) t : vec2f) -> VOut {
+  var o : VOut; o.pos = u.mvp * vec4f(p, 1.0); o.uv = t; return o;
+}
+@fragment fn fs(i : VOut) -> @location(0) vec4f {
+  let c = textureSample(tex, smp, i.uv);
+  return vec4f(c.rgb * u.color.rgb, c.a * u.color.a);
+}
+`,
+  });
+  const xMeshBGL = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT,
+        texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT,
+        sampler: { type: 'filtering' } },
+    ],
+  });
+  const pipeXMesh = device.createRenderPipeline({
+    layout: device.createPipelineLayout({ bindGroupLayouts: [xMeshBGL] }),
+    vertex: {
+      module: xMeshModule, entryPoint: 'vs',
+      buffers: [{
+        arrayStride: 20, // pos3 + uv2
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x2' },
+        ],
+      }],
+    },
+    fragment: {
+      module: xMeshModule, entryPoint: 'fs',
+      targets: [{
+        format,
+        blend: { // 標準 alpha（demo templets SrcAlpha/InvSrcAlpha）
+          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        },
+      }],
+    },
+    primitive: { topology: 'triangle-list', cullMode: 'none' },
+    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+  });
+  const xMeshSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  /** mvp(16) + color(4) = 80B */
+  const xMeshUBO = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  interface XMeshGpuMesh { vbo: GPUBuffer; ibo: GPUBuffer; count: number }
+  interface XMeshAsset {
+    roots: XFrameNode[];
+    animSets: Map<string, XAnimation[]>;
+    bind: GPUBindGroup | null;
+    meshes: Map<XMeshData, XMeshGpuMesh>;
+  }
+  const xMeshAssets = new Map<string, XMeshAsset>();
+  /** XMeshData → interleave VBO + Uint32 IBO（面 fan 拆三角） */
+  const buildXMeshGpu = (mesh: XMeshData, asset: XMeshAsset): void => {
+    const nV = mesh.positions.length / 3;
+    const vert = new Float32Array(nV * 5);
+    for (let v = 0; v < nV; v++) {
+      vert[v * 5] = mesh.positions[v * 3];
+      vert[v * 5 + 1] = mesh.positions[v * 3 + 1];
+      vert[v * 5 + 2] = mesh.positions[v * 3 + 2];
+      vert[v * 5 + 3] = mesh.uvs ? mesh.uvs[v * 2] : 0;
+      vert[v * 5 + 4] = mesh.uvs ? mesh.uvs[v * 2 + 1] : 0;
+    }
+    const idx: number[] = [];
+    for (const f of mesh.faces) {
+      const n = f[0];
+      for (let k = 1; k + 1 < f.length; k++) idx.push(f[1], f[k], f[k + 1]); // fan
+    }
+    const vbo = device.createBuffer({ size: vert.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(vbo, 0, vert.buffer as ArrayBuffer);
+    const ibo = device.createBuffer({ size: idx.length * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
+    device.queue.writeBuffer(ibo, 0, new Uint32Array(idx).buffer as ArrayBuffer);
+    asset.meshes.set(mesh, { vbo, ibo, count: idx.length });
+  };
+
+  // ⑭ 特效 .X 資產（data002.kom → tools/extract_xmesh.py：meshes.json + .X + PNG；
+  // fetch 直取 —— 動態載入序不依賴 loadQueue 完成，實例繪製時按需查表）
+  void (async (): Promise<void> => {
+    try {
+      const man = await (await fetch('data/xmesh/meshes.json')).json() as {
+        meshes: { file: string; texture: string | null }[];
+      };
+      for (const e of man.meshes) {
+        const text = await (await fetch(`data/xmesh/${e.file}`)).text();
+        const xf = parseXFile(text);
+        let bind: GPUBindGroup | null = null;
+        if (e.texture) {
+          const img = await createImageBitmap(await (await fetch(`data/xmesh/${e.texture}`)).blob());
+          const tex = device.createTexture({
+            size: [img.width, img.height], format: 'rgba8unorm',
+            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+              | GPUTextureUsage.RENDER_ATTACHMENT,
+          });
+          device.queue.copyExternalImageToTexture(
+            { source: img }, { texture: tex }, [img.width, img.height],
+          );
+          bind = device.createBindGroup({
+            layout: xMeshBGL,
+            entries: [
+              { binding: 0, resource: { buffer: xMeshUBO } },
+              { binding: 1, resource: tex.createView() },
+              { binding: 2, resource: xMeshSampler },
+            ],
+          });
+        }
+        const asset: XMeshAsset = { roots: xf.frames, animSets: xf.animSets, bind, meshes: new Map() };
+        const build = (node: XFrameNode): void => {
+          if (node.mesh) buildXMeshGpu(node.mesh, asset);
+          for (const c of node.children) build(c);
+        };
+        for (const r of xf.frames) build(r);
+        xMeshAssets.set(e.file, asset);
+      }
+      xmAssetsStatus = `OK ${xMeshAssets.size}`;
+    } catch {
+      xmAssetsStatus = 'err';
+    }
+  })();
 
   // ── ⑬=C PostEffect RT/depth 接線（KTDGPostEffect.cpp:45 m_fTexScale=2、
   //    :135 RT=viewport×texScale、:172 DepthTex handle；doc06 §4 DIK_DELETE）
@@ -1140,6 +1284,54 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
           pass.setPipeline(cartoon.pipelines.outline);
           pass.drawIndexed(sub.count, sub.start);
         }
+      }
+    }
+
+    // ②c XMesh mesh 實例（⑭ XMesh mesh 渲染接線：fullbright alpha + depth；
+    //    tick = aniTime 秒 × 4800 ticks/s（cpp fAniMaxTime 慣例）；層級合成
+    //    M = instance(T·S) × outer(anim TRS|bind) × inner(FTM)，見 xfile.ts 檔頭）
+    if (xMeshAssets.size > 0) {
+      const drawTree = (
+        asset: XMeshAsset, nodes: readonly XFrameNode[], parent: Mat4,
+        anims: XAnimation[] | undefined, tick: number,
+        color: readonly [number, number, number, number],
+      ): void => {
+        for (const node of nodes) {
+          const anim = node.name && anims ? anims.find((a) => a.frame === node.name) : undefined;
+          const world = mat4Mul(parent, xFrameLocalMatrix(node, anim, tick));
+          const g = node.mesh ? asset.meshes.get(node.mesh) : undefined;
+          if (g && asset.bind) {
+            const mvp = mat4Mul(viewProj, world);
+            const u = new Float32Array(20);
+            u.set(mvp, 0);
+            u.set(color, 16);
+            device.queue.writeBuffer(xMeshUBO, 0, u);
+            pass.setPipeline(pipeXMesh);
+            pass.setBindGroup(0, asset.bind);
+            pass.setVertexBuffer(0, g.vbo);
+            pass.setIndexBuffer(g.ibo, 'uint32');
+            pass.drawIndexed(g.count);
+          }
+          drawTree(asset, node.children, world, anims, tick, color);
+        }
+      };
+      for (const { inst, scale } of xmeshSystem.visible()) {
+        const md = inst.templetData;
+        const file = X_MESH_FILE[md.meshName] ?? md.meshName;
+        const asset = xMeshAssets.get(file);
+        if (!asset || !asset.bind) continue;
+        let setKey: string | undefined;
+        if (inst.aniName && asset.animSets.has(inst.aniName)) setKey = inst.aniName;
+        else { const k = asset.animSets.keys().next(); setKey = k.done ? undefined : k.value; }
+        const anims = setKey !== undefined ? asset.animSets.get(setKey) : undefined;
+        const tick = inst.aniTime * X_TICKS_PER_SECOND;
+        // 實例矩陣 = T(pos)·S(scale)（rotate/dirSpeed 旋轉 = D 類留待）
+        const mi = mat4FromTRS(
+          [inst.pos[0], inst.pos[1], inst.pos[2]],
+          [0, 0, 0, 1],
+          [scale[0], scale[1], scale[2]],
+        );
+        drawTree(asset, asset.roots, mi, anims, tick, inst.color);
       }
     }
 

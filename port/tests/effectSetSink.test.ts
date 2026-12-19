@@ -80,6 +80,30 @@ test('mesh 通道：模板建/缺模板 null + 壽命盡 isLive false（⑦ 狀�
   assert.equal(xmesh.stats().created, 1);
 });
 
+test('XMeshSystem.visible(): 活實例列舉 + scale tuple 統一（⑭ 渲染接線）', () => {
+  const { xmesh, sink } = build();
+  const h = sink.createMeshPlayer('MESH_GAME_MAJOR', {
+    name: 'MESH_A', pos: { x: 1, y: 2, z: 3 },
+    rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 },
+  })!;
+  assert.notEqual(h, null);
+  // setScale 前 → inst.size 預設 [1,1,1]
+  let vis = [...xmesh.visible()];
+  assert.equal(vis.length, 1);
+  assert.equal(vis[0].handle, h);
+  assert.deepEqual(vis[0].scale, [1, 1, 1]);
+  // setScale 記帳（Vec3 物件）→ tuple 統一
+  xmesh.setScale(h, { x: 2, y: 3, z: 4 });
+  vis = [...xmesh.visible()];
+  assert.deepEqual(vis[0].scale, [2, 3, 4]);
+  assert.equal(vis[0].inst.pos[0], 1);
+  // 壽命盡 → frameMove 移除 → 不列舉（LT_TIME 先判≥再累加：第1幀累加、第2幀 playEnd）
+  sink.frameMove(200);
+  assert.equal([...xmesh.visible()].length, 1); // 第1幀：nowLifeTime 0→200
+  sink.frameMove(1);
+  assert.equal([...xmesh.visible()].length, 0); // 第2幀：200≥99 → IS_DIE → 移除
+});
+
 test('damage 通道：def 缺 → null；targetMesh 系 → null 回退', () => {
   const { sink } = build();
   const h = sink.createDamageEffect({
