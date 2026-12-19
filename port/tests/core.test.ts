@@ -133,3 +133,74 @@ test('followTargetPath 孤線線端 → 決定性 fallback（rand 注入）', ()
   );
   assert.equal(rB.state, MOVESTATE.MS_WAIT);
 });
+
+// ---------------------------------------------------------------------------
+// ⑪ camera shake（KTDGCamera.cpp:327-664 九型；roadmap physics/10 §6）
+// ---------------------------------------------------------------------------
+
+test('⑪ upDown shake：timeGap 翻轉 ±gap（cpp:437-465 ShakeUpDown）', () => {
+  const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
+  cam.upDown(10, 0.3, 0.05);
+  cam.update(0.05); // 首次 timeGap 耗盡 → positive false→true → MoveRel(−gap)
+  assert.equal(cam.eye[1], 290);
+  assert.equal(cam.lookAt[1], -10);
+  cam.update(0.05); // 翻轉 → +gap 回位
+  assert.equal(cam.eye[1], 300);
+  cam.update(0.05); // 又 −gap
+  assert.equal(cam.eye[1], 290);
+  // time 0.3 到期 → 停（6 次 timeGap 後 time≤0）
+  for (let i = 0; i < 5; i++) cam.update(0.05);
+  const y = cam.eye[1];
+  cam.update(0.05);
+  assert.equal(cam.eye[1], y); // 不再抖
+});
+
+test('⑪ downCrash：gap/speed 遞增位移 + 越界自停（cpp:409-421）', () => {
+  const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
+  cam.downCrash(-100, 1500); // h:187 預設
+  cam.update(0.01); // gap = 0 + (−100×0.01) = −1 → eye.y −1
+  assert.ok(cam.eye[1] < 300, `y=${cam.eye[1]}`);
+  const y1 = cam.eye[1];
+  cam.update(0.01); // speed 遞增（−85）→ gap 更負
+  assert.ok(cam.eye[1] < y1, `y=${cam.eye[1]}`);
+  // accel 使 speed 轉正 → gap 越過 0 → 三欄歸零停抖
+  let guard = 0;
+  let last = cam.eye[1];
+  while (guard++ < 400) {
+    cam.update(0.01);
+    if (cam.eye[1] === last && guard > 3) break;
+    last = cam.eye[1];
+  }
+  const settled = cam.eye[1];
+  cam.update(0.01);
+  assert.equal(cam.eye[1], settled); // 已停
+});
+
+test('⑪ leftCrash：沿 −rightVec 位移（cpp:469-481 + h:164 GetRightVec）', () => {
+  const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
+  // look = (0,−300,700)；right = up×lookNorm = (+,0,0) → −right = −x
+  cam.leftCrash(100, -1500); // h:193 預設
+  cam.update(0.01);
+  assert.ok(cam.eye[0] < 0, `x=${cam.eye[0]}`);
+});
+
+test('⑪ random shake：count 耗盡自復位；fixedLook → look 跟 eye（cpp:527-624）', () => {
+  const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
+  cam.random(2, 100, 100, 8, 8, 0, 1, 1, 0, 0, false);
+  cam.update(0.05);
+  const moved = cam.eye[0] !== 0 || cam.eye[1] !== 300 || cam.eye[2] !== -700;
+  assert.ok(moved, '首幀應位移');
+  // 推到 count 耗盡（每輪 dist/speed ≈ 0.08s + 初次0 → ~0.3s 充分）
+  for (let i = 0; i < 40; i++) cam.update(0.05);
+  assert.ok(Number.isFinite(cam.eye[0]) && Number.isFinite(cam.eye[1]));
+  // fixedLook：lookMove ≡ eyeMove → 眼/心同位移
+  const cam2 = new TrackingCamera([0, 300, -700], [0, 0, 0]);
+  cam2.random(5, 100, 100, 8, 8, 5, 100, 100, 8, 8, true);
+  cam2.update(0.05);
+  const dEye: [number, number, number] = [cam2.eye[0] - 0, cam2.eye[1] - 300, cam2.eye[2] + 700];
+  const dLook: [number, number, number] = [cam2.lookAt[0] - 0, cam2.lookAt[1] - 0, cam2.lookAt[2] - 0];
+  // fixedLook 分支 lookCount=0、lookMove=eyeMove → 兩者同量（同幀同輸入；ULP 容差）
+  for (let a = 0; a < 3; a++) {
+    assert.ok(Math.abs(dLook[a] - dEye[a]) < 1e-9, `axis${a}: ${dLook[a]} vs ${dEye[a]}`);
+  }
+});

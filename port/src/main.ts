@@ -28,6 +28,10 @@ import { applyInitPhysic } from './game/physic.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
 import { parseParticleScript } from './render/particleScript.js';
 import { parseXMeshScript } from './render/xmeshPlayer.js';
+import { EffectSetPlayer } from './render/effectSetPlayer.js';
+import { parseEffectSetScript, type EffectSetTemplet } from './render/effectSet.js';
+import { GameEffectSink, XMeshSystem, simpleUnitView } from './render/effectSetSink.js';
+import { DamageEffectSystem, parseDamageEffectScript } from './render/damageEffect.js';
 import { PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue } from './render/picchar.js';
 import {
   DialogManager, UIDialog, UIChannel, DialogLayer, type UIDrawCmd,
@@ -131,7 +135,46 @@ let npcStatus = 'loading';
 let luaStatus = 'loading';
 let ptStatus = 'loading'; // 真粒子腳本（data036 GameMajorParticle.txt）即時解析
 let xmStatus = 'loading'; // 真 XMeshPlayer 腳本（data036 GameMajorXMeshPlayer.txt）
+let esStatus = 'loading'; // ⑪ EffectSet 編排（data036 EffectSet.decompiled.lua）
+let deStatus = 'loading'; // ⑪ DamageEffect（data036 DamageEffect.lua KLM→明文）
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
+
+// ── ⑪ EffectSet 接線：EffectSink → 真 ParticleSystem/XMesh 池/DamageEffect
+//    + CameraSink（shake 九型 → camera.ts UpdateCameraShake） ──
+const xmeshSystem = new XMeshSystem();
+const damageSystem = new DamageEffectSystem({ particles, camera: cam });
+const effectSink = new GameEffectSink({ particles, xmesh: xmeshSystem, damage: damageSystem });
+const effectPlayer = new EffectSetPlayer([], {
+  sink: effectSink,
+  camera: cam,
+  inGame: true,
+  get myUnitPos() { // LIMIT_DISTANCE/shake 距離門（:206/:1683）→ dummy 為我方
+    return { x: dummy.pos.x, y: dummy.pos.y, z: dummy.pos.z };
+  },
+});
+/** demo 輪播清單（particle/damage/shake 各型覆蓋） */
+const ES_DEMO_LIST = [
+  'EffectSet_ELSWORD_WINDMILL', // particle+damage+shake
+  'EffectSet_ELSWORD_ROLLING_SMASH', // particle+damage+shake
+  'EffectSet_Rena_Wind_Sneaker_Foot', // particle
+  'EffectSet_ELSWORD_FLAME_GEYSER', // damage（mesh 渲染留 §9）
+];
+let esDemoIdx = 0;
+let esPlayed = 0;
+let esTried = 0;
+function playNextEffectSet(): void {
+  const name = ES_DEMO_LIST[esDemoIdx % ES_DEMO_LIST.length];
+  esDemoIdx++;
+  esTried++;
+  const inst = effectPlayer.play(name, {
+    owner: simpleUnitView({
+      pos: { x: dummy.pos.x, y: dummy.pos.y, z: dummy.pos.z },
+      hp: dummy.hp,
+    }),
+    powerRate: 1,
+  });
+  if (inst) esPlayed++;
+}
 
 // ── 鍵盤（pure/one 邊沿） ──
 const keys = new Set<string>();
@@ -268,8 +311,11 @@ const loop = new FixedTimestepLoop({
         });
       }
       prevDummyHits = dummy.hitCount;
+      playNextEffectSet(); // ⑪ 打擊 → 輪播真 EffectSet（排程=⑨）
     }
     dmgChars.onFrameMove(1 / 60);
+    effectPlayer.frameMove(1 / 60); // ⑨ 四相（Create→Delete→Update→Shake）
+    effectSink.frameMove(1 / 60); // ⑪ damage/xmesh 系統逐幀
     particles.onFrameMove(1 / 60);
     loadQueue.pump(); // §5 fetch 佇列：發起/交棒/onReady
     devMgr.pumpBackground(); // §7.1 HIGH→LOW 消化 + 512KB 片預算讓位
@@ -303,6 +349,8 @@ const loop = new FixedTimestepLoop({
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
       + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
       + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} xm=${xmStatus} `
+      + `| es=${esStatus} play=${esPlayed}/${esTried} live=${effectPlayer.liveInstances.length} `
+      + `de=${deStatus} dmgLive=${damageSystem.stats().live} xmLive=${xmeshSystem.stats().live} `
       + `| RT ${TECHNIQUE_NAMES[dummyRenderType]}[R] `
       + `| ani ${player.anim.track.set?.name ?? '-'} `
       + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus} `
@@ -563,6 +611,7 @@ async function initWebGPU(): Promise<(() => void) | null> {
     onReady: (rec) => {
       try {
         const parsed = parseParticleScript(decode(rec));
+        for (const sq of parsed.sequences) particles.addTemplet(sq); // ⑪ 真序列入池
         ptStatus = `OK ${parsed.sequences.length}seq`;
       } catch {
         ptStatus = 'parse-err';
@@ -575,9 +624,37 @@ async function initWebGPU(): Promise<(() => void) | null> {
     onReady: (rec) => {
       try {
         const parsed = parseXMeshScript(decode(rec));
+        xmeshSystem.addTemplets(parsed.templets); // ⑪ main mesh 池
         xmStatus = `OK ${parsed.templets.length}t`;
       } catch {
         xmStatus = 'parse-err';
+      }
+    },
+  });
+
+  // ⑪ EffectSet 編排明文（data036 EffectSet.lua KLM → kl_decompile → 140,942 行）
+  loadQueue.open('data/effectset/EffectSet.decompiled.lua', EPriority.PRIORITY_HIGH, {
+    onReady: (rec) => {
+      try {
+        const parsed = parseEffectSetScript(decode(rec));
+        for (const t of parsed.templets) effectPlayer.addTemplet(t);
+        esStatus = `OK ${parsed.templets.length}t`;
+      } catch {
+        esStatus = 'parse-err';
+      }
+    },
+  });
+
+  // ⑪ DamageEffect 明文（data036 DamageEffect.lua KLM → 3,130 defs）
+  loadQueue.open('data/damageeffect/DamageEffect.decompiled.lua', EPriority.PRIORITY_HIGH, {
+    onReady: (rec) => {
+      try {
+        const parsed = parseDamageEffectScript(decode(rec));
+        damageSystem.defs.forEach((_, k) => damageSystem.defs.delete(k));
+        for (const [k, v] of parsed.defs) damageSystem.defs.set(k, v);
+        deStatus = `OK ${parsed.defs.size}def`;
+      } catch {
+        deStatus = 'parse-err';
       }
     },
   });
@@ -868,15 +945,16 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
 
     // ③ 粒子（側視 XY 平面 quad；textureID → atlas cell UV，doc05 §2.2）
     const pv: number[] = [];
-    for (const { p: pt } of particles.visibleParticles()) {
-      const sz = Math.max(2, pt.size[0]);
+    for (const { p: pt, scale } of particles.visibleParticles()) {
+      const sx = Math.max(2, pt.size[0]) * scale[0]; // ⑪ SetScaleFactor（h:1431）
+      const sy = Math.max(2, pt.size[0]) * scale[1];
       const [x, y, z] = pt.pos;
       const [r, g, b, a] = pt.color;
       const { u0, v0, u1, v1 } = cellRect(pt.textureID);
       // y− = 貼圖下緣 v1、y+ = 上緣 v0（WebGPU v 向下）
       const quad: [number, number, number, number, number][] = [
-        [x - sz, y - sz, z, u0, v1], [x + sz, y - sz, z, u1, v1], [x + sz, y + sz, z, u1, v0],
-        [x - sz, y - sz, z, u0, v1], [x + sz, y + sz, z, u1, v0], [x - sz, y + sz, z, u0, v0],
+        [x - sx, y - sy, z, u0, v1], [x + sx, y - sy, z, u1, v1], [x + sx, y + sy, z, u1, v0],
+        [x - sx, y - sy, z, u0, v1], [x + sx, y + sy, z, u1, v0], [x - sx, y + sy, z, u0, v0],
       ];
       for (const v of quad) pv.push(v[0], v[1], v[2], r, g, b, a, v[3], v[4]);
     }

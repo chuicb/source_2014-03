@@ -633,12 +633,19 @@ export class ParticleSystem {
     }
   }
 
-  /** 渲染取樣（§8：instanced quad 由呼叫端組） */
-  *visibleParticles(): Generator<{ p: ParticleState; layer: number; seq: string }> {
+  /** 渲染取樣（§8：instanced quad 由呼叫端組；⑪ 附 scaleFactor 供 sink 縮放） */
+  *visibleParticles(): Generator<{
+    p: ParticleState; layer: number; seq: string; scale: [number, number, number];
+  }> {
     for (const inst of this.pool) {
       if (!inst) continue;
       for (const p of inst.particles) {
-        if (p.alive) yield { p, layer: inst.templet.layer, seq: inst.templet.name };
+        if (p.alive) {
+          yield {
+            p, layer: inst.templet.layer, seq: inst.templet.name,
+            scale: inst.scaleFactor,
+          };
+        }
       }
     }
   }
@@ -665,8 +672,10 @@ export class SeqInstance {
   latency: number;
   /** 序列速度（cpp:3002；CreateSequence 覆寫） */
   private readonly velocity: [number, number, number];
-  /** 序列旋轉軸（cpp:3008 + emit 偏移 :5121） */
-  private readonly axisAngle: [number, number, number];
+  /** 序列旋轉軸（cpp:3008 + emit 偏移 :5121；⑪ sink setParticleRotation 可寫） */
+  axisAngle: [number, number, number];
+  /** SetScaleFactor（h:1431 m_ScaleFactor；X2EffectSet :599 粒子序列縮放） */
+  scaleFactor: [number, number, number] = [1, 1, 1];
   /** Trace 上幀序列位置（cpp:2993 gap = pos − oldPos） */
   private oldPos: [number, number, number];
 
@@ -684,7 +693,7 @@ export class SeqInstance {
     this.manual = templet.manual === true;
     this.latency = templet.latency ?? 0;
     this.velocity = templet.velocity ?? [0, 0, 0];
-    this.axisAngle = templet.axisAngle ?? [0, 0, 0];
+    this.axisAngle = [...(templet.axisAngle ?? [0, 0, 0])];
   }
 
   onFrameMove(dt: number): void {

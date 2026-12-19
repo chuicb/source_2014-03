@@ -465,6 +465,11 @@ export class EffectSetPlayer {
     this.world = world;
   }
 
+  /** ⑪ 漸進載入（AddEffectSetTemplet_LUA：重名先進先贏，⑧ 解析契約同位） */
+  addTemplet(t: EffectSetTemplet): void {
+    if (!this.templets.has(t.name)) this.templets.set(t.name, t);
+  }
+
   get liveInstances(): readonly EffectSetInstance[] {
     return this.live;
   }
