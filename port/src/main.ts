@@ -143,12 +143,6 @@ let luaStatus = 'loading';
 let ptStatus = 'loading'; // 真粒子腳本（data036 GameMajorParticle.txt）即時解析
 let xmStatus = 'loading'; // 真 XMeshPlayer 腳本（data036 GameMajorXMeshPlayer.txt）
 let xmAssetsStatus = 'loading'; // ⑭ 特效 .X 資產（data002.kom → tools/extract_xmesh.py）
-// ⑭ demo：templet meshName → data002.kom 特效 .X（僅 FLAME_GEYSER 兩件；
-// 全對照表（.X 內檔名 vs 腳本名，如 FlameGeyser≠FlameGager）留待）
-const X_MESH_FILE: Record<string, string> = {
-  FlameGeyserLand: 'Effect_ElSword_FlameGagerLand.X',
-  FlameGeyser: 'Effect_ElSword_FlameGager.X',
-};
 let esStatus = 'loading'; // ⑪ EffectSet 編排（data036 EffectSet.decompiled.lua）
 let deStatus = 'loading'; // ⑪ DamageEffect（data036 DamageEffect.lua KLM→明文）
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
@@ -1316,9 +1310,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
         }
       };
       for (const { inst, scale } of xmeshSystem.visible()) {
-        const md = inst.templetData;
-        const file = X_MESH_FILE[md.meshName] ?? md.meshName;
-        const asset = xMeshAssets.get(file);
+        // templet MeshName 即 .X 檔名（KTDGXMeshPlayer.cpp:1368 OpenXMesh(meshName)）
+        const asset = xMeshAssets.get(inst.templetData.meshName);
         if (!asset || !asset.bind) continue;
         let setKey: string | undefined;
         if (inst.aniName && asset.animSets.has(inst.aniName)) setKey = inst.aniName;
