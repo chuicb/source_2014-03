@@ -18,7 +18,7 @@
 // ===========================================================================
 
 import {
-  mat4Mul, xFrameLocalMatrix,
+  mat4Mul, xFrameLocalMatrix, xFrameLocalBlend,
   type Mat4, type XAnimation, type XFrameNode, type XMeshData,
 } from './xfile.js';
 
@@ -26,6 +26,8 @@ import {
  * 收集 Frame 樹每節點的世界矩陣（合成序同 main.ts drawTree：
  * world = mat4Mul(parent, xFrameLocalMatrix(node, anim, tick))）。
  * 回傳 name → world（骨名查找表；null name 節點略過）。
+ * 播放層雙軌（docs02 §3/§8）：prevAnims/prevTick/blendW 與 drawTree 同參
+ * （骨世界必須與渲染姿勢同步混合）。
  */
 export function collectFrameWorlds(
   nodes: readonly XFrameNode[],
@@ -33,14 +35,23 @@ export function collectFrameWorlds(
   anims: XAnimation[] | undefined,
   tick: number,
   out: Map<string, Mat4> = new Map(),
+  prevAnims: XAnimation[] | undefined = undefined,
+  prevTick = 0,
+  blendW = 0,
 ): Map<string, Mat4> {
   for (const node of nodes) {
     const anim = node.name && anims
       ? anims.find((a) => a.frame === node.name)
       : undefined;
-    const world = mat4Mul(parent, xFrameLocalMatrix(node, anim, tick));
+    const prev = node.name && prevAnims
+      ? prevAnims.find((a) => a.frame === node.name)
+      : undefined;
+    const world = mat4Mul(parent, blendW > 0
+      ? xFrameLocalBlend(node, prev, prevTick, anim, tick, blendW)
+      : xFrameLocalMatrix(node, anim, tick));
     if (node.name !== null && node.name !== '') out.set(node.name, world);
-    collectFrameWorlds(node.children, world, anims, tick, out);
+    collectFrameWorlds(node.children, world, anims, tick, out,
+      prevAnims, prevTick, blendW);
   }
   return out;
 }

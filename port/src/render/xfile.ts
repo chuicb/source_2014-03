@@ -615,6 +615,28 @@ export function xFrameLocalMatrix(
 }
 
 /**
+ * 播放層雙軌混合（docs/rendering/02 §3 ChangeAnim 雙軌、§8 「自管 2 組
+ * bone matrices + 交叉淡入 w=t/TransT」）：兩軌各自局部矩陣做線性淡入。
+ * w=0 → 舊軌（prev）、w=1 → 新軌；affine 線性混合（短轉場近似，D3DX
+ * KeyTrackWeight 亦為線性權重）。
+ */
+export function xFrameLocalBlend(
+  node: XFrameNode,
+  prevAnim: XAnimation | undefined, prevTick: number,
+  nowAnim: XAnimation | undefined, nowTick: number,
+  w: number,
+): Mat4 {
+  const a = xFrameLocalMatrix(node, prevAnim, prevTick);
+  if (w <= 0) return a;
+  const b = xFrameLocalMatrix(node, nowAnim, nowTick);
+  if (w >= 1) return b;
+  const o = new Float32Array(16);
+  const inv = 1 - w;
+  for (let i = 0; i < 16; i++) o[i] = a[i] * inv + b[i] * w;
+  return o;
+}
+
+/**
  * D 類：Yaw(y)/Pitch(x)/Roll(z)（**度**）→ quat，M = Ry·Rx·Rz —— 與
  * particle.rotYawPitchRoll 同式（D3DXMatrixRotationYawPitchRoll 對位）。
  * 用途：PT_MESH 粒子與 XMesh 實例世界矩陣的 R 分量

@@ -38,8 +38,22 @@
 // 移植範圍（第二階段）：狀態（IS_PLAY/IS_DYING_BY_CRASH/IS_DIE）+ 時間軸
 // （global/ani/die/nowLife）+ 生命解析 + 觸發排程（fired 事件清單，含
 // before/now 供後續套用）+ 積分/着地（事件**套用**至呈現屬性 = 第三階段，
-// 20 個 CXMeshEvent_*::OnFrameMove 另接）。動畫時鐘：外部 AniClock（真蒙皮
-// 接線用）或內建名目時鐘（C++ m_pXSkinAnim!=0 前提之 port 補足，docs 註記）。
+// 20 個 CXMeshEvent_*::OnFrameMove 另接）。
+//
+// 播放層（docs/rendering/02 §1/§3/§4，XSkinMesh 播放）：
+//   - 姿勢時鐘 poseTime（X_SKIN；m_pXSkinAnim 軌道時間對位——動畫系統獨立
+//     於生命週期 → 所有 lifeType 共通推進）與事件鐘 aniTime 分離
+//     （cpp:2105 GetNowAnimationTime 讀回僅 LT_PLAY_COUNT；LT_TIME/LT_MANUAL
+//     事件鐘不動、姿勢照走——LT_TIME 1,870/3,338 多數因此受惠）。
+//   - ANINAME → ChangeAnim(transition=true)+Play（cpp:2931-2942；set 未知
+//     不切仍 Play、playType 預設 XAP_LOOP = h:288）→ 雙軌簿記
+//     （aniPrevName/aniPrevTime 定格、TransT= newMax/10 無 XET :1269-1274、
+//     下限 0.03 :1278、asset 未載 fallback 0.1 = h:41）。
+//   - §4 結束語意：XAP_LOOP → 自我交叉淡入回捲（:773-779）、XAP_ONE →
+//     XAS_STOP（:791 → NORENDER :849）、XAP_ONE_WAIT → XAS_WAIT（:795 凍結
+//     姿勢）；IsAnimationEnd 同幀緣（m_bAnimEnd）→ nowPlayCount（:2111）。
+//   - 混合權重 w=aniTransElapsed/aniTransDur（§8 w=t/TransT；render 端
+//     xFrameLocalBlend 線性交叉淡入）；外部 AniClock（真蒙皮接線）路徑保留。
 // ===========================================================================
 
 // ===========================================================================
@@ -193,6 +207,10 @@ export class XMeshInstance {
   // 時間軸（PlayProcess :2068/:2146、建構 :1285）
   globalTime = 0;
   aniTime = 0;
+  /** X_SKIN 姿勢時鐘（播放層 §4：m_pXSkinAnim 軌道時間；渲染取樣用——
+   *  LT_TIME/LT_MANUAL 的 aniTime 事件鐘 cpp 不讀回（:2105 僅
+   *  LT_PLAY_COUNT）而姿勢仍推進，兩鐘分離） */
+  poseTime = 0;
   nowLifeTime = 0;
   nowResetCrash = 0;
   /** 前幀值（cpp:1603-1604） */
@@ -237,6 +255,21 @@ export class XMeshInstance {
   velocityFinal: Vec3 = [0, 0, 0];
   aniName?: string; // ANINAME（X_SKIN ChangeAnim；X_MESH 換 AniData）
   aniPlayType?: string;
+  // ===== 播放層（docs/rendering/02 §1/§3/§4；CKTDGXSkinAnim 狀態機） =====
+  /** XAS_STOP（ctor :36；未 Play 不渲染 :849）/ XAP_* 結束 → WAIT/STOP（§4） */
+  aniAnimState: 'XAS_STOP' | 'XAS_PLAYING' | 'XAS_WAIT' = 'XAS_STOP';
+  /** ChangeAnim 雙軌（§3）：舊 set 名（null = 無混合/硬切） */
+  aniPrevName: string | null = null;
+  /** 舊軌凍結時間（sec；cpp KeyTrackSpeed→0 近似：切換時定格） */
+  aniPrevTime = 0;
+  /** 混合時長 m_fTransitionTime（sec；§3 無 XET → newMax/10、下限 0.03；
+   *  成員初值 0.1（h:41）——asset 未載時 fallback） */
+  aniTransDur = 0.1;
+  /** 混合已過（sec）→ w=elapsed/dur（§8 w=t/TransT）；Infinity=完成 */
+  aniTransElapsed = Number.POSITIVE_INFINITY;
+  /** name → set 時長（sec）；main.ts 依 asset.animSets 餵（§3 TransT 基準、
+   *  §4 結束界；undefined = asset 未載 → fallback clock.max()） */
+  animSetDurations?: Map<string, number>;
   playedSounds: string[] = []; // SOUND（m_SoundMap→觀察面）
   manualDir = false; // m_bManualDir（預設 false；Lua 側置）
   manualDirDegree: Vec3 = [0, 0, 0]; // :1828-1833 由移動反推
@@ -325,6 +358,47 @@ export class XMeshInstance {
     this.nowResetCrash += dt;
 
     const t = this.templet;
+
+    // ── 播放層（docs/rendering/02 §4 OnFrameMove；m_pXSkinAnim 動畫系統
+    //    獨立於實例生命週期 → 所有 lifeType 共通推進姿勢時鐘 poseTime）──
+    let animEnd = false;
+    let dur = this.clock.max();
+    if (t.meshType === 'X_SKIN_MESH') {
+      dur = this.animSetDurations?.get(this.aniName ?? '') ?? this.clock.max();
+      if (this.internal) {
+        if (this.aniAnimState === 'XAS_PLAYING') {
+          this.poseTime += dt * this.aniPlaySpeed;
+          const endAt = dur - this.aniTransDur;
+          if (this.poseTime > endAt) {
+            animEnd = true; // IsAnimationEnd（m_bAnimEnd，h:188 同幀緣）
+            const playType = this.aniPlayType ?? 'XAP_LOOP'; // ctor h:37
+            if (playType === 'XAP_ONE') {
+              this.aniAnimState = 'XAS_STOP'; // cpp:791 → NORENDER :849
+              this.poseTime = Math.max(endAt, 0);
+            } else if (playType === 'XAP_ONE_WAIT') {
+              this.aniAnimState = 'XAS_WAIT'; // cpp:795 凍結姿勢（每幀 refresh 0）
+              this.poseTime = Math.max(endAt, 0);
+            } else {
+              // XAP_LOOP → ChangeAnim(同 set)（cpp:773-779）：自我交叉淡入
+              this.aniPrevName = this.aniName ?? null;
+              this.aniPrevTime = this.poseTime;
+              this.aniTransDur = Math.max(dur / 10, 0.03);
+              this.aniTransElapsed = 0;
+              this.poseTime = 0;
+            }
+          } else {
+            // 混合計時（WAIT/STOP 時凍結——AdvanceTime(0) 全局時間不動）
+            this.aniTransElapsed = Math.min(
+              this.aniTransElapsed + dt, this.aniTransDur,
+            );
+          }
+        }
+        // XAS_WAIT：poseTime 凍結；XAS_STOP：不更新
+      } else {
+        this.poseTime = this.clock.now(); // 外部時鐘（真蒙皮接線端自管）
+      }
+    }
+
     if (t.lifeType === 'LT_PLAY_COUNT') {
       if (t.meshType === 'X_MESH') {
         // cpp:2078-2110：內部時鐘以速度推進、過 max 回捲計次
@@ -341,17 +415,18 @@ export class XMeshInstance {
         }
         this.finalTime = this.clock.max() / this.aniPlaySpeed * this.maxPlayCount;
       } else {
-        // X_SKIN_MESH（cpp:2096-2127）：外部時鐘取樣
-        this.aniTime = this.clock.now();
+        // X_SKIN_MESH（cpp:2105 m_fAniTime = GetNowAnimationTime() 讀回）
+        this.aniTime = this.poseTime;
         if (t.bCrashLand && this.aniTime > t.fNotCheckLandTime && this.pos[1] <= this.landPosition) {
           this.nowPlayCount = this.maxPlayCount;
           this.state = 'IS_DYING_BY_CRASH';
         }
-        if (this.clock.ended()) {
+        // IsAnimationEnd 緣（cpp:2111；外部時鐘走 clock.ended()）
+        if (animEnd || this.clock.ended()) {
           this.nowPlayCount++;
           if (this.nowPlayCount === this.maxPlayCount) this.playEnd();
         }
-        this.finalTime = this.clock.max() / this.aniPlaySpeed * this.maxPlayCount;
+        this.finalTime = dur / this.aniPlaySpeed * this.maxPlayCount;
       }
     } else if (t.lifeType === 'LT_TIME') {
       // cpp:2130-2150：先判 ≥ 再累加（順序照抄）
@@ -369,11 +444,8 @@ export class XMeshInstance {
       // LT_MANUAL（cpp:2152-2154）
       this.finalTime = 999999;
     }
-    // X_MESH 於分支內自推 aniTime（cpp:2078）；名目時鐘（無外部 clock 之
-    // X_SKIN 情境）於此推進並回捲
-    if (this.internal && this.templet.meshType !== 'X_MESH') {
-      this.internal.advance(dt);
-    }
+    // 播放層：X_SKIN 內建時鐘改由上方狀態機推進 poseTime（名目時鐘僅留
+    // clock.max() fallback；X_MESH 分支內自推 aniTime（cpp:2078）不變）
   }
 
   private sampleRange(r: XMeshNumRange): number {
@@ -487,11 +559,39 @@ export class XMeshInstance {
     switch (ev.name) {
       case 'ANINAME': {
         // cpp:2931-2942：X_MESH aniTime=0（+換 AniData；port 無 XET → 記名）；
-        // X_SKIN ChangeAnim+Play（port：名目時鐘歸零；外部時鐘由接線端負責）
+        // X_SKIN ChangeAnim(name, transition=true)+Play(playType)（預設
+        // XAP_LOOP = CXMeshEvent_AniName ctor h:288）
         const name = ev.value.kind === 'string' ? ev.value.value : '';
-        this.aniName = name;
-        this.aniPlayType = ev.playType;
-        this.aniTime = 0;
+        this.aniPlayType = ev.playType ?? 'XAP_LOOP';
+        if (this.templet.meshType === 'X_SKIN_MESH') {
+          // GetAnimSet 失敗 → 不切（沿用舊動畫），但仍 Play（:2937-2942）
+          const dur = this.animSetDurations;
+          const switchable = dur === undefined || dur.has(name);
+          if (switchable) {
+            // m_fTransitionTime 每次 ChangeAnim 都重算（:1269-1274 無 XET →
+            // newMax/10、:1278 下限 0.03；asset 未載 fallback h:41=0.1）
+            const newDur = dur?.get(name);
+            this.aniTransDur = newDur !== undefined
+              ? Math.max(newDur / 10, 0.03)
+              : 0.1;
+            if (this.aniName !== undefined && this.aniName !== '') {
+              // ChangeAnim transition=true → 雙軌（§3）：舊軌定格於姿勢時刻
+              this.aniPrevName = this.aniName;
+              this.aniPrevTime = this.poseTime;
+              this.aniTransElapsed = 0;
+            } else {
+              this.aniPrevName = null;
+              this.aniTransElapsed = Number.POSITIVE_INFINITY;
+            }
+            this.aniName = name;
+          }
+          this.aniTime = 0;
+          this.poseTime = 0; // SetTrackPosition(fStartTime=0) :1230
+          this.aniAnimState = 'XAS_PLAYING'; // Play() :1079
+        } else {
+          this.aniName = name;
+          this.aniTime = 0;
+        }
         this.internal?.reset();
         break;
       }

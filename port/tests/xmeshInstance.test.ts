@@ -327,14 +327,17 @@ describe('xmeshInstance：真檔整合', () => {
       const names = r0.fired.map((f) => f.name);
       assert.ok(names.includes('ANINAME'), 'Global Initial AniName 觸發');
       assert.ok(names.includes('ANISPEED'), 'Global Initial AniSpeed 觸發');
-      // ⑦：initial ANISPEED=0.6 已套用 → 名目時鐘以 0.6×dt 推進
-      // （C++ SetPlaySpeed 對位）：t>k×0.06，k=17 時 1.02>1 回捲設緣、
-      // k=18 讀 ended → count1===max → 死
+      // ⑦：initial ANISPEED=0.6 已套用 → 播放層 poseTime 以 0.6×dt 推進
+      // （docs02 §4；asset 未餵 → transDur fallback 0.1 = h:41 成員初值、
+      //  結束界 dur−trans = 0.9；0.06/幀 → ~15-16 幀過界同幀 IsAnimationEnd
+      //  → count1===max → 死——cpp m_bAnimEnd 同幀緣，無舊名目時鐘延一幀）
       assert.equal(inst.aniPlaySpeed, 0.6, 'ANISPEED 套用（cpp:2999）');
-      for (let i = 0; i < 17; i++) inst.update(0.1);
-      assert.equal(inst.state, 'IS_PLAY', 't=1.02 於第17幀回捲、緣延一幀');
-      inst.update(0.1); // 讀 ended 緣 → 死
-      assert.equal(inst.state, 'IS_DIE');
+      for (let i = 0; i < 14; i++) inst.update(0.1); // t≈0.84 < 0.9
+      assert.equal(inst.state, 'IS_PLAY', 't≈0.84 未過界');
+      inst.update(0.1); // t≈0.90（浮點可能過界）；未過則再一幀 0.96
+      if (inst.state === 'IS_PLAY') inst.update(0.1);
+      assert.equal(inst.state, 'IS_DIE', '界 0.9 同幀緣死');
+      assert.equal(inst.aniAnimState, 'XAS_STOP', 'XAP_ONE → STOP（cpp:791）');
     },
   );
 

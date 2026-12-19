@@ -46,6 +46,15 @@ export class XMeshSystem {
   private readonly scales = new Map<number, Vec3>();
   private nextHandle = 1;
   private totalCreated = 0;
+  /** 播放層（docs02 §3）：meshName → set 時長表；main.ts 以 xMeshAssets
+   *  註冊，frameMove 前餵給實例（ANINAME 同幀就緒） */
+  private durationProvider?: (meshName: string) => Map<string, number> | undefined;
+
+  setDurationProvider(
+    fn: (meshName: string) => Map<string, number> | undefined,
+  ): void {
+    this.durationProvider = fn;
+  }
 
   addTemplet(t: XMeshTemplet): void {
     this.templets.set(t.name, t);
@@ -99,6 +108,10 @@ export class XMeshSystem {
   /** IS_DIE → 移除（PlayEnd/壽命盡，⑦ 狀態機） */
   frameMove(dt: number): void {
     for (const [h, inst] of [...this.instances]) {
+      if (this.durationProvider !== undefined) {
+        const d = this.durationProvider(inst.templetData.meshName);
+        if (d !== undefined) inst.animSetDurations = d; // 播放層（update 前）
+      }
       inst.update(dt);
       if ((inst.state as XMeshInstanceState) === 'IS_DIE') {
         this.instances.delete(h);

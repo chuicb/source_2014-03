@@ -29,7 +29,8 @@ import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/partic
 import { parseParticleScript } from './render/particleScript.js';
 import { parseXMeshScript, xMeshBlendFactor } from './render/xmeshPlayer.js';
 import {
-  mat4Mul, mat4FromTRS, mat4Identity, quatFromYawPitchRoll, xFrameLocalMatrix,
+  mat4Mul, mat4FromTRS, mat4Identity, quatFromYawPitchRoll,
+  xFrameLocalMatrix, xFrameLocalBlend,
   X_TICKS_PER_SECOND, X_MESH_WGSL,
   type XFrameNode, type XAnimation, type XMeshData, type XMaterial, type Mat4,
 } from './render/xfile.js';
@@ -960,6 +961,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
   interface XMeshAsset {
     roots: XFrameNode[];
     animSets: Map<string, XAnimation[]>;
+    /** set 名 → 時長（sec）；播放層 §3 TransT / §4 結束界（docs02） */
+    setDurations: Map<string, number>;
     materials: Map<string, XMaterial>;
     bind: GPUBindGroup | null;
     meshes: Map<XMeshData, XMeshGpuMesh>;
@@ -967,6 +970,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     hasSkin: boolean;
   }
   const xMeshAssets = new Map<string, XMeshAsset>();
+  // 播放層（docs02 §3）：實例 frameMove 前取 set 時長表
+  xmeshSystem.setDurationProvider((f) => xMeshAssets.get(f)?.setDurations);
   /** XMeshData → interleave VBO(pos3+normal3+uv2) + Uint32 IBO（面 fan 拆三角） */
   const buildXMeshGpu = (mesh: XMeshData, asset: XMeshAsset): void => {
     const nV = mesh.positions.length / 3;
@@ -1074,8 +1079,22 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       const bytes = new Uint8Array(await (await fetch(`data/xmesh/${file}`)).arrayBuffer());
       const xf = parseXFileBytes(bytes);
       const bind = entry.texture ? await ensureTexBind(entry.texture) : xMeshWhiteBind;
+      // 播放層（docs02 §3/§4）：set 時長表（tick → 秒；空軌 set = 0）
+      const setDurations = new Map<string, number>();
+      for (const [name, tracks] of xf.animSets) {
+        let maxTick = 0;
+        for (const a of tracks) {
+          for (const tr of [a.rot, a.pos, a.scale]) {
+            if (tr && tr.times.length > 0) {
+              maxTick = Math.max(maxTick, tr.times[tr.times.length - 1]);
+            }
+          }
+        }
+        setDurations.set(name, maxTick / X_TICKS_PER_SECOND);
+      }
       const asset: XMeshAsset = {
-        roots: xf.frames, animSets: xf.animSets, materials: xf.materials, bind,
+        roots: xf.frames, animSets: xf.animSets, setDurations,
+        materials: xf.materials, bind,
         meshes: new Map(), hasSkin: false,
       };
       const build = (node: XFrameNode): void => {
@@ -1381,10 +1400,19 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         pipe: GPURenderPipeline,
         /** D 類：骨名→世界矩陣（hasSkin 資產才傳；null = 剛體） */
         bones: Map<string, Mat4> | null = null,
+        /** 播放層雙軌（docs02 §3/§8）：舊軌 + 時間 + 混合權重 w（0=單軌） */
+        prevAnims: XAnimation[] | undefined = undefined,
+        prevTick = 0,
+        blendW = 0,
       ): void => {
         for (const node of nodes) {
           const anim = node.name && anims ? anims.find((a) => a.frame === node.name) : undefined;
-          const world = mat4Mul(parent, xFrameLocalMatrix(node, anim, tick));
+          const prev = node.name && prevAnims
+            ? prevAnims.find((a) => a.frame === node.name)
+            : undefined;
+          const world = mat4Mul(parent, blendW > 0
+            ? xFrameLocalBlend(node, prev, prevTick, anim, tick, blendW)
+            : xFrameLocalMatrix(node, anim, tick));
           const g = node.mesh ? asset.meshes.get(node.mesh) : undefined;
           if (g && asset.bind && node.mesh) {
             // ⑯ 材質：首面 materialIdx → D3DX Material（缺省白/無 specular）
@@ -1427,7 +1455,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
             pass.setIndexBuffer(g.ibo, 'uint32');
             pass.drawIndexed(g.count);
           }
-          drawTree(asset, node.children, world, anims, tick, color, pipe, bones);
+          drawTree(asset, node.children, world, anims, tick, color, pipe,
+            bones, prevAnims, prevTick, blendW);
         }
       };
       if (xMeshAssets.size > 0) {
@@ -1437,11 +1466,26 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         if (!xMeshAssets.has(file)) { triggerXMesh(file); continue; } // ⑮ 懶載入首用
         const asset = xMeshAssets.get(file)!;
         if (!asset.bind) continue;
+        // 播放層（docs02 §7；cpp:849 XAS_STOP → NORENDER）
+        if (inst.templetData.meshType === 'X_SKIN_MESH'
+          && inst.aniAnimState === 'XAS_STOP') continue;
         let setKey: string | undefined;
         if (inst.aniName && asset.animSets.has(inst.aniName)) setKey = inst.aniName;
         else { const k = asset.animSets.keys().next(); setKey = k.done ? undefined : k.value; }
         const anims = setKey !== undefined ? asset.animSets.get(setKey) : undefined;
-        const tick = inst.aniTime * X_TICKS_PER_SECOND;
+        // X_SKIN：姿勢時鐘 poseTime（LT_TIME 事件鐘 aniTime cpp 不讀回）；
+        // X_MESH：aniTime 自推（cpp:2078）
+        const tick = (inst.templetData.meshType === 'X_SKIN_MESH'
+          ? inst.poseTime : inst.aniTime) * X_TICKS_PER_SECOND;
+        // 雙軌交叉淡入（§3 ChangeAnim、§8 w=t/TransT）
+        const blendOn = inst.aniPrevName !== null
+          && inst.aniTransElapsed < inst.aniTransDur;
+        const prevAnims = blendOn
+          ? asset.animSets.get(inst.aniPrevName) : undefined;
+        const blendW = blendOn && prevAnims !== undefined
+          ? Math.min(inst.aniTransElapsed / Math.max(inst.aniTransDur, 1e-9), 1)
+          : 0;
+        const prevTick = blendW > 0 ? inst.aniPrevTime * X_TICKS_PER_SECOND : 0;
         // D 類：實例矩陣 = T(pos)·R(rotate+rotateLocal)·S(scale)
         // （cpp:1842-1844 GetMatrix().Rotate(vRot deg) → .Move → .Scale）
         const rd = inst.rotate;
@@ -1458,9 +1502,11 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         const pipe = xMeshPipeFor(td.srcBlend, td.destBlend); // ⑯-C blend 變體
         // D 類蒙皮：hasSkin 資產收集骨世界表（合成式同 drawTree）
         const bones = asset.hasSkin
-          ? collectFrameWorlds(asset.roots, mi, anims, tick)
+          ? collectFrameWorlds(asset.roots, mi, anims, tick,
+            undefined, prevAnims, prevTick, blendW)
           : null;
-        drawTree(asset, asset.roots, mi, anims, tick, inst.color, pipe, bones);
+        drawTree(asset, asset.roots, mi, anims, tick, inst.color, pipe, bones,
+          prevAnims, prevTick, blendW);
       }
     }
 
