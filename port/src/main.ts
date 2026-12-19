@@ -16,6 +16,7 @@ import {
 } from './render/cartoon.js';
 import { defaultRenderParam, CTT, type RenderParam } from './render/renderTypes.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
+import { PicChar, picCharDamageTemplet, cellRect, ATLAS } from './render/picchar.js';
 
 const canvas = document.querySelector('canvas') as HTMLCanvasElement;
 const statusEl = document.querySelector('#status') as HTMLElement;
@@ -47,6 +48,9 @@ particles.addTemplet(makeTemplet({
     { type: 'ET_SIZE', time: { min: 0, max: 0.35 }, fade: true, final: [4, 4, 1] },
   ],
 }));
+// ── 傷害跳字（rendering/05 PicChar：字元粒子 + 字元碼=textureID，doc05 §2） ──
+particles.addTemplet(picCharDamageTemplet());
+const dmgChars = new PicChar(particles, 'PicCharDamage');
 let prevDummyHits = dummy.hitCount;
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
@@ -79,13 +83,21 @@ const loop = new FixedTimestepLoop({
       oneAttack: oneFrame.has('KeyZ'),
     };
     player.update(1 / 60, input);
-    player.tryHit(dummy);
+    const dmg = player.tryHit(dummy);
     dummy.update(1 / 60);
     if (dummy.hitCount > prevDummyHits) {
       // 打擊火花（§6：CreateSequence @ impactPoint）
       particles.createSequence('DamageImpact', [dummy.pos.x, dummy.pos.y + 50, dummy.pos.z]);
+      if (dmg !== null) {
+        // 傷害數字（X2BuffBehaviorTemplet.cpp:465 → DrawText AT_CENTER，doc05 §2.2）
+        dmgChars.drawText(Math.round(dmg), [dummy.pos.x, dummy.pos.y + 150, dummy.pos.z], {
+          align: 'CENTER',
+          charGap: 26,
+        });
+      }
       prevDummyHits = dummy.hitCount;
     }
+    dmgChars.onFrameMove(1 / 60);
     particles.onFrameMove(1 / 60);
     player.prevPureLeft = input.pureLeft;
     player.prevPureRight = input.pureRight;
@@ -169,14 +181,41 @@ async function initWebGPU(): Promise<(() => void) | null> {
   const idxSrc = boxMesh(0, 0, 0, 1, 1, 1).indices;
   device.queue.writeBuffer(unitIdx, 0, idxSrc.buffer as ArrayBuffer, idxSrc.byteOffset, idxSrc.byteLength);
 
-  // 粒子管線（§8：blend per sequence；骨架逐幀四邊形）
+  // 字元 atlas（doc05 §3：預烘焙字型 atlas；cell0=白 → 純色粒子不變）
+  const atlasCanvas = document.createElement('canvas');
+  atlasCanvas.width = ATLAS.SIZE;
+  atlasCanvas.height = ATLAS.SIZE;
+  {
+    const ctx = atlasCanvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, ATLAS.CELL, ATLAS.CELL); // cell0 白格（textureID=0）
+    ctx.font = 'bold 26px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff';
+    for (let code = 32; code < 127; code++) {
+      const col = code % ATLAS.GRID;
+      const row = (code / ATLAS.GRID) | 0;
+      ctx.fillText(String.fromCharCode(code), col * ATLAS.CELL + 16, row * ATLAS.CELL + 17);
+    }
+  }
+  const atlasTex = device.createTexture({
+    size: [ATLAS.SIZE, ATLAS.SIZE],
+    format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
+  });
+  device.queue.copyExternalImageToTexture({ source: atlasCanvas }, { texture: atlasTex }, [ATLAS.SIZE, ATLAS.SIZE]);
+
+  // 粒子管線（§8：blend per sequence；逐幀四邊形 + atlas 採樣，doc05 §3）
   const partModule = device.createShaderModule({
     code: /* wgsl */ `
-struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f };
-@vertex fn vs(@location(0) p : vec3f, @location(1) c : vec4f) -> VOut {
-  var o : VOut; o.pos = vec4f(p, 1.0); o.color = c; return o;
+struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @location(1) uv : vec2f };
+@vertex fn vs(@location(0) p : vec3f, @location(1) c : vec4f, @location(2) t : vec2f) -> VOut {
+  var o : VOut; o.pos = vec4f(p, 1.0); o.color = c; o.uv = t; return o;
 }
-@fragment fn fs(i : VOut) -> @location(0) vec4f { return i.color; }
+@group(0) @binding(0) var samp : sampler;
+@group(0) @binding(1) var atlas : texture_2d<f32>;
+@fragment fn fs(i : VOut) -> @location(0) vec4f { return textureSample(atlas, samp, i.uv) * i.color; }
 `,
   });
   const pipePart = device.createRenderPipeline({
@@ -184,10 +223,11 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f };
     vertex: {
       module: partModule, entryPoint: 'vs',
       buffers: [{
-        arrayStride: 28,
+        arrayStride: 36, // pos3 + color4 + uv2
         attributes: [
           { shaderLocation: 0, offset: 0, format: 'float32x3' },
           { shaderLocation: 1, offset: 12, format: 'float32x4' },
+          { shaderLocation: 2, offset: 28, format: 'float32x2' },
         ],
       }],
     },
@@ -205,8 +245,15 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f };
   });
   const MAX_PART_VERTS = 4096 * 6;
   const partBuf = device.createBuffer({
-    size: MAX_PART_VERTS * 28,
+    size: MAX_PART_VERTS * 36,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
+  const partBind = device.createBindGroup({
+    layout: pipePart.getBindGroupLayout(0),
+    entries: [
+      { binding: 0, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) },
+      { binding: 1, resource: atlasTex.createView() },
+    ],
   });
 
   // 單位 RenderParam（單位預設 RT_CARTOON_BLACK_EDGE；受擊換 CTT_DAMAGE — §3）
@@ -259,24 +306,27 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f };
     drawUnit(player.pos.x, player.pos.y + player.animOffsetY * 4, player.pos.z, playerParam, 0);
     drawUnit(dummy.pos.x, dummy.pos.y, dummy.pos.z, dummyParam, dummy.hitFlash);
 
-    // ③ 粒子（側視 XY 平面 quad）
+    // ③ 粒子（側視 XY 平面 quad；textureID → atlas cell UV，doc05 §2.2）
     const pv: number[] = [];
     for (const { p: pt } of particles.visibleParticles()) {
       const sz = Math.max(2, pt.size[0]);
       const [x, y, z] = pt.pos;
       const [r, g, b, a] = pt.color;
-      const quad = [
-        [x - sz, y - sz, z], [x + sz, y - sz, z], [x + sz, y + sz, z],
-        [x - sz, y - sz, z], [x + sz, y + sz, z], [x - sz, y + sz, z],
+      const { u0, v0, u1, v1 } = cellRect(pt.textureID);
+      // y− = 貼圖下緣 v1、y+ = 上緣 v0（WebGPU v 向下）
+      const quad: [number, number, number, number, number][] = [
+        [x - sz, y - sz, z, u0, v1], [x + sz, y - sz, z, u1, v1], [x + sz, y + sz, z, u1, v0],
+        [x - sz, y - sz, z, u0, v1], [x + sz, y + sz, z, u1, v0], [x - sz, y + sz, z, u0, v0],
       ];
-      for (const v of quad) pv.push(v[0], v[1], v[2], r, g, b, a);
+      for (const v of quad) pv.push(v[0], v[1], v[2], r, g, b, a, v[3], v[4]);
     }
     if (pv.length > 0) {
       const arr = new Float32Array(pv);
-      device.queue.writeBuffer(partBuf, 0, arr.buffer as ArrayBuffer, arr.byteOffset, Math.min(arr.byteLength, MAX_PART_VERTS * 28));
+      device.queue.writeBuffer(partBuf, 0, arr.buffer as ArrayBuffer, arr.byteOffset, Math.min(arr.byteLength, MAX_PART_VERTS * 36));
       pass.setPipeline(pipePart);
+      pass.setBindGroup(0, partBind);
       pass.setVertexBuffer(0, partBuf);
-      pass.draw(arr.length / 7);
+      pass.draw(arr.length / 9);
     }
 
     pass.end();

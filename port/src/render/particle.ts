@@ -312,7 +312,13 @@ export class ParticleSystem {
   createSequence(
     name: string,
     pos: [number, number, number],
-    over: { emitRate?: MinMax; triggerCount?: number; triggerTime?: number } = {},
+    over: {
+      emitRate?: MinMax;
+      triggerCount?: number;
+      triggerTime?: number;
+      /** PicChar 常駐序列（X2Data LoadPicChar 終身一顆，doc05 §2）：空不自刪 */
+      manual?: boolean;
+    } = {},
   ): SequenceHandle | null {
     const t = this.templets.get(name);
     if (!t) return null; // 找不到 → NULL
@@ -330,6 +336,17 @@ export class ParticleSystem {
     });
     this.pool[idx] = inst;
     return { index: idx, stamp: this.stamps[idx] };
+  }
+
+  /** PicChar DrawText 入口：向常駐序列手動發一顆（doc05 §5.5） */
+  emitParticle(
+    h: SequenceHandle,
+    pos: [number, number, number],
+    init?: { textureID?: number },
+  ): ParticleState | null {
+    const inst = this.get(h);
+    if (!inst) return null;
+    return inst.spawnAt(pos, init);
   }
 
   get(h: SequenceHandle): SeqInstance | null {
@@ -385,9 +402,11 @@ export class SeqInstance {
   private emitted = 0;
   private rng: Rng;
   private spawnFinal: (name: string, pos: [number, number, number]) => void;
+  /** 常駐（手動）序列：空不自刪 —— PicChar 序列終身存活（doc05 §2） */
+  readonly manual: boolean;
 
   constructor(
-    templet: SequenceTemplet,
+    templet: SequenceTemplet & { manual?: boolean },
     pos: [number, number, number],
     rng: Rng,
     spawnFinal: (name: string, pos: [number, number, number]) => void,
@@ -396,6 +415,7 @@ export class SeqInstance {
     this.pos = [...pos];
     this.rng = rng;
     this.spawnFinal = spawnFinal;
+    this.manual = templet.manual === true;
   }
 
   onFrameMove(dt: number): void {
@@ -435,14 +455,30 @@ export class SeqInstance {
       }
     }
 
-    // 全死且 trigger 完成 → 刪除
-    if ((stopped || this.templet.numParticles === 0) && this.particles.length === 0) {
+    // 全死且 trigger 完成 → 刪除（manual 常駐序列除外）
+    if (!this.manual && (stopped || this.templet.numParticles === 0) && this.particles.length === 0) {
       this.bDelete = true;
     }
     // 無限發射但壽命已盡的靜態序列：時間制 triggerTime>0 已在上面；預設 0=永續
-    if (this.templet.emitRate.max === 0 && this.particles.length === 0) {
+    if (!this.manual && this.templet.emitRate.max === 0 && this.particles.length === 0) {
       this.bDelete = true;
     }
+  }
+
+  /**
+   * 手動加一顆（PicChar DrawText：CreateNewParticle(pos) + SetTextureID(ch)，
+   * doc05 §5.5 運行鏈；§10.3 初值：lifetime → Initial 事件 → init 覆寫）。
+   */
+  spawnAt(pos: [number, number, number], init?: { textureID?: number }): ParticleState {
+    const lifetime = this.templet.lifetime.random(this.rng);
+    const p = makeParticle([...pos], lifetime, 0);
+    for (const e of this.templet.events) {
+      if (e.time.min === 0 && !e.fade) runEvent(e, p, 0, this.rng);
+    }
+    if (init && init.textureID !== undefined) p.textureID = init.textureID;
+    this.particles.push(p);
+    this.emitted += 1;
+    return p;
   }
 
   /** §10.3 CreateNewParticle 初值順序（emitRadius offset → Initial 事件 min==0） */
