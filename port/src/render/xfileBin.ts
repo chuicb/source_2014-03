@@ -32,7 +32,7 @@ import { inflateRaw } from 'pako';
 import {
   parseXFile, xExpandNormals,
   type XFileData, type XMeshData, type XMaterial, type XFrameNode,
-  type XAnimation, type XKeyTrack,
+  type XAnimation, type XKeyTrack, type XSkinWeight,
 } from './xfile.js';
 
 // ---------------------------------------------------------------- 解壓
@@ -298,6 +298,7 @@ function buildMesh(o: BinObj, materials: Map<string, XMaterial>): XMeshData {
   let rawNormals: { vecs: number[]; nN: number; nFaces: number[][] } | null = null;
   const materialRefs: string[] = [];
   let faceMats: number[] = [];
+  const skins: XSkinWeight[] = [];
   let matSeq = 0;
 
   const applyMaterial = (mo: BinObj): void => {
@@ -337,8 +338,31 @@ function buildMesh(o: BinObj, materials: Map<string, XMaterial>): XMeshData {
         if (sub.k === 'obj' && sub.o.type === 'Material') applyMaterial(sub.o);
         else if (sub.k === 'ref') materialRefs.push(sub.name);
       }
+    } else if (c.type === 'SkinWeights') {
+      // D 類 XSkinMesh：實例 = STR(bone) + IL[nW, idx×nW] + FL(weights+matrix
+      // 合併 nW+16 或分開) —— AV_Dying_End.X 實測單 FL n=196+16
+      const bone = firstOf(c.items, 'str')?.v ?? '';
+      const il = c.items.find(
+        (x): x is Extract<Item, { k: 'il' }> => x.k === 'il',
+      );
+      const fls = c.items.filter(
+        (x): x is Extract<Item, { k: 'fl' }> => x.k === 'fl',
+      );
+      if (bone !== '' && il && fls.length > 0 && il.v.length >= 1) {
+        const nW = il.v[0];
+        const vertexIndices = il.v.slice(1, 1 + nW);
+        const f0 = fls[0].v;
+        const weights = f0.slice(0, nW);
+        const offset = f0.length >= nW + 16
+          ? f0.slice(nW, nW + 16)
+          : (fls[1]?.v.slice(0, 16) ?? []);
+        if (vertexIndices.length === nW && weights.length === nW
+          && offset.length === 16) {
+          skins.push({ bone, vertexIndices, weights, offset });
+        }
+      }
     }
-    // SkinWeights / VertexDuplicationIndices / FVFData → 靜態 bind pose 近似下略
+    // VertexDuplicationIndices / FVFData → 渲染不用下略
   }
 
   let normals: number[] | null = null;
@@ -346,7 +370,7 @@ function buildMesh(o: BinObj, materials: Map<string, XMaterial>): XMeshData {
     normals = xExpandNormals(rawNormals.vecs, rawNormals.nN, faces, rawNormals.nFaces, nV);
   }
   if (faceMats.length === 0) faceMats = faces.map(() => 0);
-  return { positions, faces, uvs, normals, materialRefs, faceMats };
+  return { positions, faces, uvs, normals, materialRefs, faceMats, skins };
 }
 
 /** INT_LIST 面資料 = [nF, (n, idx×n)…] → number[][]（首項=每面頂點數，同文字 parser） */

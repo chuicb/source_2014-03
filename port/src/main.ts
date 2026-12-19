@@ -29,10 +29,11 @@ import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/partic
 import { parseParticleScript } from './render/particleScript.js';
 import { parseXMeshScript, xMeshBlendFactor } from './render/xmeshPlayer.js';
 import {
-  mat4Mul, mat4FromTRS, quatFromYawPitchRoll, xFrameLocalMatrix,
+  mat4Mul, mat4FromTRS, mat4Identity, quatFromYawPitchRoll, xFrameLocalMatrix,
   X_TICKS_PER_SECOND, X_MESH_WGSL,
   type XFrameNode, type XAnimation, type XMeshData, type XMaterial, type Mat4,
 } from './render/xfile.js';
+import { collectFrameWorlds, skinMesh } from './render/skinning.js';
 import { parseXFileBytes } from './render/xfileBin.js';
 import { EffectSetPlayer } from './render/effectSetPlayer.js';
 import { parseEffectSetScript, type EffectSetTemplet } from './render/effectSet.js';
@@ -962,6 +963,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     materials: Map<string, XMaterial>;
     bind: GPUBindGroup | null;
     meshes: Map<XMeshData, XMeshGpuMesh>;
+    /** D 類：任一 mesh 有 SkinWeights → 蒙皮路徑（收集骨世界表） */
+    hasSkin: boolean;
   }
   const xMeshAssets = new Map<string, XMeshAsset>();
   /** XMeshData → interleave VBO(pos3+normal3+uv2) + Uint32 IBO（面 fan 拆三角） */
@@ -987,6 +990,34 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     const ibo = device.createBuffer({ size: idx.length * 4, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
     device.queue.writeBuffer(ibo, 0, new Uint32Array(idx).buffer as ArrayBuffer);
     asset.meshes.set(mesh, { vbo, ibo, count: idx.length });
+  };
+  // ── D 類 XSkinMesh CPU 蒙皮：可成長 scratch VBO（stride32 同 buildXMeshGpu）
+  let skinVbo: GPUBuffer | null = null;
+  let skinVboSize = 0;
+  const skinScratch = (mesh: XMeshData, pos: Float32Array, nrm: Float32Array | null): GPUBuffer => {
+    const nV = pos.length / 3;
+    const data = new Float32Array(nV * 8);
+    for (let v = 0; v < nV; v++) {
+      data[v * 8] = pos[v * 3];
+      data[v * 8 + 1] = pos[v * 3 + 1];
+      data[v * 8 + 2] = pos[v * 3 + 2];
+      data[v * 8 + 3] = nrm ? nrm[v * 3] : 0;
+      data[v * 8 + 4] = nrm ? nrm[v * 3 + 1] : 0;
+      data[v * 8 + 5] = nrm ? nrm[v * 3 + 2] : 0;
+      data[v * 8 + 6] = mesh.uvs ? mesh.uvs[v * 2] : 0;
+      data[v * 8 + 7] = mesh.uvs ? mesh.uvs[v * 2 + 1] : 0;
+    }
+    const need = data.byteLength;
+    if (skinVbo === null || skinVboSize < need) {
+      skinVbo?.destroy();
+      skinVboSize = Math.max(need, 16384);
+      skinVbo = device.createBuffer({
+        size: skinVboSize,
+        usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+      });
+    }
+    device.queue.writeBuffer(skinVbo, 0, data.buffer as ArrayBuffer);
+    return skinVbo;
   };
 
   // ── ⑮ 全 .X 資產（extract_xmesh.py v2：1,264 筆 manifest）：
@@ -1044,10 +1075,14 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       const xf = parseXFileBytes(bytes);
       const bind = entry.texture ? await ensureTexBind(entry.texture) : xMeshWhiteBind;
       const asset: XMeshAsset = {
-        roots: xf.frames, animSets: xf.animSets, materials: xf.materials, bind, meshes: new Map(),
+        roots: xf.frames, animSets: xf.animSets, materials: xf.materials, bind,
+        meshes: new Map(), hasSkin: false,
       };
       const build = (node: XFrameNode): void => {
-        if (node.mesh) buildXMeshGpu(node.mesh, asset);
+        if (node.mesh) {
+          buildXMeshGpu(node.mesh, asset);
+          if (node.mesh.skins.length > 0) asset.hasSkin = true; // D 類蒙皮
+        }
         for (const c of node.children) build(c);
       };
       for (const r of xf.frames) build(r);
@@ -1338,11 +1373,14 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     //    tick = aniTime 秒 × 4800 ticks/s（cpp fAniMaxTime 慣例）；層級合成
     //    M = instance(T·S) × outer(anim TRS|bind) × inner(FTM)，見 xfile.ts 檔頭）
     //    D 類：drawTree 提升作用域 —— 粒子 PT_MESH 分支（③）亦共用）
+    const IDENT = mat4Identity();
     const drawTree = (
         asset: XMeshAsset, nodes: readonly XFrameNode[], parent: Mat4,
         anims: XAnimation[] | undefined, tick: number,
         color: readonly [number, number, number, number],
         pipe: GPURenderPipeline,
+        /** D 類：骨名→世界矩陣（hasSkin 資產才傳；null = 剛體） */
+        bones: Map<string, Mat4> | null = null,
       ): void => {
         for (const node of nodes) {
           const anim = node.name && anims ? anims.find((a) => a.frame === node.name) : undefined;
@@ -1353,10 +1391,18 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
             const ref = node.mesh.materialRefs[node.mesh.faceMats[0] ?? 0]
               ?? node.mesh.materialRefs[0];
             const mat = ref !== undefined ? asset.materials.get(ref) : undefined;
-            const mvp = mat4Mul(viewProj, world);
+            // D 類 XSkinMesh：SkinWeights → CPU 蒙皮（頂點入世界空間）
+            const skinned = bones !== null && node.mesh.skins.length > 0
+              ? skinMesh(node.mesh, bones, world)
+              : null;
             const u = new Float32Array(52); // 208B
-            u.set(mvp, 0);
-            u.set(world, 16);
+            if (skinned !== null) {
+              u.set(viewProj, 0); // 頂點已含 instance+骨階層
+              u.set(IDENT, 16); // model = I（法線已蒙皮）
+            } else {
+              u.set(mat4Mul(viewProj, world), 0);
+              u.set(world, 16);
+            }
             u.set([
               color[0] * (mat?.diffuse[0] ?? 1),
               color[1] * (mat?.diffuse[1] ?? 1),
@@ -1375,11 +1421,13 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
             device.queue.writeBuffer(xMeshUBO, 0, u);
             pass.setPipeline(pipe);
             pass.setBindGroup(0, asset.bind);
-            pass.setVertexBuffer(0, g.vbo);
+            pass.setVertexBuffer(0, skinned !== null
+              ? skinScratch(node.mesh, skinned.positions, skinned.normals)
+              : g.vbo);
             pass.setIndexBuffer(g.ibo, 'uint32');
             pass.drawIndexed(g.count);
           }
-          drawTree(asset, node.children, world, anims, tick, color, pipe);
+          drawTree(asset, node.children, world, anims, tick, color, pipe, bones);
         }
       };
       if (xMeshAssets.size > 0) {
@@ -1408,7 +1456,11 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         );
         const td = inst.templetData;
         const pipe = xMeshPipeFor(td.srcBlend, td.destBlend); // ⑯-C blend 變體
-        drawTree(asset, asset.roots, mi, anims, tick, inst.color, pipe);
+        // D 類蒙皮：hasSkin 資產收集骨世界表（合成式同 drawTree）
+        const bones = asset.hasSkin
+          ? collectFrameWorlds(asset.roots, mi, anims, tick)
+          : null;
+        drawTree(asset, asset.roots, mi, anims, tick, inst.color, pipe, bones);
       }
     }
 
@@ -1418,8 +1470,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       // D 類 PT_MESH/PT_SKINMESH：per-particle mesh 繪製（cpp:3433-3437 分派
       // → OnFrameRenderMesh_Draw cpp:4709+：矩陣 Move(posCrash)→
       // RotateDegree(rotate+rotateLocal)→Scale(size×scaleFactor)、
-      // color=part.color；SKINMESH 同路 —— 骨骼動畫留待 → 靜態 bind 近似，
-      // 同 XSkinMesh 政策；MeshRenderType RT_*卡通描邊留待 → 標準管線）
+      // color=part.color；SKINMESH/XSkinMesh 已走蒙皮路徑（skinMesh）、
+      // 粒子無動畫 → bind pose；MeshRenderType RT_*卡通描邊留待 → 標準管線）
       if (templet.particleType === 'PT_MESH'
         || templet.particleType === 'PT_SKINMESH') {
         const file = templet.meshName;
@@ -1437,7 +1489,12 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
                 [pt.size[0] * scale[0], pt.size[1] * scale[1], pt.size[2] * scale[2]],
               );
               const pipe = xMeshPipeFor(templet.sourceBlend, templet.destBlend);
-              drawTree(asset, asset.roots, mi, undefined, 0, pt.color, pipe);
+              // D 類蒙皮：PT_MESH 粒子 mesh 若帶 SkinWeights 同走蒙皮
+              //（無動畫 → bind pose 骨世界；.Y 粒子多為剛體 → null 等價）
+              const bones = asset.hasSkin
+                ? collectFrameWorlds(asset.roots, mi, undefined, 0)
+                : null;
+              drawTree(asset, asset.roots, mi, undefined, 0, pt.color, pipe, bones);
             }
           }
         }

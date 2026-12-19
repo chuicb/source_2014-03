@@ -6,7 +6,10 @@
 //   data002.kom Effect_ElSword_FlameGagerLand.X（32,101 B，xof 0303txt 0032）
 //   - template KOG 擴展：XSkinMeshHeader / VertexDuplicationIndices /
 //     SkinWeights / FVFData / EffectInstance(+ParamFloats/String/DWord)
-//     → 全部跳過（渲染不用；留待材質 effect 參數）
+//     —— D 類 XSkinMesh 蒙皮：**SkinWeights 已落值**（bone/indices/weights/
+//     offset；真檔 1,051 檔有實例、全 bzip 二進位 → xfileBin.ts；text 分支
+//     同格式補解析）；其餘仍跳過（VertexDuplicationIndices/FVFData 渲染不用、
+//     EffectInstance 真檔 0 實例）
 //   - Material PDX12_-_Default { rgba;; power; spec;; emissive;;
 //     TextureFilename { "FlameGager.tga" } }（D3DX Material 內聯格式）
 //   - Frame BoxNN { FrameTransformMatrix(16 floats)；Frame { FTM;
@@ -28,7 +31,7 @@
 // → 材質參數全來自 Material 區塊。⑰ bzip 二進位 .X（1,173 檔）由 xfileBin.ts
 // （parseXFileBytes 統一入口：decompressBzipX 字典鏈 + parseBinaryX token walker）
 // 解析，輸出與本 parser 同構 XFileData。留待：per-face 多材質子集繪製、
-// XSkinMesh 骨骼蒙皮、KSM 魔數檔（82 檔）、BillBoard。
+// KSM 魔數檔（82 檔路由）、BillBoard。
 // ===========================================================================
 
 // ---------------------------------------------------------------- tokenizer
@@ -92,6 +95,22 @@ export interface XMeshData {
   materialRefs: string[];
   /** per-face 材質索引（長度=面數；缺省全0） */
   faceMats: number[];
+  /** D 類 XSkinMesh：SkinWeights 實例（缺 → [] 剛體路徑；1,051 真檔有） */
+  skins: XSkinWeight[];
+}
+
+/** SkinWeights 模板實例（transformNodeName + nWeights + indices + weights
+ *  + matrixOffset；KTDXLIB/KTDXDeviceXSkinMesh.cpp LoadD3DXSkinnedMesh :1231
+ *  → D3DXLoadMeshHierarchyFromXInMemory :1247 → D3DXSkinInfo） */
+export interface XSkinWeight {
+  /** 骨 frame 名（= Frame 樹節點名） */
+  bone: string;
+  /** 受影響頂點索引（長度 = weights） */
+  vertexIndices: number[];
+  /** 權重（和≈1；可 >4 進制/頂點） */
+  weights: number[];
+  /** matrixOffset（D3DX row-major 16 = mesh→bone 綁定逆，同 FTM 儲存約定） */
+  offset: number[];
 }
 
 /** D3DX Material（`rgba;; power;; specular;; emissive;;` + 可選 TextureFilename）；
@@ -231,6 +250,7 @@ export function parseXFile(text: string): XFileData {
     let normals: number[] | null = null;
     const materialRefs: string[] = [];
     let faceMats: number[] = [];
+    const skins: XSkinWeight[] = [];
     // 子區塊
     while (peek() && peek()!.t !== '}') {
       const t = next();
@@ -296,14 +316,36 @@ export function parseXFile(text: string): XFileData {
         }
         if (peek()?.t === '}') next();
         void nMat;
+      } else if (t.v === 'SkinWeights') {
+        // D 類：`SkinWeights { "bone"; n; idx…; w…; m0..m15; }`
+        // （MS .X 模板；真檔 0 text 實例 —— 全 bzip 二進位走 xfileBin，
+        //   此分支補齊文法對稱）
+        eat('{');
+        seps();
+        const bt = next();
+        if (bt.t !== 'str' && bt.t !== 'id') {
+          throw new Error(`xfile: SkinWeights bone name, got ${bt.t}`);
+        }
+        const bone = bt.v;
+        seps();
+        const nW = readInt();
+        seps();
+        const vertexIndices: number[] = [];
+        for (let k = 0; k < nW; k++) { vertexIndices.push(readInt()); seps(); }
+        const weights: number[] = [];
+        for (let k = 0; k < nW; k++) { weights.push(readNum()); seps(); }
+        const offset: number[] = [];
+        for (let k = 0; k < 16; k++) { offset.push(readNum()); seps(); }
+        eat('}');
+        skins.push({ bone, vertexIndices, weights, offset });
       } else {
-        // MeshNormals / MeshVertexColors / 未知 → 平衡跳過（下一 token 可能是 '{'）
+        // MeshVertexColors / VertexDuplicationIndices / 未知 → 平衡跳過
         if (peek()?.t === '{') skipBlock();
       }
     }
     eat('}');
     if (faceMats.length === 0) faceMats = faces.map(() => 0);
-    return { positions, faces, uvs, normals, materialRefs, faceMats };
+    return { positions, faces, uvs, normals, materialRefs, faceMats, skins };
   };
 
   const parseFrame = (name: string | null): XFrameNode => {
