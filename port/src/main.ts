@@ -15,6 +15,7 @@ import {
   buildCartoonPipelines, packCartoonUniform, boxMesh,
 } from './render/cartoon.js';
 import { defaultRenderParam, CTT, type RenderParam } from './render/renderTypes.js';
+import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
 
 const canvas = document.querySelector('canvas') as HTMLCanvasElement;
 const statusEl = document.querySelector('#status') as HTMLElement;
@@ -30,6 +31,23 @@ map.addLine({
 
 const player = new Player(map);
 const dummy = new Dummy(2, { x: 150, y: 0, z: 0 }, 1000);
+
+// ── 粒子：打擊火花（rendering/03 §6 DamageImpact 約定） ──
+const particles = new ParticleSystem();
+particles.addTemplet(makeTemplet({
+  name: 'DamageImpact',
+  lifetime: new MinMax(0.35),
+  emitRate: new MinMax(80),
+  numParticles: 40,
+  emitRadius: new MinMaxVec3(new MinMax(-18, 18), new MinMax(-18, 18), new MinMax(-8, 8)),
+  gravity: [0, -500, 0],
+  layer: 14,
+  events: [
+    { type: 'ET_COLOR', time: { min: 0, max: 0.35 }, fade: true, final: [1, 0.85, 0.2, 0] },
+    { type: 'ET_SIZE', time: { min: 0, max: 0.35 }, fade: true, final: [4, 4, 1] },
+  ],
+}));
+let prevDummyHits = dummy.hitCount;
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
 // ── 鍵盤（pure/one 邊沿） ──
@@ -63,6 +81,12 @@ const loop = new FixedTimestepLoop({
     player.update(1 / 60, input);
     player.tryHit(dummy);
     dummy.update(1 / 60);
+    if (dummy.hitCount > prevDummyHits) {
+      // 打擊火花（§6：CreateSequence @ impactPoint）
+      particles.createSequence('DamageImpact', [dummy.pos.x, dummy.pos.y + 50, dummy.pos.z]);
+      prevDummyHits = dummy.hitCount;
+    }
+    particles.onFrameMove(1 / 60);
     player.prevPureLeft = input.pureLeft;
     player.prevPureRight = input.pureRight;
     oneFrame.clear();
@@ -145,6 +169,46 @@ async function initWebGPU(): Promise<(() => void) | null> {
   const idxSrc = boxMesh(0, 0, 0, 1, 1, 1).indices;
   device.queue.writeBuffer(unitIdx, 0, idxSrc.buffer as ArrayBuffer, idxSrc.byteOffset, idxSrc.byteLength);
 
+  // 粒子管線（§8：blend per sequence；骨架逐幀四邊形）
+  const partModule = device.createShaderModule({
+    code: /* wgsl */ `
+struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f };
+@vertex fn vs(@location(0) p : vec3f, @location(1) c : vec4f) -> VOut {
+  var o : VOut; o.pos = vec4f(p, 1.0); o.color = c; return o;
+}
+@fragment fn fs(i : VOut) -> @location(0) vec4f { return i.color; }
+`,
+  });
+  const pipePart = device.createRenderPipeline({
+    layout: 'auto',
+    vertex: {
+      module: partModule, entryPoint: 'vs',
+      buffers: [{
+        arrayStride: 28,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x3' },
+          { shaderLocation: 1, offset: 12, format: 'float32x4' },
+        ],
+      }],
+    },
+    fragment: {
+      module: partModule, entryPoint: 'fs',
+      targets: [{
+        format,
+        blend: { // SourceBlendMode=SRCALPHA / Dest=INVSRCALPHA（§2）
+          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+          alpha: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        },
+      }],
+    },
+    primitive: { topology: 'triangle-list' },
+  });
+  const MAX_PART_VERTS = 4096 * 6;
+  const partBuf = device.createBuffer({
+    size: MAX_PART_VERTS * 28,
+    usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
+
   // 單位 RenderParam（單位預設 RT_CARTOON_BLACK_EDGE；受擊換 CTT_DAMAGE — §3）
   const playerParam: RenderParam = { ...defaultRenderParam(), color: [1.0, 0.85, 0.2, 1] };
   const dummyParam: RenderParam = { ...defaultRenderParam(), color: [0.9, 0.3, 0.28, 1] };
@@ -194,6 +258,26 @@ async function initWebGPU(): Promise<(() => void) | null> {
     // 動畫 root 擺動（rendering/02 MotionOffset 語意，×4 放大可視）
     drawUnit(player.pos.x, player.pos.y + player.animOffsetY * 4, player.pos.z, playerParam, 0);
     drawUnit(dummy.pos.x, dummy.pos.y, dummy.pos.z, dummyParam, dummy.hitFlash);
+
+    // ③ 粒子（側視 XY 平面 quad）
+    const pv: number[] = [];
+    for (const { p: pt } of particles.visibleParticles()) {
+      const sz = Math.max(2, pt.size[0]);
+      const [x, y, z] = pt.pos;
+      const [r, g, b, a] = pt.color;
+      const quad = [
+        [x - sz, y - sz, z], [x + sz, y - sz, z], [x + sz, y + sz, z],
+        [x - sz, y - sz, z], [x + sz, y + sz, z], [x - sz, y + sz, z],
+      ];
+      for (const v of quad) pv.push(v[0], v[1], v[2], r, g, b, a);
+    }
+    if (pv.length > 0) {
+      const arr = new Float32Array(pv);
+      device.queue.writeBuffer(partBuf, 0, arr.buffer as ArrayBuffer, arr.byteOffset, Math.min(arr.byteLength, MAX_PART_VERTS * 28));
+      pass.setPipeline(pipePart);
+      pass.setVertexBuffer(0, partBuf);
+      pass.draw(arr.length / 7);
+    }
 
     pass.end();
     device.queue.submit([enc.finish()]);
