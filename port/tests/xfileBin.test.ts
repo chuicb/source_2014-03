@@ -128,6 +128,11 @@ test('census: 全部 bzip .X 可解析（1,173 檔；已知損壞 1 → 容錯�
   assert.ok(txt >= 8, `txt=${txt}`);
 });
 
+test('parseXFileBytes: 非 xof 頭（KSM 魔數）明確 throw（走 xMeshFailed HUD）', () => {
+  const ksm = new TextEncoder().encode('KSM \x00\x02\x00\x00rest-of-file');
+  assert.throws(() => parseXFileBytes(ksm), /unknown header/);
+});
+
 test('parseBinaryX: 合成二進位流（NAME/OPEN/CLOSE 最小樹）', () => {
   // 手編：Frame Root { FrameTransformMatrix{ I } }
   const parts: number[] = [];

@@ -500,6 +500,11 @@ export function parseXFileBytes(bytes: Uint8Array): XFileData {
   if (bytes.length >= 16 && asciiAt(bytes, 0, 12) === BIN_MAGIC) {
     return parseBinaryX(bytes.subarray(16));
   }
+  // 非 xof 頭（KSM 魔數 82 檔等）→ 明確失敗走 xMeshFailed HUD，
+  // 勿餵 lexX 造成「靜默空資產」
+  if (bytes.length < 4 || asciiAt(bytes, 0, 4) !== 'xof ') {
+    throw new Error('xfile: unknown header (KSM 魔數檔 → 蒙皮路由留待)');
+  }
   // 文字檔（xof 0303txt …）為純 ASCII → utf8 解碼等價 latin1
   let s = '';
   for (let i = 0; i < bytes.length; i += 8192) {
