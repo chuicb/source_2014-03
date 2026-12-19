@@ -1,0 +1,272 @@
+// particleScript — 真粒子腳本 tokenizer + block 解析測試（偏離①收束）
+// 規格：KTDXLIB/KTDGParticleSystem.{h,cpp}（模組頭逐條引）+ docs/rendering/03-particle.md §2/§10.2
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  parseParticleScript,
+  tokenizeParticleScript,
+} from '../src/render/particleScript.js';
+
+// data036.kom（5,713,949 B，gitignore local）→ GameMajorParticle.txt 已提取
+// （cwd = port/，同 aiNpc REAL_ANU 相對路徑模式）
+const REAL_SCRIPT = 'public/data/particle/GameMajorParticle.txt';
+
+// ---------------------------------------------------------------------------
+// 詞法
+// ---------------------------------------------------------------------------
+
+test('tokenizer：TokenType 分類（h:81 + DetermineTokenType cpp:5840）', () => {
+  const toks = tokenizeParticleScript(
+    'particlesystem "N" 1.00 { } Lifetime = -2.5 random RGBA Fade PT_2D_PLANE D3DBLEND_ONE',
+  );
+  assert.deepEqual(
+    toks.map((t) => t.type),
+    [
+      'KeywordParticleSystem', 'Quote', 'RealNumber', 'OpenBrace', 'CloseBrace',
+      'SeqNumericProp', 'Equals', 'RealNumber',
+      'KeywordRandom', 'KeywordColor', 'KeywordFade',
+      'UnknownToken', 'AlphaBlendMode',
+    ],
+  );
+  // 引號保留原文；其餘 token MakeUpperCase（cpp:5840 後段）
+  assert.equal(toks[1].value, '"N"');
+  assert.equal(toks[5].value, 'LIFETIME');
+  assert.equal(toks[7].value, '-2.5');
+  assert.equal(toks[9].value, 'RGBA');
+  assert.equal(toks[11].value, 'PT_2D_PLANE');
+});
+
+test('tokenizer：註解 // 與 -- 至行尾（Tokenize cpp:5704）', () => {
+  const toks = tokenizeParticleScript('Layer = 1 -- trail\n// full line\nGravity = 2');
+  assert.deepEqual(
+    toks.map((t) => `${t.type}:${t.value}`),
+    ['SeqNumericProp:LAYER', 'Equals:=', 'RealNumber:1',
+      'SeqVectorProp:GRAVITY', 'Equals:=', 'RealNumber:2'],
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 文法（inline 小檔；涵蓋 §2 全事件時間修飾 + 隨機值映射規則）
+// ---------------------------------------------------------------------------
+
+const MINI = [
+  '-- seq props',
+  'particlesystem "TestPS" 1.50',
+  '{',
+  '\teventsequence "SeqA"',
+  '\t{',
+  '\t\tparticleType\t\t= PT_2D_PLANE',
+  '\t\tSourceBlendMode\t= D3DBLEND_SRCALPHA',
+  '\t\tLifetime\t\t\t= random(1.0, 2.0)',
+  '\t\tEmitrate\t\t\t= 100',
+  '\t\tNumParticles\t\t= 10',
+  '\t\tEmitradius\t\t\t= XYZ(100, -50, 0)',
+  '\t\tGravity\t\t\t\t= XYZ(0, random(-100, -300), 0)',
+  '\t\tLayer\t\t\t\t= 14',
+  '\t\tTriggerCount\t\t= 5',
+  '\t\tTriggerTime\t\t\t= 3.5',
+  '\t\tFinalParticleList\t= "NextSeq"',
+  '',
+  '\t\tInitial\t\t\t\t\t\tSize = XYZ(32, 32, 1)',
+  '\t\tInitial\t\t\t\t\t\tColor = RGBA(1, 0, 0, random(0.2, 0.6))',
+  '\t\tat 0.250\t\t\t\t\t\tEventTimer = 0.1',
+  '\t\tFade so From 0.100 to 0.500\tVelocity = XYZ(0, random(-10, 10), 0)',
+  '\t\tFinal\t\t\t\t\t\tPosition = XYZ(0, 0, 0)',
+  '\t\tInitial\t\t\t\t\t\tTexture = "icon.dds"',
+  '\t\tInitial\t\t\t\t\t\tCrash = XYZ(1, 2, 3)',
+  '\t}',
+  '}',
+].join('\n');
+
+test('parse：序列屬性 → SequenceTemplet（§10.2 屬性表）', () => {
+  const r = parseParticleScript(MINI);
+  assert.equal(r.name, 'TestPS');
+  assert.equal(r.version, 1.5);
+  assert.equal(r.sequences.length, 1);
+  const s = r.sequences[0];
+  assert.equal(s.name, 'SeqA');
+  assert.equal(s.lifetime.min, 1.0);
+  assert.equal(s.lifetime.max, 2.0); // random(a,b) 原生 MinMax
+  assert.equal(s.emitRate.min, 100);
+  assert.equal(s.emitRate.max, 100);
+  assert.equal(s.numParticles, 10);
+  // Emitradius XYZ → 生成偏移 [0, comp.max]（cpp:5101）
+  assert.deepEqual(
+    [s.emitRadius.x.min, s.emitRadius.x.max, s.emitRadius.y.min, s.emitRadius.y.max,
+      s.emitRadius.z.min, s.emitRadius.z.max],
+    [0, 100, 0, -50, 0, 0],
+  );
+  // Gravity random 分量 → 中點（demo 定值向量）
+  assert.deepEqual(s.gravity, [0, -200, 0]);
+  assert.equal(s.layer, 14);
+  assert.equal(s.triggerCount, 5);
+  assert.equal(s.triggerTime, 3.5);
+  assert.deepEqual(s.finalSeqNameList, ['NextSeq']);
+});
+
+test('parse：事件行四種時間修飾（ProcessTime cpp:6338）+ 跳過計數', () => {
+  const r = parseParticleScript(MINI);
+  const s = r.sequences[0];
+  // 事件屬性頻序：Size, Color, EventTimer, Velocity, Position（Texture/Crash 跳過）
+  assert.equal(s.events.length, 5);
+  const [size, color, timer, vel, pos] = s.events;
+
+  // Initial → time [0,0] 非 fade
+  assert.deepEqual(size, {
+    type: 'ET_SIZE', time: { min: 0, max: 0 }, fade: false,
+    final: [32, 32, 1], direct: true,
+  });
+  // COLOR 隨機 → 分量中點（RGBA(1,0,0,random(0.2,0.6)) → a=0.4）
+  assert.deepEqual(color.final, [1, 0, 0, 0.4]);
+  assert.equal(color.randomFinal, undefined);
+  // at t → {t,t} 非 fade
+  assert.deepEqual(timer, {
+    type: 'ET_EVENTTIMER', time: { min: 0.25, max: 0.25 }, fade: false,
+    final: 0.1, direct: true,
+  });
+  // fade + random 向量 → 中點定值（demo applyInterp 需 tuple）
+  assert.equal(vel.fade, true);
+  assert.deepEqual(vel.time, { min: 0.1, max: 0.5 });
+  assert.equal(vel.randomFinal, undefined);
+  assert.deepEqual(vel.final, [0, 0, 0]);
+  // Final → time [0, lifetime.m_Max]（:1607 傳 FinalTime）
+  assert.equal(pos.fade, false);
+  assert.deepEqual(pos.time, { min: 0, max: 2.0 });
+  assert.deepEqual(pos.final, [0, 0, 0]);
+  // TEXTURE（atlas 未接線）與 Crash（§9）分計跳過
+  assert.equal(r.skippedTextureEvents, 1);
+  assert.equal(r.skippedSpecialEvents, 1);
+});
+
+test('parse：非 fade 可抽樣型事件 → MinMax + randomFinal（§10.1 !IsFade 抽樣）', () => {
+  const script = [
+    'particlesystem "S" 1 { eventsequence "E" {',
+    '  Lifetime = 1',
+    '  Initial  Size = XYZ(random(10, 20), 5, 5)',
+    '  at 0.5  Rotate = XYZ(0, 0, random(0, 360))',
+    '} }',
+  ].join('\n');
+  const s = parseParticleScript(script).sequences[0];
+  const size = s.events[0];
+  assert.equal(size.randomFinal, true);
+  // MinMaxVec3（cast 契約：applyFinal randFinal3 抽樣）
+  const mv = size.final as unknown as { x: { min: number; max: number } };
+  assert.equal(mv.x.min, 10);
+  assert.equal(mv.x.max, 20);
+  const rot = s.events[1];
+  assert.equal(rot.randomFinal, true);
+  const mm = rot.final as unknown as { min: number; max: number };
+  assert.equal(mm.min, 0);
+  assert.equal(mm.max, 360);
+});
+
+test('parse：錯誤路徑（C++ throw 對位）', () => {
+  // 事件行後序列屬性再現 → throw（docs §10.2）
+  assert.throws(
+    () => parseParticleScript(
+      'particlesystem "S" 1 { eventsequence "E" { Lifetime = 1\n'
+      + '  Initial Size = XYZ(1,1,1)\n  Lifetime = 2 } }',
+    ),
+    /sequence property LIFETIME after event lines/,
+  );
+  // 時間修飾後非事件屬性 → throw（:1609）
+  assert.throws(
+    () => parseParticleScript(
+      'particlesystem "S" 1 { eventsequence "E" { Lifetime = 1\n'
+      + '  Initial Layer = 2 } }',
+    ),
+    /expecting particle property after time specifier/,
+  );
+  // fade initial 禁止（cpp:6395）
+  assert.throws(
+    () => parseParticleScript(
+      'particlesystem "S" 1 { eventsequence "E" { Lifetime = 1\n'
+      + '  Fade so initial Size = XYZ(1,1,1) } }',
+    ),
+    /cannot fade initial/,
+  );
+  // 缺 '='
+  assert.throws(
+    () => parseParticleScript(
+      'particlesystem "S" 1 { eventsequence "E" { Lifetime 1 } }',
+    ),
+    /expected '='/,
+  );
+  // 系統塊內非 eventsequence → throw（:1256）
+  assert.throws(
+    () => parseParticleScript('particlesystem "S" 1 { Lifetime = 1 }'),
+    /expected eventsequence/,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 真檔（data036 → GameMajorParticle.txt；缺檔跳過，同 aiNpc 模式）
+// ---------------------------------------------------------------------------
+
+test('真檔 GameMajorParticle.txt：全檔解析 + 事件計數', (t) => {
+  if (!existsSync(REAL_SCRIPT)) {
+    t.skip('asset 未產出（data036.kom → port/public/data/particle/）');
+    return;
+  }
+  const r = parseParticleScript(readFileSync(REAL_SCRIPT, 'utf8'));
+  assert.equal(r.name, 'GameMajor');
+  assert.equal(r.version, 1);
+  assert.equal(r.sequences.length, 497);
+
+  // 事件屬性計數（獨立 grep 對齊：Color677 Size887 Rotate328 Position67
+  // Velocity192 EventTimer5；Texture315；BH7 Crash7 ResetCrash2）
+  const byType = (ty: string) =>
+    r.sequences.reduce((n, s) => n + s.events.filter((e) => e.type === ty).length, 0);
+  assert.equal(byType('ET_COLOR'), 677);
+  assert.equal(byType('ET_SIZE'), 887);
+  assert.equal(byType('ET_ROTATE'), 328);
+  assert.equal(byType('ET_POSITION'), 67);
+  assert.equal(byType('ET_VELOCITY'), 192);
+  assert.equal(byType('ET_EVENTTIMER'), 5);
+  assert.equal(r.skippedTextureEvents, 315);
+  assert.equal(r.skippedSpecialEvents, 7 + 7 + 2);
+});
+
+test('真檔 GameFight：戰鬥結尾橫幅序列（檔首實際值）', (t) => {
+  if (!existsSync(REAL_SCRIPT)) {
+    t.skip('asset 未產出（data036.kom → port/public/data/particle/）');
+    return;
+  }
+  const r = parseParticleScript(readFileSync(REAL_SCRIPT, 'utf8'));
+  const s = r.sequences.find((q) => q.name === 'GameFight');
+  assert.ok(s, 'GameFight sequence exists');
+  assert.equal(s.lifetime.min, 1.5);
+  assert.equal(s.lifetime.max, 1.5);
+  assert.equal(s.numParticles, 1);
+  assert.equal(s.layer, 21);
+  // Emitradius = XYZ(-300, 400, 0) → 偏移 [0, comp]
+  assert.equal(s.emitRadius.x.max, -300);
+  assert.equal(s.emitRadius.y.max, 400);
+  assert.equal(s.emitRadius.z.max, 0);
+  // Initial Size + 3×Position（1 Initial + 2 Fade）；Texture 1 行跳過
+  assert.equal(s.events.length, 4);
+  assert.equal(s.events.filter((e) => e.type === 'ET_POSITION').length, 3);
+  const fades = s.events.filter((e) => e.fade);
+  assert.deepEqual(fades[0].time, { min: 0, max: 0.3 });
+  assert.deepEqual(fades[1].time, { min: 0.8, max: 1.0 });
+  assert.deepEqual(fades[0].final, [512, 400, 0]);
+});
+
+test('真檔：DamageImpact random Emitrate / SummonLightVertical FinalParticleList', (t) => {
+  if (!existsSync(REAL_SCRIPT)) {
+    t.skip('asset 未產出（data036.kom → port/public/data/particle/）');
+    return;
+  }
+  const r = parseParticleScript(readFileSync(REAL_SCRIPT, 'utf8'));
+  const dmg = r.sequences.find((q) => q.name === 'DamageImpact');
+  assert.ok(dmg, 'DamageImpact exists');
+  assert.equal(dmg.emitRate.min, 100);
+  assert.equal(dmg.emitRate.max, 200);
+  const sum = r.sequences.find((q) => q.name === 'SummonLightVertical');
+  assert.ok(sum, 'SummonLightVertical exists');
+  assert.deepEqual(sum.finalSeqNameList, ['SummonLightFinal']);
+  // Gravity = XYZ(0, random(-2000, -3000), 0) → 中點 -2500 於檔中
+  assert.ok(r.sequences.some((q) => q.gravity[1] === -2500));
+});

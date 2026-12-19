@@ -26,6 +26,7 @@ import {
 import { parseLuaTables, type LuaTable } from './data/luaTable.js';
 import { applyInitPhysic } from './game/physic.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
+import { parseParticleScript } from './render/particleScript.js';
 import { PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue } from './render/picchar.js';
 import {
   DialogManager, UIDialog, UIChannel, DialogLayer, type UIDrawCmd,
@@ -127,6 +128,7 @@ interface NpcRig {
 let npc: NpcRig | null = null;
 let npcStatus = 'loading';
 let luaStatus = 'loading';
+let ptStatus = 'loading'; // 真粒子腳本（data036 GameMajorParticle.txt）即時解析
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
 // ── 鍵盤（pure/one 邊沿） ──
@@ -298,7 +300,7 @@ const loop = new FixedTimestepLoop({
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
       + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
-      + `| npc=${npcStatus} lua=${luaStatus} `
+      + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} `
       + `| RT ${TECHNIQUE_NAMES[dummyRenderType]}[R] `
       + `| ani ${player.anim.track.set?.name ?? '-'} `
       + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus} `
@@ -550,6 +552,18 @@ async function initWebGPU(): Promise<(() => void) | null> {
         if (wins.length === 2) player.setAttackWindows(wins);
       } catch {
         luaStatus = 'parse-err';
+      }
+    },
+  });
+
+  // 真粒子腳本（rendering/03 §2 token-stream；data036 → GameMajorParticle.txt）
+  loadQueue.open('data/particle/GameMajorParticle.txt', EPriority.PRIORITY_HIGH, {
+    onReady: (rec) => {
+      try {
+        const parsed = parseParticleScript(decode(rec));
+        ptStatus = `OK ${parsed.sequences.length}seq`;
+      } catch {
+        ptStatus = 'parse-err';
       }
     },
   });
