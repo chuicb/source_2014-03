@@ -28,6 +28,7 @@ import {
   DialogManager, UIDialog, UIChannel, DialogLayer, type UIDrawCmd,
 } from './render/uiDialog.js';
 import { DeviceManager, EPriority } from './core/deviceManager.js';
+import { LoadQueue } from './core/loadQueue.js';
 
 const canvas = document.querySelector('canvas') as HTMLCanvasElement;
 const statusEl = document.querySelector('#status') as HTMLElement;
@@ -66,6 +67,12 @@ let prevDummyHits = dummy.hitCount;
 
 // ── 背景載入 demo（rendering/07：EPriority 佇列 + 512KB 片預算 + 狀態機） ──
 const devMgr = new DeviceManager();
+// fetch 驅動佇列（§5）：init 不再 await 資料檔，future() 每幀 pump 收割
+const loadQueue = new LoadQueue(devMgr);
+/** Enum.lua 解析根（Buff/Skill 載入的前置，onReady 鏈式 open） */
+let enumsTbl: LuaTable | null = null;
+/** progress 統計（Enum→Buff/Skill 依序就緒後組成 status） */
+const progParts = { enum: false, buff: 0, skill: 0, trees: 0 };
 const fakeLoader = (kb: number) => () => new Uint8Array(kb * 1024);
 devMgr.open('BG_STONE_01', EPriority.PRIORITY_HIGH, fakeLoader(300));
 devMgr.open('BG_STONE_02', EPriority.PRIORITY_HIGH, fakeLoader(300));
@@ -253,6 +260,7 @@ const loop = new FixedTimestepLoop({
     }
     dmgChars.onFrameMove(1 / 60);
     particles.onFrameMove(1 / 60);
+    loadQueue.pump(); // §5 fetch 佇列：發起/交棒/onReady
     devMgr.pumpBackground(); // §7.1 HIGH→LOW 消化 + 512KB 片預算讓位
     uiMgr.onFrameMove(1 / 60); // SetPos 補間 + 控制項（含按鈕 Point 補間）
     uiTexts.onFrameMove(1 / 60);
@@ -282,6 +290,7 @@ const loop = new FixedTimestepLoop({
       + `| dummyHP=${dummy.hp.toFixed(0)}/${dummy.maxHp} hits=${dummy.hitCount} lastDmg=${dummy.lastDamage.toFixed(0)} `
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
+      + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
       + `| npc=${npcStatus} lua=${luaStatus} `
       + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus} `
       + `| ${progStatus}`
@@ -431,59 +440,85 @@ async function initWebGPU(): Promise<(() => void) | null> {
     npcStatus = 'missing';
   }
 
-  // ── 反編譯 lua 直吃（assets/02 §3：INIT_PHYSIC → PhysicParam，§6 決策） ──
-  try {
-    const res = await fetch('data/Elsword_SwordMan.lua');
-    if (res.ok) {
-      const tbl = parseLuaTables(await res.text());
-      const ip = tbl.INIT_PHYSIC;
-      if (ip && typeof ip === 'object' && !Array.isArray(ip)) {
-        applyInitPhysic(player.physic, ip as LuaTable);
-        luaStatus =
-          `OK RUN=${player.physic.fRunSpeed} WALK=${player.physic.fWalkSpeed}`
-          + ` JUMP=${player.physic.fJumpSpeed} DJ=${player.physic.fDashJumpSpeed}`;
-      } else {
-        luaStatus = 'no INIT_PHYSIC';
+  // ── 背景載入資料檔（rendering/07 §5：LoadQueue fetch → dm 狀態/預算） ──
+  // init 不 await —— 未來幀 loadQueue.pump() 收割交棒；onReady 在 LOADED 後執行
+  const decode = (rec: { data?: Uint8Array }): string =>
+    new TextDecoder().decode(rec.data ?? new Uint8Array());
+
+  loadQueue.open('data/Elsword_SwordMan.lua', EPriority.PRIORITY_HIGH, {
+    onReady: (rec) => {
+      try {
+        const tbl = parseLuaTables(decode(rec));
+        const ip = tbl.INIT_PHYSIC;
+        if (ip && typeof ip === 'object' && !Array.isArray(ip)) {
+          applyInitPhysic(player.physic, ip as LuaTable);
+          luaStatus =
+            `OK RUN=${player.physic.fRunSpeed} WALK=${player.physic.fWalkSpeed}`
+            + ` JUMP=${player.physic.fJumpSpeed} DJ=${player.physic.fDashJumpSpeed}`;
+        } else {
+          luaStatus = 'no INIT_PHYSIC';
+        }
+      } catch {
+        luaStatus = 'parse-err';
       }
-    } else {
-      luaStatus = 'missing';
-    }
-  } catch {
-    luaStatus = 'parse-err';
-  }
+    },
+  });
 
-  // ── ANU 主 AI producer 端（X2GUNPCAI —— physics/10 §3 demo 觀察面） ──
-  try {
-    const res = await fetch('data/ANU.lua');
-    if (res.ok) {
-      const tbl = parseLuaTables(await res.text());
-      aiNpc = new NpcAI(tbl.INIT_AI as LuaTable);
-      const w = (tbl.ANU_WALK as LuaTable | undefined)?.PASSIVE_SPEED_X;
-      if (typeof w === 'number') aiWalkSpeed = w; // INIT_PHYSIC.PASSIVE_SPEED_X
-      aiStatus = `ok@walk${aiWalkSpeed}`;
-    } else {
-      aiStatus = 'missing';
-    }
-  } catch {
-    aiStatus = 'err';
-  }
+  // ANU 主 AI producer 端（X2GUNPCAI —— physics/10 §3 demo 觀察面）
+  loadQueue.open('data/ANU.lua', EPriority.PRIORITY_HIGH, {
+    onReady: (rec) => {
+      try {
+        const tbl = parseLuaTables(decode(rec));
+        aiNpc = new NpcAI(tbl.INIT_AI as LuaTable);
+        const w = (tbl.ANU_WALK as LuaTable | undefined)?.PASSIVE_SPEED_X;
+        if (typeof w === 'number') aiWalkSpeed = w; // INIT_PHYSIC.PASSIVE_SPEED_X
+        aiStatus = `ok@walk${aiWalkSpeed}`;
+      } catch {
+        aiStatus = 'err';
+      }
+    },
+  });
 
-  // ── progress 資料（physics/08–09：Enum 全域 enum 表 + Buff/Skill 條目真檔） ──
-  try {
-    const enumRes = await fetch('data/Enum.lua');
-    const buffRes = await fetch('data/BattleFieldBuffTemplet.lua');
-    const skillRes = await fetch('data/NewSkillTempletVer2.lua');
-    if (enumRes.ok && buffRes.ok && skillRes.ok) {
-      const enums = parseLuaTables(await enumRes.text());
-      const buffs = loadBuffTempletsFromLua(await buffRes.text(), enums);
-      const { templts, trees } = loadSkillTempletsFromLua(await skillRes.text(), enums);
-      progStatus = `buff=${buffs.length} skill=${templts.length}/${trees.length}`;
-    } else {
-      progStatus = 'missing';
-    }
-  } catch {
-    progStatus = 'err';
-  }
+  // progress 資料（physics/08–09）：Enum 先行 → 依賴的 Buff/Skill 才 open（§2 載入序）
+  const refreshProg = (): void => {
+    progStatus = progParts.enum
+      ? `buff=${progParts.buff} skill=${progParts.skill}/${progParts.trees}`
+      : progStatus;
+  };
+  loadQueue.open('data/Enum.lua', EPriority.PRIORITY_LOW, {
+    onReady: (rec) => {
+      try {
+        enumsTbl = parseLuaTables(decode(rec));
+        progParts.enum = true;
+        progStatus = 'enum…';
+        loadQueue.open('data/BattleFieldBuffTemplet.lua', EPriority.PRIORITY_LOW, {
+          onReady: (r2) => {
+            try {
+              const buffs = loadBuffTempletsFromLua(decode(r2), enumsTbl!);
+              progParts.buff = buffs.length;
+              refreshProg();
+            } catch {
+              progStatus = 'buff-err';
+            }
+          },
+        });
+        loadQueue.open('data/NewSkillTempletVer2.lua', EPriority.PRIORITY_LOW, {
+          onReady: (r2) => {
+            try {
+              const { templts, trees } = loadSkillTempletsFromLua(decode(r2), enumsTbl!);
+              progParts.skill = templts.length;
+              progParts.trees = trees.length;
+              refreshProg();
+            } catch {
+              progStatus = 'skill-err';
+            }
+          },
+        });
+      } catch {
+        progStatus = 'enum-err';
+      }
+    },
+  });
 
   // 字元 atlas（doc05 §3：預烘焙字型 atlas；cell0=白 → 純色粒子不變）
   const atlasCanvas = document.createElement('canvas');

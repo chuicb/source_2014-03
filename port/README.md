@@ -25,7 +25,7 @@
 | rendering/02 動畫播放（雙軌混合/播放型/速度鏈/XET/狀態綁定） | `src/render/skinAnim.ts` | ✅ CPU 姿勢求值 |
 | rendering/03 粒子（事件模型/發射積分/handle 池/特效鏈/火花 demo） | `src/render/particle.ts` | ✅ CPU 模擬+blend 渲染 |
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
-| rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 單緒 pump demo |
+| rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |
 | assets/01 KOM V0.3 解析/提取（header/XML/algo0+2 XORCRCDecrypt/adler 驗證） | `src/core/kom.ts` | ✅ 真實檔 89/89 + 2/2 |
 | assets/04 KSM/KAC 動作模型（frame 樹/mesh/蒙皮/KAC keyframed unpack） | `src/anim/ksm.ts` | ✅ 真實檔 266 動畫全 unpack |
@@ -35,7 +35,7 @@
 | physics/08–09 Buff/技能樹（Enum.lua 哨兵 + Buff/Skill 真檔載入器） | `src/progress/*` | ✅ 兩模組 + 載入器 |
 | physics/10 §3 NPC AI（GUNPCAI 主循環：INIT_AI/targeting/moving/隨機跳） | `src/ai/npc.ts` | ✅ 真檔 ANU + 端到端 |
 | rendering/01–06 卡通管線（0 pixel shader、19 techniques） | `src/render/*` | ⬜ 路線（最大塊） |
-| rendering/07 背景載入 | `src/core/loadQueue.ts` | ⬜ 路線 |
+| rendering/07 §5 fetch 佇列（IO 階→DeviceManager 交棒；init 資料背景化） | `src/core/loadQueue.ts` | ✅ 真檔背景載入 |
 | assets/02 KL→Lua（KOM 內 lua 反編譯 → 資料直吃） | `tools/kl_decompile.py`（自動降級梯）+ `src/data/luaTable.ts` | ✅ 真檔 4,498/4,498 + INIT_PHYSIC 覆寫 |
 | assets/03 173 包 census | `../../docs/assets/03-kom-census.tsv` | ✅ 資料就緒 |
 | ~~assets/04 KSM 動作格式~~ | 已上移至完成列 | ✅ |
