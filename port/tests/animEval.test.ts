@@ -5,6 +5,8 @@ import {
   matIdentity,
   matMul,
   matFromTRS,
+  matDecomposeTRS,
+  poseToLocals,
   transformPos,
   transformDir,
   nlerpQuat,
@@ -355,4 +357,44 @@ test('真實檔：skinFrame 全鏈（採樣+層級+蒙皮）產出合理 bbox', 
     }
     assert.ok(nonzero > 100, `nonzero=${nonzero}`);
   }
+});
+
+// ---------------------------------------------------------------------------
+// matDecomposeTRS / poseToLocals（rendering/02 §7 真檔接線的基元）
+// ---------------------------------------------------------------------------
+
+test('matDecomposeTRS：TRS → 矩陣 → 分解 → 重組 ≈ 原矩陣', () => {
+  const cases: [Vec3, Vec3, Quat][] = [
+    [[1, 1, 1], [0, 0, 0], [0, 0, 0, 1]],
+    [[2, 3, 4], [10, -5, 7], [0, 0, 0, 1]],
+    [[1, 1, 1], [1, 2, 3], [0, 0.70710678, 0, 0.70710678]],
+    [[0.5, 2, 1], [-3, 0, 4], [0.38268343, 0, 0, 0.92387953]],
+    [[1, 1, -1], [0, 0, 0], [0, 0, 0, 1]], // 負 z scale（det<0 分支）
+  ];
+  for (const [s, t, q] of cases) {
+    const m = matFromTRS(s, t, q);
+    const d = matDecomposeTRS(m);
+    const m2 = matFromTRS(d.s, d.t, d.q);
+    for (let i = 0; i < 16; i++) {
+      assert.ok(Math.abs(m[i] - m2[i]) < 1e-4, `case ${JSON.stringify(s)}/${JSON.stringify(t)} idx=${i}: ${m[i]} vs ${m2[i]}`);
+    }
+    // 分解出的 t 還原
+    assert.ok(Math.abs(d.t[0] - t[0]) < 1e-5 && Math.abs(d.t[1] - t[1]) < 1e-5);
+  }
+});
+
+test('poseToLocals：有名鍵 → TRS 合成；缺名 → 靜態 fr.matrix（sampleSetLocals 同語意）', () => {
+  const mk = (name: string, matrix: Float32Array): KsmFrame => ({
+    index: 0, name, matrix, boundRadius: 0, offMesh: 0, sibling: -1, firstChild: -1,
+  });
+  const rest = matFromTRS([1, 1, 1], [5, 0, 0], [0, 0, 0, 1]);
+  const frames = [mk('b0', rest), mk('b1', matFromTRS([1, 1, 1], [0, 9, 0], [0, 0, 0, 1]))];
+  const pose = new Map<string, { t: Vec3; q: Quat; s?: Vec3 }>([
+    ['b0', { t: [1, 2, 3], q: [0, 0, 0, 1], s: [2, 2, 2] }],
+    // b1 故意缺席 → 回退靜態
+  ]);
+  const locals = poseToLocals(pose, frames);
+  const want0 = matFromTRS([2, 2, 2], [1, 2, 3], [0, 0, 0, 1]);
+  for (let i = 0; i < 16; i++) assert.ok(Math.abs(locals[0][i] - want0[i]) < 1e-5, `b0 idx=${i}`);
+  for (let i = 0; i < 16; i++) assert.ok(Math.abs(locals[1][i] - frames[1].matrix[i]) < 1e-6, `b1 idx=${i}`);
 });

@@ -19,8 +19,10 @@ import {
 } from './render/cartoon.js';
 import { defaultRenderParam, CTT, RT, TECHNIQUE_NAMES, type RenderParam, type RenderType } from './render/renderTypes.js';
 import { variantFor } from './render/techniques.js';
-import { parseKsm, meshIndices, type KsmFile } from './anim/ksm.js';
-import { skinFrame, setDuration } from './anim/animEval.js';
+import { parseKsm, meshIndices, type KsmFile, type KsmMeshContainer } from './anim/ksm.js';
+import {
+  skinFrame, setDuration, poseToLocals, evaluateWorld, computePalette, skinMesh, buildParents,
+} from './anim/animEval.js';
 import { parseLuaTables, type LuaTable } from './data/luaTable.js';
 import { applyInitPhysic } from './game/physic.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
@@ -298,6 +300,7 @@ const loop = new FixedTimestepLoop({
       + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
       + `| npc=${npcStatus} lua=${luaStatus} `
       + `| RT ${TECHNIQUE_NAMES[dummyRenderType]}[R] `
+      + `| ani ${player.anim.track.set?.name ?? '-'} `
       + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus} `
       + `| ${progStatus}`
       + (npc && npc.ksm.ac
@@ -445,6 +448,71 @@ async function initWebGPU(): Promise<(() => void) | null> {
   } catch {
     npcStatus = 'missing';
   }
+
+  // ── Player 真檔動畫 + 蒙皮（data033 Motion_Elsword.x：7 態 KAC → SkinAnim 雙軌；
+  //    0-bone dummy mesh（m6-m11）不入 buffer；缺檔 → demo box fallback） ──
+  let playerSkin: {
+    ksm: KsmFile;
+    meshes: KsmMeshContainer[];
+    parents: number[];
+    combined: Float32Array;
+    vBuf: GPUBuffer;
+    iBuf: GPUBuffer;
+    idxFormat: GPUIndexFormat;
+    subsets: NpcSubset[];
+  } | null = null;
+  try {
+    const pres = await fetch('motion/Motion_Elsword.x');
+    if (pres.ok) {
+      const pksm = parseKsm(new Uint8Array(await pres.arrayBuffer()));
+      if (player.loadRealAnim(pksm)) {
+        const meshes = pksm.meshes.filter((m) => m.bones.length > 0);
+        const totalVerts = meshes.reduce((s, m) => s + m.numVertices, 0);
+        // mesh → index range（per-mesh 單色 subset；vertBase 只數入選 mesh）
+        const idx: number[] = [];
+        const subsets: NpcSubset[] = [];
+        const colors: [number, number, number, number][] = [
+          [0.92, 0.76, 0.64, 1], // face/skin
+          [0.82, 0.84, 0.90, 1], // armor plate
+          [0.55, 0.35, 0.25, 1], // hair
+          [0.70, 0.74, 0.84, 1], // cloth
+          [0.85, 0.87, 0.92, 1], // trim
+          [0.35, 0.38, 0.45, 1], // dark
+        ];
+        let vertBase = 0;
+        meshes.forEach((m, mi) => {
+          const start = idx.length;
+          const indices = meshIndices(m);
+          for (let f = 0; f < m.numFaces; f++) {
+            for (let k = 0; k < 3; k++) idx.push(indices[f * 3 + k] + vertBase);
+          }
+          subsets.push({ start, count: idx.length - start, color: colors[mi % colors.length] });
+          vertBase += m.numVertices;
+        });
+        const idx32 = meshes.some((m) => m.indexIs32);
+        const vBuf = device.createBuffer({
+          size: Math.max(24, totalVerts * 6 * 4),
+          usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+        });
+        const iBuf = device.createBuffer({
+          size: Math.max(6, idx.length * (idx32 ? 4 : 2)),
+          usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST,
+        });
+        const idxArr = idx32 ? Uint32Array.from(idx) : Uint16Array.from(idx);
+        device.queue.writeBuffer(iBuf, 0, idxArr.buffer as ArrayBuffer);
+        playerSkin = {
+          ksm: pksm,
+          meshes,
+          parents: buildParents(pksm.frames),
+          combined: new Float32Array(totalVerts * 6),
+          vBuf,
+          iBuf,
+          idxFormat: idx32 ? 'uint32' : 'uint16',
+          subsets,
+        };
+      }
+    }
+  } catch { /* 真檔缺 → demo box fallback */ }
 
   // ── 背景載入資料檔（rendering/07 §5：LoadQueue fetch → dm 狀態/預算） ──
   // init 不 await —— 未來幀 loadQueue.pump() 收割交棒；onReady 在 LOADED 後執行
@@ -674,8 +742,47 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       dummyParam.fLightFlowWide = 0.6;
       dummyParam.fLightFlowImpact = performance.now() / 400;
     }
-    // 動畫 root 擺動（rendering/02 MotionOffset 語意，×4 放大可視）
-    drawUnit(player.pos.x, player.pos.y + player.animOffsetY * 4, player.pos.z, playerParam, 0);
+    // ②a Player 蒙皮（rendering/02 §7：evaluatePose 雙軌 → poseToLocals →
+    //     world → palette → CPU 蒙皮；頂點加 player.pos；缺真檔 → demo box）
+    if (playerSkin) {
+      const pose = player.anim.evaluatePose();
+      const locals = poseToLocals(pose, playerSkin.ksm.frames);
+      const world = evaluateWorld(locals, playerSkin.parents);
+      let base = 0;
+      for (const m of playerSkin.meshes) {
+        const sm = skinMesh(m, computePalette(m, world));
+        for (let v = 0; v < sm.numVerts; v++) {
+          const d = (base + v) * 6;
+          playerSkin.combined[d] = sm.verts[v * 6] + player.pos.x;
+          playerSkin.combined[d + 1] = sm.verts[v * 6 + 1] + player.pos.y;
+          playerSkin.combined[d + 2] = sm.verts[v * 6 + 2] + player.pos.z;
+          playerSkin.combined[d + 3] = sm.verts[v * 6 + 3];
+          playerSkin.combined[d + 4] = sm.verts[v * 6 + 4];
+          playerSkin.combined[d + 5] = sm.verts[v * 6 + 5];
+        }
+        base += sm.numVerts;
+      }
+      device.queue.writeBuffer(playerSkin.vBuf, 0, playerSkin.combined.buffer as ArrayBuffer);
+      pass.setVertexBuffer(0, playerSkin.vBuf);
+      pass.setIndexBuffer(playerSkin.iBuf, playerSkin.idxFormat);
+      const pStaging = new ArrayBuffer(CARTOON_UNIFORM_SIZE);
+      const pvv = variantFor(defaultRenderParam().renderType);
+      for (const sub of playerSkin.subsets) {
+        const pp: RenderParam = { ...defaultRenderParam(), color: sub.color };
+        packCartoonUniform(pStaging, viewProj, pp, cam.eye);
+        device.queue.writeBuffer(cartoon.uniformBuf, 0, pStaging);
+        pass.setBindGroup(0, cartoon.rampGroups[pp.cartoonTexType]);
+        pass.setPipeline(cartoon.pipelines[pvv.pipeline]);
+        pass.drawIndexed(sub.count, sub.start);
+        if (pvv.outlinePass) {
+          pass.setPipeline(cartoon.pipelines.outline);
+          pass.drawIndexed(sub.count, sub.start);
+        }
+      }
+    } else {
+      // 動畫 root 擺動（rendering/02 MotionOffset 語意，×4 放大可視）
+      drawUnit(player.pos.x, player.pos.y + player.animOffsetY * 4, player.pos.z, playerParam, 0);
+    }
     drawUnit(dummy.pos.x, dummy.pos.y, dummy.pos.z, dummyParam, dummy.hitFlash);
 
     // ②b NPC 蒙皮網格（assets/04 §6：KAC 採樣 → palette → CPU 蒙皮 → 卡通雙 pass）

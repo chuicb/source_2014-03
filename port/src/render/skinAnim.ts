@@ -17,10 +17,19 @@
  * - §8 WebGPU 對應：2 組 bone matrices + 交叉淡入（w=t/TransT）、
  *   currTime 自管 + keyframe 查找
  *
- * 骨架偏離點：KAC packed keys 還原與真實蒙皮矩陣（assets/04 §3）未接 —
- * 姿勢以 per-joint 位移+四元數鍵線 CPU 插值近似；JIGGLEBONE/MotionOffset
- * 僅留欄位。
+ * - §7 真檔接線（roadmap 補齊）：makeAnimSetFromKac 把 KAC 通道（_UnpackKeys
+ *   已還原，assets/04 §3）轉 JointKey 鍵線（ticks → 秒，÷ticksPerSecond）；
+ *   JointKey 擴 scale 欄 s（缺 = [1,1,1]，D3DX 軌道語意）；evaluatePose 輸出
+ *   經 animEval.poseToLocals → evaluateWorld → computePalette → skinMesh
+ *   （真實蒙皮矩陣）。JIGGLEBONE/MotionOffset 僅留欄位。
+ *
+ * 骨架偏離點：無（KAC→雙軌→蒙皮已接 —— demo 主角色 data033 Motion_Elsword.x）。
  */
+
+import {
+  setDuration, sampleVec3, sampleQuat, matDecomposeTRS,
+} from '../anim/animEval.js';
+import type { KacAnimationSet, KsmFrame } from '../anim/ksm.js';
 
 // ---------------------------------------------------------------------------
 // §1 播放型 / 狀態枚舉
@@ -50,6 +59,8 @@ export interface JointKey {
   t: [number, number, number];
   /** 四元數 (x,y,z,w) */
   q: [number, number, number, number];
+  /** 縮放（KAC scales 通道；缺 = [1,1,1] —— D3DX 軌道語意） */
+  s?: [number, number, number];
 }
 
 export interface AnimSet {
@@ -63,6 +74,47 @@ export interface AnimSet {
 export function makeAnimSet(name: string, maxTime: number, joints: Map<string, JointKey[]>): AnimSet {
   for (const keys of joints.values()) keys.sort((a, b) => a.time - b.time);
   return { name, maxTime, joints };
+}
+
+/**
+ * KAC set → AnimSet（§7 真檔接線）：
+ * - 時間單位：key time 為 ticks（實測 ticksPerSecond=4800）→ 秒（÷ tps），
+ *   maxTime = setDuration/tps —— 與 SkinAnim 的 dt 秒推進一致
+ * - 有軌 frame：三通道 key 時間聯集 → 每時刻 sampleVec3/sampleQuat/scales
+ *   （動畫軌覆蓋 rest，D3DX 語意）
+ * - 無軌 frame：rest 矩陣分解單鍵（poseToLocals 同名回退 fr.matrix 等價）
+ */
+export function makeAnimSetFromKac(set: KacAnimationSet, frames: KsmFrame[]): AnimSet {
+  const tps = set.ticksPerSecond > 0 ? set.ticksPerSecond : 4800;
+  const byFrame = new Map<number, (typeof set.animations)[number]>();
+  for (const a of set.animations) byFrame.set(a.frameIndex, a);
+  const joints = new Map<string, JointKey[]>();
+  frames.forEach((fr, i) => {
+    const name = fr.name ?? `frame${i}`;
+    const anim = byFrame.get(i);
+    if (!anim) {
+      const d = matDecomposeTRS(Float32Array.from(fr.matrix));
+      joints.set(name, [{ time: 0, t: d.t, q: d.q, s: d.s }]);
+      return;
+    }
+    const times = new Set<number>();
+    for (const arr of [anim.scales, anim.translations, anim.rotations]) {
+      for (const k of arr) times.add(k.time);
+    }
+    const sorted = [...times].sort((a, b) => a - b);
+    if (sorted.length === 0) {
+      const d = matDecomposeTRS(Float32Array.from(fr.matrix));
+      joints.set(name, [{ time: 0, t: d.t, q: d.q, s: d.s }]);
+      return;
+    }
+    joints.set(name, sorted.map((tk) => ({
+      time: tk / tps,
+      t: sampleVec3(anim.translations, tk, [0, 0, 0]),
+      q: sampleQuat(anim.rotations, tk, [0, 0, 0, 1]),
+      s: sampleVec3(anim.scales, tk, [1, 1, 1]),
+    })));
+  });
+  return makeAnimSet(set.name ?? 'anim', setDuration(set) / tps, joints);
 }
 
 function lerp(a: number, b: number, w: number): number {
@@ -87,7 +139,7 @@ function nlerp(
 
 /** 單一鍵線在 t 的姿勢（二分查找端點 + 線性/nlerp） */
 export function evalJoint(keys: JointKey[], time: number): JointKey {
-  if (keys.length === 0) return { time: 0, t: [0, 0, 0], q: [0, 0, 0, 1] };
+  if (keys.length === 0) return { time: 0, t: [0, 0, 0], q: [0, 0, 0, 1], s: [1, 1, 1] };
   if (time <= keys[0].time) return keys[0];
   const last = keys[keys.length - 1];
   if (time >= last.time) return last;
@@ -102,10 +154,13 @@ export function evalJoint(keys: JointKey[], time: number): JointKey {
   const b = keys[hi];
   const span = b.time - a.time || 1;
   const w = (time - a.time) / span;
+  const sa = a.s ?? [1, 1, 1];
+  const sb = b.s ?? [1, 1, 1];
   return {
     time,
     t: [lerp(a.t[0], b.t[0], w), lerp(a.t[1], b.t[1], w), lerp(a.t[2], b.t[2], w)],
     q: nlerp(a.q, b.q, w),
+    s: [lerp(sa[0], sb[0], w), lerp(sa[1], sb[1], w), lerp(sa[2], sb[2], w)],
   };
 }
 
@@ -347,12 +402,15 @@ export class SkinAnim {
         if (blend && b.set) {
           const pb = evalJoint(b.set.joints.get(j) ?? keys, b.position);
           const w = a.weight;
+          const sa = pa.s ?? [1, 1, 1];
+          const sb = pb.s ?? [1, 1, 1];
           out.set(j, {
             time: pa.time,
             t: [
               lerp(pb.t[0], pa.t[0], w), lerp(pb.t[1], pa.t[1], w), lerp(pb.t[2], pa.t[2], w),
             ],
             q: nlerp(pb.q, pa.q, w),
+            s: [lerp(sb[0], sa[0], w), lerp(sb[1], sa[1], w), lerp(sb[2], sa[2], w)],
           });
         } else {
           out.set(j, pa);

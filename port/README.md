@@ -20,10 +20,10 @@
 | physics/09 技能樹（ST/ASUT/SA 142 枚舉、UserSkillTree、MP/冷卻/PowerRate） | `src/progress/skillTree.ts` | ✅ 存取與進度核心 |
 | physics/02 PhysicProcess（十五步核心/水域/重力旗標/TIME_SPEED/速度鏈） | `src/game/physic.ts` | ✅ 移動物理核心 |
 | physics/05 碰撞（CT 原語/兩集合/三層掃描/格擋/DamageData） | `src/combat/collision.ts` | ✅ 幾何與接線核心 |
-| **整合 demo**：可玩角色（十模組接線） | `src/game/player.ts` + `src/main.ts` | ✅ 走/跳/衝刺/連段可玩 |
+| **整合 demo**：可玩角色（十模組接線） | `src/game/player.ts` + `src/main.ts` | ✅ 走/跳/衝刺/連段 + 真檔 Elsword 動畫蒙皮 |
 | **combat 接 demo**：木樁+攻擊窗+傷害管線 | `src/combat/unitToUnit.ts` + `player.tryHit` | ✅ 打擊扣血可玩 |
 | rendering/01+06 卡通管線（RENDER_TYPE/RenderParam/霧/雙 pass cel+外框） | `src/render/*` | ✅ WebGPU cel-shade |
-| rendering/02 動畫播放（雙軌混合/播放型/速度鏈/XET/狀態綁定） | `src/render/skinAnim.ts` | ✅ CPU 姿勢求值 |
+| rendering/02 動畫播放（雙軌混合/播放型/速度鏈/XET/狀態綁定） | `src/render/skinAnim.ts` | ✅ 真檔 KAC 雙軌 + 蒙皮矩陣 |
 | rendering/03 粒子（事件模型/發射積分/handle 池/特效鏈/火花 demo） | `src/render/particle.ts` | ✅ CPU 模擬+blend 渲染 |
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |

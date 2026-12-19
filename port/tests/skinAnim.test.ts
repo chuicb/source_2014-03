@@ -1,10 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import {
   XAP,
   XAS,
   SkinAnim,
   makeAnimSet,
+  makeAnimSetFromKac,
   evalJoint,
   computeTransitionTime,
   AniData,
@@ -12,6 +14,8 @@ import {
   type AnimSet,
   type JointKey,
 } from '../src/render/skinAnim.js';
+import { poseToLocals, evaluateWorld, buildParents, computePalette, transformPos, matFromTRS } from '../src/anim/animEval.js';
+import { parseKsm, EACType, D3DXPLAY, type KacAnimationSet, type KsmFrame } from '../src/anim/ksm.js';
 
 function idleSet(): AnimSet {
   const keys: JointKey[] = [
@@ -179,4 +183,146 @@ test('狀態→動畫綁定流程（§2 :13411-13447）', () => {
   const before = a.state;
   assert.equal(bindStateAnim(a, { animName: 'Bad' }), false);
   assert.equal(a.state, before);
+});
+
+// ---------------------------------------------------------------------------
+// JointKey.scale（KAC scales 通道）與 makeAnimSetFromKac（§7 真檔接線）
+// ---------------------------------------------------------------------------
+
+test('evalJoint：s 欄線性插值；缺 s = [1,1,1]', () => {
+  const id: [number, number, number, number] = [0, 0, 0, 1];
+  const keys: JointKey[] = [
+    { time: 0, t: [0, 0, 0], q: id, s: [1, 1, 1] },
+    { time: 1, t: [0, 0, 0], q: id, s: [3, 5, 7] },
+  ];
+  const mid = evalJoint(keys, 0.5);
+  assert.deepEqual(mid.s, [2, 3, 4]);
+  const noS: JointKey[] = [
+    { time: 0, t: [0, 0, 0], q: id },
+    { time: 1, t: [0, 0, 0], q: id },
+  ];
+  assert.deepEqual(evalJoint(noS, 0.5).s, [1, 1, 1]);
+});
+
+test('evaluatePose：雙軌過渡混合 s 欄', () => {
+  const id: [number, number, number, number] = [0, 0, 0, 1];
+  const a = makeAnimSet('A', 1.0, new Map([['root', [
+    { time: 0, t: [0, 0, 0], q: id, s: [1, 1, 1] },
+    { time: 1, t: [0, 0, 0], q: id, s: [1, 1, 1] },
+  ]]]));
+  const b = makeAnimSet('B', 1.0, new Map([['root', [
+    { time: 0, t: [0, 0, 0], q: id, s: [5, 5, 5] },
+    { time: 1, t: [0, 0, 0], q: id, s: [5, 5, 5] },
+  ]]]));
+  const sa = new SkinAnim();
+  sa.resetAnimSet([a, b]);
+  sa.changeAnim('A', false, 0);
+  sa.play(XAP.XAP_LOOP);
+  sa.changeAnim('B', true, 0); // A→B 混合（transT = maxTime/10 = 0.1s）
+  sa.onFrameMove(0.095); // w ≈ 0.95 → s ≈ lerp(1, 5, 0.95) = 4.8
+  const root = sa.evaluatePose().get('root');
+  assert.ok(root, 'root 存在');
+  const s0 = root.s ?? [1, 1, 1];
+  assert.ok(s0[0] > 4 && s0[0] < 5.5, `過渡中 s≈5（實得 ${s0[0]}）`);
+});
+
+function mkFrame(name: string, matrix: Float32Array): KsmFrame {
+  return { index: 0, name, matrix, boundRadius: 0, offMesh: 0, sibling: -1, firstChild: -1 };
+}
+
+test('makeAnimSetFromKac：ticks→秒、三通道聯集、無軌 frame 靜態分解', () => {
+  const id = matFromTRS([1, 1, 1], [0, 0, 0], [0, 0, 0, 1]);
+  const frames = [mkFrame('root', id), mkFrame('child', matFromTRS([1, 1, 1], [0, 4, 0], [0, 0, 0, 1]))];
+  const set: KacAnimationSet = {
+    name: 'Test',
+    type: EACType.EAC_KEYFRAMED,
+    ticksPerSecond: 4800,
+    playback: D3DXPLAY.LOOP,
+    animations: [{
+      frameIndex: 0,
+      numKeys: 2,
+      scales: [],
+      translations: [
+        { time: 0, value: [0, 0, 0] },
+        { time: 4800, value: [0, 5, 0] },
+      ],
+      rotations: [
+        { time: 0, value: [0, 0, 0, 1] },
+        { time: 2400, value: [0, 0.70710678, 0, 0.70710678] },
+      ],
+    }],
+    compressed: null,
+  };
+  const anim = makeAnimSetFromKac(set, frames);
+  assert.equal(anim.name, 'Test');
+  assert.ok(Math.abs(anim.maxTime - 1.0) < 1e-9, `maxTime=4800/4800=1s（實得 ${anim.maxTime}）`);
+  assert.equal(anim.joints.size, 2, '全 frame 入 joints');
+  const root = anim.joints.get('root')!;
+  // 時間聯集 {0,2400,4800} → {0,0.5,1}s
+  assert.deepEqual(root.map((k) => k.time), [0, 0.5, 1]);
+  assert.deepEqual(root[2].t, [0, 5, 0]); // translations 線性末端
+  assert.deepEqual(root[1].s, [1, 1, 1]); // scales 缺 → fallback
+  const child = anim.joints.get('child')!;
+  assert.equal(child.length, 1);
+  assert.deepEqual(child[0].t, [0, 4, 0]); // 靜態分解 t
+  assert.deepEqual(child[0].s, [1, 1, 1]);
+});
+
+// ---------------------------------------------------------------------------
+// 真實檔 Motion_Elsword.x（data033；缺席 skip）
+// ---------------------------------------------------------------------------
+
+const REAL_ELSWORD = 'public/motion/Motion_Elsword.x';
+
+test('真實檔 Elsword：KAC → AnimSet → poseToLocals → palette 會動（蒙皮矩陣接通）', (t) => {
+  if (!existsSync(REAL_ELSWORD)) {
+    t.skip('asset 未解壓（data033.kom → port/public/motion/）');
+    return;
+  }
+  const ksm = parseKsm(new Uint8Array(readFileSync(REAL_ELSWORD)));
+  const ac = ksm.ac;
+  assert.ok(ac && ac.sets.length > 0);
+  for (const name of ['Wait_W0', 'Walk', 'ComboZ1']) {
+    const found: KacAnimationSet | undefined = ac.sets.find((s) => s.name === name);
+    assert.ok(found, `set ${name} 存在`);
+    const anim = makeAnimSetFromKac(found, ksm.frames);
+    assert.equal(anim.joints.size, ksm.frames.length, `${name}: 全 ${ksm.frames.length} frame`);
+    assert.ok(anim.maxTime > 0.05 && anim.maxTime < 10, `${name}: maxTime=${anim.maxTime}s`);
+    for (const keys of anim.joints.values()) {
+      for (let i = 1; i < keys.length; i++) {
+        assert.ok(keys[i].time >= keys[i - 1].time, `${name}: 鍵線遞增`);
+      }
+      assert.ok(keys[keys.length - 1].time <= anim.maxTime + 1e-6, `${name}: 時間 ≤ maxTime`);
+    }
+  }
+  // Walk 中段姿勢 → locals → world → palette：與 bind pose 明顯不同（矩陣真的動了）
+  const walk = makeAnimSetFromKac(ac.sets.find((s) => s.name === 'Walk')!, ksm.frames);
+  const pose = new Map<string, JointKey>();
+  for (const [n, keys] of walk.joints) pose.set(n, evalJoint(keys, walk.maxTime * 0.25));
+  const locals = poseToLocals(pose, ksm.frames);
+  const rest = ksm.frames.map((f) => Float32Array.from(f.matrix));
+  const parents = buildParents(ksm.frames);
+  const worldA = evaluateWorld(locals, parents);
+  const worldB = evaluateWorld(rest, parents);
+  let moved = 0;
+  for (let i = 0; i < worldA.length; i++) {
+    const pa = transformPos(worldA[i], 0, 0, 0);
+    const pb = transformPos(worldB[i], 0, 0, 0);
+    if (Math.hypot(pa[0] - pb[0], pa[1] - pb[1], pa[2] - pb[2]) > 1e-2) moved++;
+  }
+  assert.ok(moved > 5, `Walk 中段 >5 個 bone 偏離 rest（實得 ${moved}）`);
+  // 蒙皮頂點 bbox 合理（不出現在原點尖刺以外的 NaN/爆量）
+  const mesh = ksm.meshes.find((m) => m.bones.length > 0)!;
+  const palette = computePalette(mesh, worldA);
+  const sk = mesh.bones.length > 0 ? (() => {
+    // skinMesh 由 animEval 匯入會造成重複 —— 此處只驗 palette 變換有限
+    let maxR = 0;
+    for (const p of palette) {
+      const q = transformPos(p, 100, 100, 100);
+      maxR = Math.max(maxR, Math.hypot(q[0], q[1], q[2]));
+    }
+    return maxR;
+  })() : 0;
+  assert.ok(Number.isFinite(sk) && sk < 10000, `palette 變換有限（${sk}）`);
+  void matFromTRS;
 });

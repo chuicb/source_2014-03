@@ -15,6 +15,9 @@
  * - LOOP（playback=0）：ticks 對 set 時長取模、末端夾到最後 key
  * - CPU 蒙皮（§6：FVF 頂點 → interleaved；骨主序 influences 累加）
  *   out = Σ w_j × (v × palette_j)、法線同 3×3 後歸一
+ * - §7 真檔接線（skinAnim KAC 轉換的基元）：matDecomposeTRS（rest → JointKey
+ *   靜態鍵）、poseToLocals（evaluatePose 空間 → 局部矩陣；缺名回退 fr.matrix
+ *   = sampleSetLocals 同語意）、sampleVec3/sampleQuat 匯出（同一採樣語意）
  */
 
 import type {
@@ -80,6 +83,45 @@ export function matFromTRS(s: Vec3, t: Vec3, q: Quat): Mat {
   return m;
 }
 
+/**
+ * TRS 分解（matFromTRS 的逆；rest 矩陣 → JointKey 靜態鍵）：
+ * t = 第4列；s = 前3列長度（det<0 → z 軸反向吸收負 scale）；q = 正規化旋轉矩陣。
+ */
+export function matDecomposeTRS(m: Mat): { s: Vec3; t: Vec3; q: Quat } {
+  const t: Vec3 = [m[12], m[13], m[14]];
+  let sx = Math.hypot(m[0], m[1], m[2]);
+  let sy = Math.hypot(m[4], m[5], m[6]);
+  let sz = Math.hypot(m[8], m[9], m[10]);
+  // det(R×scale) < 0 → 負 scale 吸收到 z
+  const det =
+    m[0] * (m[5] * m[10] - m[6] * m[9]) -
+    m[1] * (m[4] * m[10] - m[6] * m[8]) +
+    m[2] * (m[4] * m[9] - m[5] * m[8]);
+  if (det < 0) sz = -sz;
+  const r00 = sx !== 0 ? m[0] / sx : 1, r01 = sx !== 0 ? m[1] / sx : 0, r02 = sx !== 0 ? m[2] / sx : 0;
+  const r10 = sy !== 0 ? m[4] / sy : 0, r11 = sy !== 0 ? m[5] / sy : 1;
+  const r12 = sy !== 0 ? m[6] / sy : 0;
+  const r20 = sz !== 0 ? m[8] / sz : 0, r21b = sz !== 0 ? m[9] / sz : 0, r22 = sz !== 0 ? m[10] / sz : 1;
+  // 矩陣→四元數（Shepperd；列向量 v×M = 標準列式轉置 —— 反對稱項換號）
+  const tr = r00 + r11 + r22;
+  let q: Quat;
+  if (tr > 0) {
+    const s = Math.sqrt(tr + 1) * 2;
+    q = [(r12 - r21b) / s, (r20 - r02) / s, (r01 - r10) / s, 0.25 * s];
+  } else if (r00 > r11 && r00 > r22) {
+    const s = Math.sqrt(1 + r00 - r11 - r22) * 2;
+    q = [0.25 * s, (r01 + r10) / s, (r02 + r20) / s, (r12 - r21b) / s];
+  } else if (r11 > r22) {
+    const s = Math.sqrt(1 + r11 - r00 - r22) * 2;
+    q = [(r01 + r10) / s, 0.25 * s, (r12 + r21b) / s, (r20 - r02) / s];
+  } else {
+    const s = Math.sqrt(1 + r22 - r00 - r11) * 2;
+    q = [(r02 + r20) / s, (r12 + r21b) / s, 0.25 * s, (r01 - r10) / s];
+  }
+  const len = Math.hypot(q[0], q[1], q[2], q[3]) || 1;
+  return { s: [sx, sy, sz], t, q: [q[0] / len, q[1] / len, q[2] / len, q[3] / len] };
+}
+
 /** v × M（列向量位置） */
 export function transformPos(m: Mat, x: number, y: number, z: number): Vec3 {
   return [
@@ -118,7 +160,7 @@ function lerp(a: number, b: number, t: number): number {
 }
 
 /** 通道採樣：t ≤ first → first、≥ last → last（LOOP 末端夾持）、間線性/nlerp */
-function sampleVec3(keys: KacKeyChannel<Vec3>[], t: number, fallback: Vec3): Vec3 {
+export function sampleVec3(keys: KacKeyChannel<Vec3>[], t: number, fallback: Vec3): Vec3 {
   if (keys.length === 0) return fallback;
   if (t <= keys[0].time) return [...keys[0].value] as Vec3;
   const last = keys[keys.length - 1];
@@ -138,7 +180,7 @@ function sampleVec3(keys: KacKeyChannel<Vec3>[], t: number, fallback: Vec3): Vec
   return [...last.value] as Vec3;
 }
 
-function sampleQuat(keys: KacKeyChannel<Quat>[], t: number, fallback: Quat): Quat {
+export function sampleQuat(keys: KacKeyChannel<Quat>[], t: number, fallback: Quat): Quat {
   if (keys.length === 0) return [...fallback] as Quat;
   if (t <= keys[0].time) return [...keys[0].value] as Quat;
   const last = keys[keys.length - 1];
@@ -219,6 +261,33 @@ export function evaluateWorld(locals: Mat[], parents: number[]): Mat[] {
   };
   for (let i = 0; i < locals.length; i++) resolve(i);
   return world;
+}
+
+// ---------------------------------------------------------------------------
+// pose（skinAnim JointKey 空間）→ locals
+// ---------------------------------------------------------------------------
+
+/** skinAnim.evaluatePose 輸出的結構型（不依賴 skinAnim，避免模組環） */
+export interface PoseJoint {
+  t: Vec3;
+  q: Quat;
+  /** 缺 scale = [1,1,1]（KAC 靜態/TRS 合成語意） */
+  s?: Vec3;
+}
+
+/**
+ * pose → 每 frame 局部矩陣：有名鍵 → TRS 合成；缺名 → 靜態 fr.matrix
+ * （sampleSetLocals 同語意 —— 動畫軌覆蓋、無軌保持 rest）。
+ */
+export function poseToLocals(
+  pose: ReadonlyMap<string, PoseJoint>,
+  frames: KsmFrame[],
+): Mat[] {
+  return frames.map((fr, i) => {
+    const j = pose.get(fr.name ?? `frame${i}`);
+    if (!j) return Float32Array.from(fr.matrix);
+    return matFromTRS(j.s ?? [1, 1, 1], j.t, j.q);
+  });
 }
 
 // ---------------------------------------------------------------------------

@@ -29,7 +29,8 @@ import { UnitCollisionSets, CT, type CollisionData } from '../combat/collision.j
 import { HitGapTracker, RT } from '../combat/damage.js';
 import { unitToUnit, makeUnitToUnitDamageData, type HitUnitRecord } from '../combat/unitToUnit.js';
 import type { Dummy } from './dummy.js';
-import { SkinAnim, makeAnimSet, bindStateAnim, XAP, type AnimSet } from '../render/skinAnim.js';
+import { SkinAnim, makeAnimSet, makeAnimSetFromKac, bindStateAnim, XAP, type AnimSet } from '../render/skinAnim.js';
+import type { KsmFile } from '../anim/ksm.js';
 
 /** demo 戰鬥狀態（原版為 ESSI_* 角色狀態表） */
 export const ST_ATTACK_Z1 = 200;
@@ -96,7 +97,45 @@ export class Player {
     this.bindAnimForState(USI.USI_WAIT);
   }
 
-  /** 程序化示範動畫集（真實 KAC 接入後替換 — rendering/02 §8） */
+  /**
+   * 狀態 → KAC set 名（真值表：Elsword_SwordMan.lua ESSI_* 實測 ——
+   * WALK=Walk、JUMP_UP=JumpUp(LOOP)、JUMP_DOWN=JumpDown(LOOP)、
+   * DASH=Dash(LOOP)、COMBO_Z1/Z2=ComboZ1/Z2(ONE_WAIT+TRANSITION=FALSE)；
+   * ESSI_WAIT 無 ANIM_NAME 欄（lua :2944）→ 取 Wait_W0（武器待機1.67s LOOP）
+   * 為視覺等價）。預設 = demo 合成名（真檔載入前）。
+   */
+  private animNames = {
+    idle: 'Idle', walk: 'Walk', dash: 'Walk',
+    jumpUp: 'Jump', jumpDown: 'Jump', atk1: 'Attack', atk2: 'Attack',
+  };
+
+  /**
+   * 真檔動畫接線（rendering/02 §7）：7 態 → data033 Motion_Elsword.x KAC sets
+   * → makeAnimSetFromKac（ticks→秒）。缺任一名 → 整批不用（留 demo 集）。
+   */
+  loadRealAnim(ksm: KsmFile): boolean {
+    const want: [keyof Player['animNames'], string][] = [
+      ['idle', 'Wait_W0'], ['walk', 'Walk'], ['dash', 'Dash'],
+      ['jumpUp', 'JumpUp'], ['jumpDown', 'JumpDown'],
+      ['atk1', 'ComboZ1'], ['atk2', 'ComboZ2'],
+    ];
+    const ac = ksm.ac;
+    if (!ac) return false;
+    const names = { ...this.animNames };
+    const sets: AnimSet[] = [];
+    for (const [slot, real] of want) {
+      const found = ac.sets.find((s) => s.name === real);
+      if (!found) return false;
+      sets.push(makeAnimSetFromKac(found, ksm.frames));
+      names[slot] = real;
+    }
+    this.animNames = names;
+    this.anim.resetAnimSet(sets);
+    this.bindAnimForState(this.state); // 重綁當前狀態（真名）
+    return true;
+  }
+
+  /** 程序化示範動畫集（真檔載入前的 fallback — loadRealAnim 覆蓋） */
   private static buildAnimSets(): AnimSet[] {
     const q: [number, number, number, number] = [0, 0, 0, 1];
     const idle = makeAnimSet('Idle', 1.0, new Map([['root', [
@@ -122,26 +161,36 @@ export class Player {
     return [idle, walk, jump, attack];
   }
 
-  /** 狀態→動畫綁定（rendering/02 §2 ANIM_NAME 流程） */
+  /**
+   * 狀態→動畫綁定（rendering/02 §2 ANIM_NAME 流程；playType/TRANSITION =
+   * Elsword_SwordMan.lua ESSI_* 真值 —— JUMP=LOOP、COMBO_Z=ONE_WAIT+硬切）
+   */
   private bindAnimForState(state: number): void {
     switch (state) {
       case USI.USI_WAIT:
-        bindStateAnim(this.anim, { animName: 'Idle', playType: XAP.XAP_LOOP, transition: false });
+        bindStateAnim(this.anim, { animName: this.animNames.idle, playType: XAP.XAP_LOOP, transition: false });
         break;
       case USI.USI_WALK:
+        bindStateAnim(this.anim, { animName: this.animNames.walk, playType: XAP.XAP_LOOP });
+        break;
       case USI.USI_DASH:
-        bindStateAnim(this.anim, { animName: 'Walk', playType: XAP.XAP_LOOP });
+        bindStateAnim(this.anim, { animName: this.animNames.dash, playType: XAP.XAP_LOOP });
         break;
       case USI.USI_JUMP_UP:
+        bindStateAnim(this.anim, { animName: this.animNames.jumpUp, playType: XAP.XAP_LOOP });
+        break;
       case USI.USI_JUMP_DOWN:
-        bindStateAnim(this.anim, { animName: 'Jump', playType: XAP.XAP_ONE_WAIT });
+        bindStateAnim(this.anim, { animName: this.animNames.jumpDown, playType: XAP.XAP_LOOP });
         break;
       case ST_ATTACK_Z1:
+        // ESSI_COMBO_Z1：XAP_ONE_WAIT + TRANSITION=FALSE（硬切）
+        bindStateAnim(this.anim, { animName: this.animNames.atk1, playType: XAP.XAP_ONE_WAIT, transition: false });
+        break;
       case ST_ATTACK_Z2:
-        bindStateAnim(this.anim, { animName: 'Attack', playType: XAP.XAP_ONE });
+        bindStateAnim(this.anim, { animName: this.animNames.atk2, playType: XAP.XAP_ONE_WAIT, transition: false });
         break;
       default:
-        bindStateAnim(this.anim, { animName: 'Idle', playType: XAP.XAP_LOOP, transition: false });
+        bindStateAnim(this.anim, { animName: this.animNames.idle, playType: XAP.XAP_LOOP, transition: false });
         break;
     }
   }

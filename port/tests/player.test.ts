@@ -150,13 +150,17 @@ test('動畫綁定：狀態切換 → SkinAnim 播放對應 set（rendering/02 �
   // 跳 → Jump ONE_WAIT
   step(p, { ...emptyPlayerInput(), oneJump: true });
   assert.equal(p.anim.track.set!.name, 'Jump');
-  // 攻擊 → Attack ONE
+  // 攻擊 → Attack ONE_WAIT（ESSI_COMBO_Z1/Z2 真值：XAP_ONE_WAIT + 硬切）
   step(p, emptyPlayerInput(), 60); // 落地回 WAIT
   step(p, { ...emptyPlayerInput(), oneAttack: true });
   assert.equal(p.anim.track.set!.name, 'Attack');
-  assert.equal(p.anim.playType, 1 /* XAP_ONE */);
-  // root 擺動有輸出（動畫在動）
-  const y0 = p.animOffsetY;
+  assert.equal(p.anim.playType, 2 /* XAP_ONE_WAIT */);
+  // root 有輸出（動畫在動）—— Attack 硬切（TRANSITION=FALSE）後 keys 的
+  // X 向位移推進（demo Attack keys 位移在 X；不再經 Idle 混合的 Y 擺動）
+  const r0 = p.anim.evaluatePose().get('root');
+  assert.ok(r0);
   step(p, emptyPlayerInput(), 5);
-  assert.notEqual(p.animOffsetY, y0);
+  const r1 = p.anim.evaluatePose().get('root');
+  assert.ok(r1);
+  assert.notDeepEqual(r1.t, r0.t, 'root 位移隨時間變化');
 });
