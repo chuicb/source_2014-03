@@ -25,6 +25,7 @@
 | rendering/02 動畫播放（雙軌混合/播放型/速度鏈/XET/狀態綁定） | `src/render/skinAnim.ts` | ✅ CPU 姿勢求值 |
 | rendering/03 粒子（事件模型/發射積分/handle 池/特效鏈/火花 demo） | `src/render/particle.ts` | ✅ CPU 模擬+blend 渲染 |
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
+| rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 單緒 pump demo |
 | physics/04 狀態機 SCT_AI_* 訊息 | `src/game/stateMachine.ts` | ⬜ 路線 |
 | physics/05–07 碰撞/傷害/連段 | `src/combat/*` | ⬜ 路線 |
 | physics/08–09 Buff/技能樹 | `src/progress/*` | ⬜ 路線 |

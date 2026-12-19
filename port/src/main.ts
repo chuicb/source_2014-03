@@ -17,6 +17,7 @@ import {
 import { defaultRenderParam, CTT, type RenderParam } from './render/renderTypes.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
 import { PicChar, picCharDamageTemplet, cellRect, ATLAS } from './render/picchar.js';
+import { DeviceManager, EPriority } from './core/deviceManager.js';
 
 const canvas = document.querySelector('canvas') as HTMLCanvasElement;
 const statusEl = document.querySelector('#status') as HTMLElement;
@@ -52,6 +53,13 @@ particles.addTemplet(makeTemplet({
 particles.addTemplet(picCharDamageTemplet());
 const dmgChars = new PicChar(particles, 'PicCharDamage');
 let prevDummyHits = dummy.hitCount;
+
+// ── 背景載入 demo（rendering/07：EPriority 佇列 + 512KB 片預算 + 狀態機） ──
+const devMgr = new DeviceManager();
+const fakeLoader = (kb: number) => () => new Uint8Array(kb * 1024);
+devMgr.open('BG_STONE_01', EPriority.PRIORITY_HIGH, fakeLoader(300));
+devMgr.open('BG_STONE_02', EPriority.PRIORITY_HIGH, fakeLoader(300));
+devMgr.open('BG_TREE_01', EPriority.PRIORITY_LOW, fakeLoader(300));
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
 // ── 鍵盤（pure/one 邊沿） ──
@@ -99,6 +107,7 @@ const loop = new FixedTimestepLoop({
     }
     dmgChars.onFrameMove(1 / 60);
     particles.onFrameMove(1 / 60);
+    devMgr.pumpBackground(); // §7.1 HIGH→LOW 消化 + 512KB 片預算讓位
     player.prevPureLeft = input.pureLeft;
     player.prevPureRight = input.pureRight;
     oneFrame.clear();
@@ -117,7 +126,8 @@ const loop = new FixedTimestepLoop({
       + `speed=(${p.nowSpeed.x.toFixed(0)},${p.nowSpeed.y.toFixed(0)}) `
       + `combo=${player.comboHits} line=${player.lineIndex} `
       + `| dummyHP=${dummy.hp.toFixed(0)}/${dummy.maxHp} hits=${dummy.hitCount} lastDmg=${dummy.lastDamage.toFixed(0)} `
-      + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount}`;
+      + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
+      + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending}`;
   },
 });
 
