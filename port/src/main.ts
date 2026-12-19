@@ -27,10 +27,11 @@ import { parseLuaTables, type LuaTable } from './data/luaTable.js';
 import { applyInitPhysic } from './game/physic.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
 import { parseParticleScript } from './render/particleScript.js';
-import { parseXMeshScript } from './render/xmeshPlayer.js';
+import { parseXMeshScript, xMeshBlendFactor } from './render/xmeshPlayer.js';
 import {
   parseXFile, mat4Mul, mat4FromTRS, xFrameLocalMatrix, X_TICKS_PER_SECOND,
-  type XFrameNode, type XAnimation, type XMeshData, type Mat4,
+  X_MESH_WGSL,
+  type XFrameNode, type XAnimation, type XMeshData, type XMaterial, type Mat4,
 } from './render/xfile.js';
 import { EffectSetPlayer } from './render/effectSetPlayer.js';
 import { parseEffectSetScript, type EffectSetTemplet } from './render/effectSet.js';
@@ -893,25 +894,12 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
   const partBind = mkPartBind(partCamBuf); // 世界粒子
   const partBindUI = mkPartBind(uiCamBuf); // UI（screen space）
 
-  // ── ⑭ XMesh mesh 渲染管線（XMesh mesh 渲染接線）：fullbright alpha 混合、
-  //    cull none（XMeshTemplet cull 預設 D3DCULL_NONE、h:349）、depth24plus
-  //    寫入（bZEnable TRUE；BlendMode 變體/光照/法線/EffectInstance 留待）──
-  const xMeshModule = device.createShaderModule({
-    code: /* wgsl */ `
-struct U { mvp : mat4x4f, color : vec4f };
-@group(0) @binding(0) var<uniform> u : U;
-@group(0) @binding(1) var tex : texture_2d<f32>;
-@group(0) @binding(2) var smp : sampler;
-struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
-@vertex fn vs(@location(0) p : vec3f, @location(1) t : vec2f) -> VOut {
-  var o : VOut; o.pos = u.mvp * vec4f(p, 1.0); o.uv = t; return o;
-}
-@fragment fn fs(i : VOut) -> @location(0) vec4f {
-  let c = textureSample(tex, smp, i.uv);
-  return vec4f(c.rgb * u.color.rgb, c.a * u.color.a);
-}
-`,
-  });
+  // ── ⑯ XMesh mesh 渲染管線（⑭⑮ 基礎上深化）：半 Lambert + Blinn-Phong +
+  //    emissive（D3DX Material：diffuse/power/specular/emissive；EffectInstance
+  //    真檔 0 使用）、cull none（D3DCULL_NONE）、depth24plus 寫入、
+  //    per-templet blend 變體（xMeshBlendFactor；無映射回退 alpha）。
+  //    法線 null（多數檔無 MeshNormals）→ fullbright。──
+  const xMeshModule = device.createShaderModule({ code: X_MESH_WGSL });
   const xMeshBGL = device.createBindGroupLayout({
     entries: [
       { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
@@ -922,56 +910,75 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
         sampler: { type: 'filtering' } },
     ],
   });
-  const pipeXMesh = device.createRenderPipeline({
-    layout: device.createPipelineLayout({ bindGroupLayouts: [xMeshBGL] }),
-    vertex: {
-      module: xMeshModule, entryPoint: 'vs',
-      buffers: [{
-        arrayStride: 20, // pos3 + uv2
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' },
-          { shaderLocation: 1, offset: 12, format: 'float32x2' },
-        ],
-      }],
-    },
-    fragment: {
-      module: xMeshModule, entryPoint: 'fs',
-      targets: [{
-        format,
-        blend: { // 標準 alpha（demo templets SrcAlpha/InvSrcAlpha）
-          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-          alpha: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+  /** ⑯-C blend 變體：per (src,dest) 建管線、快取；未映射 → alpha 回退 */
+  const xMeshPipes = new Map<string, GPURenderPipeline>();
+  const xMeshPipeFor = (src: string, dst: string): GPURenderPipeline => {
+    const key = `${src}|${dst}`;
+    let pipe = xMeshPipes.get(key);
+    if (!pipe) {
+      const sf = xMeshBlendFactor(src) ?? 'src-alpha';
+      const df = xMeshBlendFactor(dst) ?? 'one-minus-src-alpha';
+      pipe = device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [xMeshBGL] }),
+        vertex: {
+          module: xMeshModule, entryPoint: 'vs',
+          buffers: [{
+            arrayStride: 32, // pos3 + normal3 + uv2
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+              { shaderLocation: 2, offset: 24, format: 'float32x2' },
+            ],
+          }],
         },
-      }],
-    },
-    primitive: { topology: 'triangle-list', cullMode: 'none' },
-    depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
-  });
+        fragment: {
+          module: xMeshModule, entryPoint: 'fs',
+          targets: [{
+            format,
+            blend: {
+              color: { srcFactor: sf, dstFactor: df, operation: 'add' },
+              alpha: { srcFactor: sf, dstFactor: df, operation: 'add' },
+            },
+          }],
+        },
+        primitive: { topology: 'triangle-list', cullMode: 'none' },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      });
+      xMeshPipes.set(key, pipe);
+    }
+    return pipe;
+  };
   const xMeshSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-  /** mvp(16) + color(4) = 80B */
-  const xMeshUBO = device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  /** ⑯ UBO：mvp16+model16+color4+light4+emissive4+specular4+eye4 = 208B */
+  const xMeshUBO = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  // ⑯ 光照：卡通同向 lightPos [0.5,1,-0.3]（renderTypes.ts:115 預設）+ 環境光 0.4
+  const _ml = Math.hypot(0.5, 1, -0.3);
+  const MESH_LIGHT: [number, number, number, number] = [0.5 / _ml, 1 / _ml, -0.3 / _ml, 0.4];
   interface XMeshGpuMesh { vbo: GPUBuffer; ibo: GPUBuffer; count: number }
   interface XMeshAsset {
     roots: XFrameNode[];
     animSets: Map<string, XAnimation[]>;
+    materials: Map<string, XMaterial>;
     bind: GPUBindGroup | null;
     meshes: Map<XMeshData, XMeshGpuMesh>;
   }
   const xMeshAssets = new Map<string, XMeshAsset>();
-  /** XMeshData → interleave VBO + Uint32 IBO（面 fan 拆三角） */
+  /** XMeshData → interleave VBO(pos3+normal3+uv2) + Uint32 IBO（面 fan 拆三角） */
   const buildXMeshGpu = (mesh: XMeshData, asset: XMeshAsset): void => {
     const nV = mesh.positions.length / 3;
-    const vert = new Float32Array(nV * 5);
+    const vert = new Float32Array(nV * 8);
     for (let v = 0; v < nV; v++) {
-      vert[v * 5] = mesh.positions[v * 3];
-      vert[v * 5 + 1] = mesh.positions[v * 3 + 1];
-      vert[v * 5 + 2] = mesh.positions[v * 3 + 2];
-      vert[v * 5 + 3] = mesh.uvs ? mesh.uvs[v * 2] : 0;
-      vert[v * 5 + 4] = mesh.uvs ? mesh.uvs[v * 2 + 1] : 0;
+      vert[v * 8] = mesh.positions[v * 3];
+      vert[v * 8 + 1] = mesh.positions[v * 3 + 1];
+      vert[v * 8 + 2] = mesh.positions[v * 3 + 2];
+      vert[v * 8 + 3] = mesh.normals ? mesh.normals[v * 3] : 0;
+      vert[v * 8 + 4] = mesh.normals ? mesh.normals[v * 3 + 1] : 0;
+      vert[v * 8 + 5] = mesh.normals ? mesh.normals[v * 3 + 2] : 0;
+      vert[v * 8 + 6] = mesh.uvs ? mesh.uvs[v * 2] : 0;
+      vert[v * 8 + 7] = mesh.uvs ? mesh.uvs[v * 2 + 1] : 0;
     }
     const idx: number[] = [];
     for (const f of mesh.faces) {
-      const n = f[0];
       for (let k = 1; k + 1 < f.length; k++) idx.push(f[1], f[k], f[k + 1]); // fan
     }
     const vbo = device.createBuffer({ size: vert.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
@@ -1034,7 +1041,9 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
       const text = await (await fetch(`data/xmesh/${file}`)).text();
       const xf = parseXFile(text);
       const bind = entry.texture ? await ensureTexBind(entry.texture) : xMeshWhiteBind;
-      const asset: XMeshAsset = { roots: xf.frames, animSets: xf.animSets, bind, meshes: new Map() };
+      const asset: XMeshAsset = {
+        roots: xf.frames, animSets: xf.animSets, materials: xf.materials, bind, meshes: new Map(),
+      };
       const build = (node: XFrameNode): void => {
         if (node.mesh) buildXMeshGpu(node.mesh, asset);
         for (const c of node.children) build(c);
@@ -1331,24 +1340,44 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
         asset: XMeshAsset, nodes: readonly XFrameNode[], parent: Mat4,
         anims: XAnimation[] | undefined, tick: number,
         color: readonly [number, number, number, number],
+        pipe: GPURenderPipeline,
       ): void => {
         for (const node of nodes) {
           const anim = node.name && anims ? anims.find((a) => a.frame === node.name) : undefined;
           const world = mat4Mul(parent, xFrameLocalMatrix(node, anim, tick));
           const g = node.mesh ? asset.meshes.get(node.mesh) : undefined;
-          if (g && asset.bind) {
+          if (g && asset.bind && node.mesh) {
+            // ⑯ 材質：首面 materialIdx → D3DX Material（缺省白/無 specular）
+            const ref = node.mesh.materialRefs[node.mesh.faceMats[0] ?? 0]
+              ?? node.mesh.materialRefs[0];
+            const mat = ref !== undefined ? asset.materials.get(ref) : undefined;
             const mvp = mat4Mul(viewProj, world);
-            const u = new Float32Array(20);
+            const u = new Float32Array(52); // 208B
             u.set(mvp, 0);
-            u.set(color, 16);
+            u.set(world, 16);
+            u.set([
+              color[0] * (mat?.diffuse[0] ?? 1),
+              color[1] * (mat?.diffuse[1] ?? 1),
+              color[2] * (mat?.diffuse[2] ?? 1),
+              color[3] * (mat?.diffuse[3] ?? 1),
+            ], 32);
+            u.set(MESH_LIGHT, 36);
+            u.set([
+              mat?.emissive[0] ?? 0, mat?.emissive[1] ?? 0, mat?.emissive[2] ?? 0, 0,
+            ], 40);
+            u.set([
+              mat?.specular[0] ?? 0, mat?.specular[1] ?? 0, mat?.specular[2] ?? 0,
+              mat?.power ?? 0,
+            ], 44);
+            u.set([cam.eye[0], cam.eye[1], cam.eye[2], 0], 48);
             device.queue.writeBuffer(xMeshUBO, 0, u);
-            pass.setPipeline(pipeXMesh);
+            pass.setPipeline(pipe);
             pass.setBindGroup(0, asset.bind);
             pass.setVertexBuffer(0, g.vbo);
             pass.setIndexBuffer(g.ibo, 'uint32');
             pass.drawIndexed(g.count);
           }
-          drawTree(asset, node.children, world, anims, tick, color);
+          drawTree(asset, node.children, world, anims, tick, color, pipe);
         }
       };
       for (const { inst, scale } of xmeshSystem.visible()) {
@@ -1368,7 +1397,9 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
           [0, 0, 0, 1],
           [scale[0], scale[1], scale[2]],
         );
-        drawTree(asset, asset.roots, mi, anims, tick, inst.color);
+        const td = inst.templetData;
+        const pipe = xMeshPipeFor(td.srcBlend, td.destBlend); // ⑯-C blend 變體
+        drawTree(asset, asset.roots, mi, anims, tick, inst.color, pipe);
       }
     }
 

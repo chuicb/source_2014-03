@@ -21,10 +21,12 @@
 //     **原樣上傳即為 WGSL column-major 同義**（row-vector M 與
 //     column-vector Mᵀ 的儲存一致 → 平移/旋轉映射皆同，測試對拍）
 //
-// 移植範圍：tokenizer + 結構解析 + 動畫軌求值 + TRS/矩陣工具（可測）。
-// 渲染接線（main.ts pipeXMesh）；光照/MeshNormals、per-face 材質多貼圖、
-// XSkinMesh 骨骼蒙皮、BlendMode 變體、BillBoard → 留待（demo 全 alpha 混合
-// + ZEnable、cull none 近似）。
+// 移植範圍：tokenizer + 結構解析（含 MeshNormals 面連通展開、D3DX Material
+// 全欄位 diffuse/power/specular/emissive）+ 動畫軌求值 + TRS/矩陣工具 +⑯
+// X_MESH_WGSL（半 Lambert + Blinn-Phong + emissive，法線 null → fullbright）
+// （可測）。渲染接線 main.ts；EffectInstance 真檔 1,264 檔 0 使用（模板僅定義）
+// → 材質參數全來自 Material 區塊。留待：per-face 多材質子集繪製、XSkinMesh
+// 骨骼蒙皮、bzip 二進位 .X（1,173 檔）、KSM 魔數檔（81 檔）、BillBoard。
 // ===========================================================================
 
 // ---------------------------------------------------------------- tokenizer
@@ -82,10 +84,24 @@ export interface XMeshData {
   faces: number[][];
   /** UV（nV×2；缺 MeshTextureCoords → null） */
   uvs: number[] | null;
+  /** 頂點法線 xyz（nV×3；缺 MeshNormals 或數量不合 → null） */
+  normals: number[] | null;
   /** MeshMaterialList 參照名（demo 單材質） */
   materialRefs: string[];
   /** per-face 材質索引（長度=面數；缺省全0） */
   faceMats: number[];
+}
+
+/** D3DX Material（`rgba;; power;; specular;; emissive;;` + 可選 TextureFilename）；
+ *  EffectInstance 模板在 1,264 真檔中 0 使用 → 材質參數全來自此區塊 */
+export interface XMaterial {
+  /** diffuse rgba */
+  diffuse: [number, number, number, number];
+  /** specular power（D3D Power） */
+  power: number;
+  specular: [number, number, number];
+  emissive: [number, number, number];
+  texture: string | null;
 }
 
 export interface XFrameNode {
@@ -115,7 +131,7 @@ export interface XAnimation {
 }
 
 export interface XFileData {
-  materials: Map<string, { texture: string | null }>;
+  materials: Map<string, XMaterial>;
   frames: XFrameNode[];
   /** AnimationSet 名 → 各 Frame 軌 */
   animSets: Map<string, XAnimation[]>;
@@ -160,7 +176,7 @@ export function parseXFile(text: string): XFileData {
   };
   const readInt = (): number => Math.round(readNum());
 
-  const materials = new Map<string, { texture: string | null }>();
+  const materials = new Map<string, XMaterial>();
   const frames: XFrameNode[] = [];
   const animSets = new Map<string, XAnimation[]>();
 
@@ -185,13 +201,55 @@ export function parseXFile(text: string): XFileData {
       faces.push(idx);
     }
     let uvs: number[] | null = null;
+    let normals: number[] | null = null;
     const materialRefs: string[] = [];
     let faceMats: number[] = [];
     // 子區塊
     while (peek() && peek()!.t !== '}') {
       const t = next();
       if (t.t !== 'id') { continue; }
-      if (t.v === 'MeshTextureCoords') {
+      if (t.v === 'MeshNormals') {
+        // { nNormals; vecs ;; nFaces; faces } — 面連通表與 Mesh faces 平行，
+        // 逐角把 normalIdx → vertexIdx 展開成每頂點法線（真檔 12 法線/14 頂點）
+        eat('{');
+        seps();
+        const nN = readInt();
+        seps();
+        const vecs: number[] = [];
+        for (let k = 0; k < nN; k++) {
+          for (let c = 0; c < 3; c++) { vecs.push(readNum()); seps(); }
+        }
+        const nNF = readInt();
+        seps();
+        const nFaces: number[][] = [];
+        for (let f = 0; f < nNF; f++) {
+          const n = readInt();
+          seps();
+          const idx: number[] = [n];
+          for (let k = 0; k < n; k++) { idx.push(readInt()); seps(); }
+          nFaces.push(idx);
+        }
+        if (nNF === faces.length) {
+          const per = new Array<number>(nV * 3).fill(0);
+          for (let f = 0; f < nNF; f++) {
+            const mf = faces[f];
+            const nf = nFaces[f];
+            for (let k = 1; k < mf.length && k < nf.length; k++) {
+              const vi = mf[k];
+              const ni = nf[k];
+              per[vi * 3] = vecs[ni * 3];
+              per[vi * 3 + 1] = vecs[ni * 3 + 1];
+              per[vi * 3 + 2] = vecs[ni * 3 + 2];
+            }
+          }
+          normals = per;
+        } else if (nN === nV) {
+          normals = vecs;
+        } else {
+          normals = null;
+        }
+        eat('}');
+      } else if (t.v === 'MeshTextureCoords') {
         eat('{');
         seps();
         const n = readInt();
@@ -232,7 +290,7 @@ export function parseXFile(text: string): XFileData {
     }
     eat('}');
     if (faceMats.length === 0) faceMats = faces.map(() => 0);
-    return { positions, faces, uvs, materialRefs, faceMats };
+    return { positions, faces, uvs, normals, materialRefs, faceMats };
   };
 
   const parseFrame = (name: string | null): XFrameNode => {
@@ -339,23 +397,31 @@ export function parseXFile(text: string): XFileData {
       const nameTok = next();
       const name = nameTok.t === 'id' || nameTok.t === 'str' ? nameTok.v : '?';
       eat('{');
+      // D3DX Material 內聯：r,g,b,a;; power;; r,g,b;; r,g,b;; [TextureFilename{…}]
+      const nums: number[] = [];
       let texture: string | null = null;
       while (peek() && peek()!.t !== '}') {
         const b = next();
-        if (b.t === 'id' && b.v === 'TextureFilename') {
+        if (b.t === 'num') { nums.push(b.v); seps(); }
+        else if (b.t === 'id' && b.v === 'TextureFilename') {
           eat('{');
-          const s = next();
-          if (s.t === 'str') texture = s.v;
-          // 收 '}'
+          const sTok = next();
+          if (sTok.t === 'str') texture = sTok.v;
           while (peek() && peek()!.t !== '}') next();
           if (peek()?.t === '}') next();
         } else if (b.t === '{') {
           skipBlock();
         }
-        // 標量（數字/;;）自然略過
+        // ';' ',' 自然略過
       }
       eat('}');
-      materials.set(name, { texture });
+      materials.set(name, {
+        diffuse: [nums[0] ?? 1, nums[1] ?? 1, nums[2] ?? 1, nums[3] ?? 1],
+        power: nums[4] ?? 0,
+        specular: [nums[5] ?? 0, nums[6] ?? 0, nums[7] ?? 0],
+        emissive: [nums[8] ?? 0, nums[9] ?? 0, nums[10] ?? 0],
+        texture,
+      });
     } else if (t.v === 'Frame') {
       let name: string | null = null;
       if (peek() && peek()!.t === 'id') name = (next() as { v: string }).v;
@@ -492,3 +558,53 @@ export function xFrameLocalMatrix(
     : [0, 0, 0, 1];
   return mat4FromTRS(pos, quat, scale);
 }
+
+// ---------------------------------------------------------------- ⑯ shader
+/** XMesh mesh WGSL（⑯：半 Lambert + Blinn-Phong + emissive；法線 null → fullbright。
+ *  UBO 208B = mvp16+model16+color4+light4+emissive4+specular4+eye4；見 main.ts pack） */
+export const X_MESH_WGSL = `
+struct U {
+  mvp : mat4x4f,      // 0
+  model : mat4x4f,    // 64（法線/世界點變換；非均勻縮放法線 = 近似）
+  color : vec4f,      // 128（instColor × material.diffuse）
+  light : vec4f,      // 144（xyz=光向, w=ambient）
+  emissive : vec4f,   // 160
+  specular : vec4f,   // 176（rgb + w=power）
+  eye : vec4f,        // 192
+};
+@group(0) @binding(0) var<uniform> u : U;
+@group(0) @binding(1) var tex : texture_2d<f32>;
+@group(0) @binding(2) var smp : sampler;
+struct VOut {
+  @builtin(position) pos : vec4f,
+  @location(0) uv : vec2f,
+  @location(1) nor : vec3f,
+  @location(2) wpos : vec3f,
+};
+@vertex fn vs(@location(0) p : vec3f, @location(1) n : vec3f, @location(2) t : vec2f) -> VOut {
+  var o : VOut;
+  o.pos = u.mvp * vec4f(p, 1.0);
+  o.uv = t;
+  o.nor = (u.model * vec4f(n, 0.0)).xyz;
+  o.wpos = (u.model * vec4f(p, 1.0)).xyz;
+  return o;
+}
+@fragment fn fs(i : VOut) -> @location(0) vec4f {
+  let base = textureSample(tex, smp, i.uv).rgb * u.color.rgb;
+  let nl = length(i.nor);
+  var rgb : vec3f;
+  if (nl < 1e-5) {
+    rgb = base; // 無 MeshNormals → fullbright
+  } else {
+    let n = i.nor / nl;
+    let l = normalize(u.light.xyz);
+    let half_l = 0.5 + 0.5 * dot(n, l);            // 半 Lambert
+    let diff = u.light.w + (1.0 - u.light.w) * half_l;
+    let v = normalize(u.eye.xyz - i.wpos);
+    let h = normalize(l + v);
+    let sp = pow(max(dot(n, h), 0.0), max(u.specular.w, 1.0)) * u.specular.rgb;
+    rgb = base * diff + sp + u.emissive.rgb;
+  }
+  return vec4f(rgb, u.color.a);
+}
+`;

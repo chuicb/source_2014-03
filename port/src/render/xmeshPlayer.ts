@@ -227,6 +227,27 @@ export const X_MESH_BLEND_MODES = [
   'D3DBLEND_SRCALPHASAT', 'D3DBLEND_BOTHSRCALPHA', 'D3DBLEND_BOTHINVSRCALPHA',
   'D3DBLEND_BLENDFACTOR', 'D3DBLEND_INVBLENDFACTOR',
 ] as const; // m_BlendingModes[15]（cpp:4348-4356）
+
+/** D3DBLEND_* → GPUBlendFactor（⑯-C blend 變體；BLENDFACTOR 需 blend constant、
+ *  BOTHSRCALPHA/BOTHINVSRCALPHA 用 dst=src 對應近似 → null=回退 alpha 管線） */
+export function xMeshBlendFactor(d3d: string): GPUBlendFactor | null {
+  switch (d3d) {
+    case 'D3DBLEND_ZERO': return 'zero';
+    case 'D3DBLEND_ONE': return 'one';
+    case 'D3DBLEND_SRCCOLOR': return 'src';
+    case 'D3DBLEND_INVSRCCOLOR': return 'one-minus-src';
+    case 'D3DBLEND_SRCALPHA': return 'src-alpha';
+    case 'D3DBLEND_INVSRCALPHA': return 'one-minus-src-alpha';
+    case 'D3DBLEND_DESTALPHA': return 'dst-alpha';
+    case 'D3DBLEND_INVDESTALPHA': return 'one-minus-dst-alpha';
+    case 'D3DBLEND_DESTCOLOR': return 'dst';
+    case 'D3DBLEND_INVDESTCOLOR': return 'one-minus-dst';
+    case 'D3DBLEND_SRCALPHASAT': return 'src-alpha-saturated';
+    case 'D3DBLEND_BOTHSRCALPHA': return 'src-alpha';
+    case 'D3DBLEND_BOTHINVSRCALPHA': return 'one-minus-src-alpha';
+    default: return null; // BLENDFACTOR/INVBLENDFACTOR/未識別
+  }
+}
 export const X_MESH_PLAY_TYPES = ['XAP_LOOP', 'XAP_ONE', 'XAP_ONE_WAIT'] as const; // :2959-2963
 
 /** EventFactory（cpp:1165-1195）名單 */

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
+import { WgslReflect } from 'wgsl_reflect/wgsl_reflect.module.js';
 import {
   parseXFile, evalTrack, mat4FromTRS, mat4FromRaw, mat4ToTRS, mat4Mul,
-  xFrameLocalMatrix, X_TICKS_PER_SECOND,
+  xFrameLocalMatrix, X_TICKS_PER_SECOND, X_MESH_WGSL,
   type XFileData, type XAnimation, type XFrameNode,
 } from '../src/render/xfile.js';
 
@@ -85,7 +86,10 @@ AnimSet {
 test('parseXFile: 合成檔 Frame 層級 + Mesh + 材質', () => {
   const d = parseXFile(SYN);
   assert.equal(d.materials.size, 1);
-  assert.deepEqual(d.materials.get('Mat0'), { texture: 'Skin.tga' });
+  assert.deepEqual(d.materials.get('Mat0'), {
+    diffuse: [0.9, 0.8, 0.7, 1.0], power: 10,
+    specular: [0.1, 0.1, 0.1], emissive: [0, 0, 0], texture: 'Skin.tga',
+  });
   assert.equal(d.frames.length, 1);
   const root = d.frames[0];
   assert.equal(root.name, 'Root');
@@ -99,6 +103,7 @@ test('parseXFile: 合成檔 Frame 層級 + Mesh + 材質', () => {
   assert.deepEqual(mesh.faces[0], [3, 0, 1, 2]);
   assert.deepEqual(mesh.faces[1], [3, 2, 1, 0]);
   assert.equal(mesh.uvs!.length, 6);
+  assert.deepEqual(mesh.normals, [0, 0, 1, 0, 0, 1, 0, 0, 1]);
   assert.deepEqual(mesh.materialRefs, ['Mat0']);
   assert.deepEqual(mesh.faceMats, [0, 0]);
   // 動畫集
@@ -168,7 +173,10 @@ test('manifest meshes.json v2：全 templet .X 索引（⑮ 懶載入）', (t) =
 test('真檔 FlameGagerLand.X: 結構 census（data002.kom）', (t) => {
   const d = loadReal();
   if (!d) { t.skip('asset 未產出（跑 tools/extract_xmesh.py → port/public/data/xmesh/）'); return; }
-  assert.deepEqual(d.materials.get('PDX12_-_Default'), { texture: 'FlameGager.tga' });
+  assert.deepEqual(d.materials.get('PDX12_-_Default'), {
+    diffuse: [1, 1, 1, 1], power: 3.2,
+    specular: [0, 0, 0], emissive: [0, 0, 0], texture: 'FlameGager.tga',
+  });
   assert.equal(d.frames.length, 8);
   const verts = [14, 20, 15, 14, 14, 20, 15, 14];
   const faces = [6, 10, 7, 6, 6, 10, 7, 6];
@@ -179,6 +187,7 @@ test('真檔 FlameGagerLand.X: 結構 census（data002.kom）', (t) => {
     assert.equal(mesh.positions.length / 3, verts[b], `Box0${b + 1} verts`);
     assert.equal(mesh.faces.length, faces[b], `Box0${b + 1} faces`);
     assert.equal(mesh.uvs!.length / 2, verts[b], 'uv == nVerts');
+    assert.equal(mesh.normals!.length / 3, verts[b], '法線數 == nV（⑯）');
     assert.deepEqual(mesh.materialRefs, ['PDX12_-_Default']);
   }
   const anims = d.animSets.get('FlameGagerLand');
@@ -221,4 +230,23 @@ test('真檔: xFrameLocalMatrix 缺軌回退 bind + tick 後夾', (t) => {
   const { pos } = mat4ToTRS(end);
   const last = anim.pos!.values.slice(-3);
   for (let c = 0; c < 3; c++) assert.ok(Math.abs(pos[c] - last[c]) < 1e-3, `c=${c}`);
+});
+
+test('X_MESH_WGSL 可反射 + 光照/blend 要件（⑯ offline 閘）', () => {
+  const r = new WgslReflect(X_MESH_WGSL);
+  assert.deepEqual(r.entry.vertex.map((e) => e.name), ['vs']);
+  assert.deepEqual(r.entry.fragment.map((e) => e.name), ['fs']);
+  assert.equal(r.entry.compute.length, 0);
+  // 三個 bindings：uniform/texture/sampler
+  assert.match(X_MESH_WGSL, /@binding\(0\) var<uniform> u : U;/);
+  assert.match(X_MESH_WGSL, /@binding\(1\) var tex : texture_2d<f32>;/);
+  assert.match(X_MESH_WGSL, /@binding\(2\) var smp : sampler;/);
+  // ⑯ 要件：半 Lambert、Blinn-Phong power、emissive、法線 null → fullbright
+  assert.match(X_MESH_WGSL, /0\.5 \+ 0\.5 \* dot\(n, l\)/);
+  assert.match(X_MESH_WGSL, /pow\(max\(dot\(n, h\), 0\.0\), max\(u\.specular\.w, 1\.0\)\)/);
+  assert.match(X_MESH_WGSL, /u\.emissive\.rgb/);
+  assert.match(X_MESH_WGSL, /nl < 1e-5/);
+  // UBO 欄位序 = main.ts pack（mvp/model/color/light/emissive/specular/eye）
+  assert.match(X_MESH_WGSL, /mvp : mat4x4f,/);
+  assert.match(X_MESH_WGSL, /model : mat4x4f,/);
 });

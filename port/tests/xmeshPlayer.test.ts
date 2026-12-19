@@ -10,6 +10,7 @@ import {
   makeXMeshTemplet,
   parseXMeshScript,
   tokenizeXMeshScript,
+  xMeshBlendFactor,
 } from '../src/render/xmeshPlayer.js';
 
 // in-repo 語料（repo 檔恆在，無 skip）
@@ -355,4 +356,22 @@ test('KTDGXMeshPlayer.{h,cpp} 引證行號', () => {
   assert.match(line(cpp, 4151), /DetermineTokenType/);
   assert.match(line(cpp, 4697), /ProcessTime/);
   assert.match(line(cpp, 4359), /ProcessLifeType/);
+});
+
+// ---------------------------------------------------------------------------
+test('xMeshBlendFactor：D3DBLEND_* → GPUBlendFactor（⑯-C blend 變體）', () => {
+  assert.equal(xMeshBlendFactor('D3DBLEND_SRCALPHA'), 'src-alpha');
+  assert.equal(xMeshBlendFactor('D3DBLEND_INVSRCALPHA'), 'one-minus-src-alpha');
+  assert.equal(xMeshBlendFactor('D3DBLEND_DESTALPHA'), 'dst-alpha');
+  assert.equal(xMeshBlendFactor('D3DBLEND_INVDESTALPHA'), 'one-minus-dst-alpha');
+  assert.equal(xMeshBlendFactor('D3DBLEND_ZERO'), 'zero');
+  assert.equal(xMeshBlendFactor('D3DBLEND_ONE'), 'one');
+  assert.equal(xMeshBlendFactor('D3DBLEND_DESTCOLOR'), 'dst');
+  assert.equal(xMeshBlendFactor('D3DBLEND_SRCCOLOR'), 'src');
+  assert.equal(xMeshBlendFactor('D3DBLEND_SRCALPHASAT'), 'src-alpha-saturated');
+  assert.equal(xMeshBlendFactor('D3DBLEND_BOTHSRCALPHA'), 'src-alpha');
+  // 需 blend constant / 未識別 → null（回退 alpha 管線）
+  assert.equal(xMeshBlendFactor('D3DBLEND_BLENDFACTOR'), null);
+  assert.equal(xMeshBlendFactor('D3DBLEND_INVBLENDFACTOR'), null);
+  assert.equal(xMeshBlendFactor('NOPE'), null);
 });
