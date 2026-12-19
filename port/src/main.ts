@@ -27,6 +27,7 @@ import { parseLuaTables, type LuaTable } from './data/luaTable.js';
 import { applyInitPhysic } from './game/physic.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
 import { parseParticleScript } from './render/particleScript.js';
+import { parseXMeshScript } from './render/xmeshPlayer.js';
 import { PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue } from './render/picchar.js';
 import {
   DialogManager, UIDialog, UIChannel, DialogLayer, type UIDrawCmd,
@@ -129,6 +130,7 @@ let npc: NpcRig | null = null;
 let npcStatus = 'loading';
 let luaStatus = 'loading';
 let ptStatus = 'loading'; // 真粒子腳本（data036 GameMajorParticle.txt）即時解析
+let xmStatus = 'loading'; // 真 XMeshPlayer 腳本（data036 GameMajorXMeshPlayer.txt）
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
 // ── 鍵盤（pure/one 邊沿） ──
@@ -300,7 +302,7 @@ const loop = new FixedTimestepLoop({
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
       + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
-      + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} `
+      + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} xm=${xmStatus} `
       + `| RT ${TECHNIQUE_NAMES[dummyRenderType]}[R] `
       + `| ani ${player.anim.track.set?.name ?? '-'} `
       + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus} `
@@ -564,6 +566,18 @@ async function initWebGPU(): Promise<(() => void) | null> {
         ptStatus = `OK ${parsed.sequences.length}seq`;
       } catch {
         ptStatus = 'parse-err';
+      }
+    },
+  });
+
+  // 真 XMeshPlayer 腳本（rendering/03 §7 姊妹系統；data036 → GameMajorXMeshPlayer.txt）
+  loadQueue.open('data/xmesh/GameMajorXMeshPlayer.txt', EPriority.PRIORITY_HIGH, {
+    onReady: (rec) => {
+      try {
+        const parsed = parseXMeshScript(decode(rec));
+        xmStatus = `OK ${parsed.templets.length}t`;
+      } catch {
+        xmStatus = 'parse-err';
       }
     },
   });

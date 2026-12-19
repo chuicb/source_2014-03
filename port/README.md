@@ -25,6 +25,7 @@
 | rendering/01+06 卡通管線（RENDER_TYPE/RenderParam/霧/雙 pass cel+外框） | `src/render/*` | ✅ WebGPU cel-shade |
 | rendering/02 動畫播放（雙軌混合/播放型/速度鏈/XET/狀態綁定） | `src/render/skinAnim.ts` | ✅ 真檔 KAC 雙軌 + 蒙皮矩陣 |
 | rendering/03 粒子（事件模型/發射積分/handle 池/特效鏈/火花 demo + §2 真腳本 tokenizer） | `src/render/particle.ts` + `particleScript.ts` | ✅ CPU 模擬+blend 渲染 + 真 GameMajorParticle 解析 |
+| rendering/03 §7 XMeshPlayer 姊妹系統（XMESHPLAYER/TEMPLET、LIFE_TYPE、事件三區 Global/Die/Anim） | `src/render/xmeshPlayer.ts` | ✅ 真檔 3,339 模板 + 16,962 事件解析 |
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |
