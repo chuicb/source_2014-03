@@ -149,6 +149,21 @@ test('mat4FromTRS / mat4Mul / mat4ToTRS: 基本合成', () => {
   assert.ok(Math.abs(r[1] - 1) < 1e-6, `r[1]=${r[1]}`);
 });
 
+test('manifest meshes.json v2：全 templet .X 索引（⑮ 懶載入）', (t) => {
+  const p = 'public/data/xmesh/meshes.json';
+  if (!existsSync(p)) { t.skip('asset 未產出（跑 tools/extract_xmesh.py）'); return; }
+  const man = JSON.parse(readFileSync(p, 'utf8')) as {
+    meshes: { file: string; texture: string | null }[];
+  };
+  assert.ok(man.meshes.length >= 1000, `entries=${man.meshes.length}`);
+  const names = new Set(man.meshes.map((m) => m.file));
+  assert.ok(names.has('Effect_ElSword_FlameGagerLand.X'), 'demo mesh 在 manifest');
+  for (const m of man.meshes) {
+    assert.ok(m.file.toLowerCase().endsWith('.x'), m.file);
+    if (m.texture !== null) assert.ok(m.texture.endsWith('.png'), m.texture);
+  }
+});
+
 // ------------------------------------------------------- 真檔（fixture 缺 → skip）
 test('真檔 FlameGagerLand.X: 結構 census（data002.kom）', (t) => {
   const d = loadReal();

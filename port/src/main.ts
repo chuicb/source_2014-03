@@ -142,7 +142,8 @@ let npcStatus = 'loading';
 let luaStatus = 'loading';
 let ptStatus = 'loading'; // 真粒子腳本（data036 GameMajorParticle.txt）即時解析
 let xmStatus = 'loading'; // 真 XMeshPlayer 腳本（data036 GameMajorXMeshPlayer.txt）
-let xmAssetsStatus = 'loading'; // ⑭ 特效 .X 資產（data002.kom → tools/extract_xmesh.py）
+let xmAssetsStatus = 'loading'; // ⑮ manifest 索引（tools/extract_xmesh.py v2）
+let xmAssetsLoaded = 0; // ⑮ 已載入實例數（懶載入，HUD 動態）
 let esStatus = 'loading'; // ⑪ EffectSet 編排（data036 EffectSet.decompiled.lua）
 let deStatus = 'loading'; // ⑪ DamageEffect（data036 DamageEffect.lua KLM→明文）
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
@@ -371,7 +372,7 @@ const loop = new FixedTimestepLoop({
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
       + `q${loadQueue.stats().queued}/${loadQueue.stats().inFlight}f${loadQueue.stats().failed} `
-      + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} xm=${xmStatus}/${xmAssetsStatus} `
+      + `| npc=${npcStatus} lua=${luaStatus} pt=${ptStatus} xm=${xmStatus}/${xmAssetsStatus}+${xmAssetsLoaded} `
       + `| es=${esStatus} play=${esPlayed}/${esTried} live=${effectPlayer.liveInstances.length} `
       + `| ${atlasStatus} `
       + `de=${deStatus} dmgLive=${damageSystem.stats().live} xmLive=${xmeshSystem.stats().live} `
@@ -980,45 +981,86 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
     asset.meshes.set(mesh, { vbo, ibo, count: idx.length });
   };
 
-  // ⑭ 特效 .X 資產（data002.kom → tools/extract_xmesh.py：meshes.json + .X + PNG；
-  // fetch 直取 —— 動態載入序不依賴 loadQueue 完成，實例繪製時按需查表）
+  // ── ⑮ 全 .X 資產（extract_xmesh.py v2：1,264 筆 manifest）：
+  //    manifest 先載；個別 .X/PNG 實例首用才 fetch/parse（懶載入）。
+  //    kom 不在本機的 34 檔不在 manifest → 像 cpp 開檔失敗一樣 skip。──
+  const xMeshManifest = new Map<string, { texture: string | null }>();
+  const xMeshPending = new Set<string>();
+  const xMeshFailed = new Set<string>();
+  const mkXMeshBind = (view: GPUTextureView): GPUBindGroup =>
+    device.createBindGroup({
+      layout: xMeshBGL,
+      entries: [
+        { binding: 0, resource: { buffer: xMeshUBO } },
+        { binding: 1, resource: view },
+        { binding: 2, resource: xMeshSampler },
+      ],
+    });
+  /** 無貼圖 .X（多數）→ 白底 fallback（材質色由 color uniform 近似） */
+  const xMeshWhiteTex = device.createTexture({
+    size: [1, 1], format: 'rgba8unorm',
+    usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+  });
+  device.queue.writeTexture(
+    { texture: xMeshWhiteTex },
+    new Uint8Array([255, 255, 255, 255]), { bytesPerRow: 4 }, [1, 1],
+  );
+  const xMeshWhiteBind = mkXMeshBind(xMeshWhiteTex.createView());
+  /** texture png → bind（Promise 快取：並發首用只 fetch 一次） */
+  const xMeshTexBinds = new Map<string, Promise<GPUBindGroup>>();
+  const ensureTexBind = (png: string): Promise<GPUBindGroup> => {
+    let pr = xMeshTexBinds.get(png);
+    if (!pr) {
+      pr = (async (): Promise<GPUBindGroup> => {
+        const img = await createImageBitmap(await (await fetch(`data/xmesh/${png}`)).blob());
+        const tex = device.createTexture({
+          size: [img.width, img.height], format: 'rgba8unorm',
+          usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
+            | GPUTextureUsage.RENDER_ATTACHMENT,
+        });
+        device.queue.copyExternalImageToTexture(
+          { source: img }, { texture: tex }, [img.width, img.height],
+        );
+        return mkXMeshBind(tex.createView());
+      })();
+      xMeshTexBinds.set(png, pr);
+    }
+    return pr;
+  };
+  const ensureXMesh = async (file: string): Promise<void> => {
+    try {
+      const entry = xMeshManifest.get(file);
+      if (!entry) { xMeshFailed.add(file); return; }
+      const text = await (await fetch(`data/xmesh/${file}`)).text();
+      const xf = parseXFile(text);
+      const bind = entry.texture ? await ensureTexBind(entry.texture) : xMeshWhiteBind;
+      const asset: XMeshAsset = { roots: xf.frames, animSets: xf.animSets, bind, meshes: new Map() };
+      const build = (node: XFrameNode): void => {
+        if (node.mesh) buildXMeshGpu(node.mesh, asset);
+        for (const c of node.children) build(c);
+      };
+      for (const r of xf.frames) build(r);
+      xMeshAssets.set(file, asset);
+      xmAssetsLoaded = xMeshAssets.size;
+    } catch {
+      xMeshFailed.add(file); // 壞檔/404 → 不重試
+    } finally {
+      xMeshPending.delete(file);
+    }
+  };
+  const triggerXMesh = (file: string): void => {
+    if (xMeshAssets.has(file) || xMeshPending.has(file) || xMeshFailed.has(file)) return;
+    if (!xMeshManifest.has(file)) { xMeshFailed.add(file); return; }
+    xMeshPending.add(file);
+    void ensureXMesh(file);
+  };
   void (async (): Promise<void> => {
     try {
       const man = await (await fetch('data/xmesh/meshes.json')).json() as {
         meshes: { file: string; texture: string | null }[];
       };
-      for (const e of man.meshes) {
-        const text = await (await fetch(`data/xmesh/${e.file}`)).text();
-        const xf = parseXFile(text);
-        let bind: GPUBindGroup | null = null;
-        if (e.texture) {
-          const img = await createImageBitmap(await (await fetch(`data/xmesh/${e.texture}`)).blob());
-          const tex = device.createTexture({
-            size: [img.width, img.height], format: 'rgba8unorm',
-            usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
-              | GPUTextureUsage.RENDER_ATTACHMENT,
-          });
-          device.queue.copyExternalImageToTexture(
-            { source: img }, { texture: tex }, [img.width, img.height],
-          );
-          bind = device.createBindGroup({
-            layout: xMeshBGL,
-            entries: [
-              { binding: 0, resource: { buffer: xMeshUBO } },
-              { binding: 1, resource: tex.createView() },
-              { binding: 2, resource: xMeshSampler },
-            ],
-          });
-        }
-        const asset: XMeshAsset = { roots: xf.frames, animSets: xf.animSets, bind, meshes: new Map() };
-        const build = (node: XFrameNode): void => {
-          if (node.mesh) buildXMeshGpu(node.mesh, asset);
-          for (const c of node.children) build(c);
-        };
-        for (const r of xf.frames) build(r);
-        xMeshAssets.set(e.file, asset);
-      }
-      xmAssetsStatus = `OK ${xMeshAssets.size}`;
+      for (const e of man.meshes) xMeshManifest.set(e.file, { texture: e.texture });
+      xmAssetsStatus = `idx${xMeshManifest.size}`;
     } catch {
       xmAssetsStatus = 'err';
     }
@@ -1311,8 +1353,10 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) uv : vec2f };
       };
       for (const { inst, scale } of xmeshSystem.visible()) {
         // templet MeshName 即 .X 檔名（KTDGXMeshPlayer.cpp:1368 OpenXMesh(meshName)）
-        const asset = xMeshAssets.get(inst.templetData.meshName);
-        if (!asset || !asset.bind) continue;
+        const file = inst.templetData.meshName;
+        if (!xMeshAssets.has(file)) { triggerXMesh(file); continue; } // ⑮ 懶載入首用
+        const asset = xMeshAssets.get(file)!;
+        if (!asset.bind) continue;
         let setKey: string | undefined;
         if (inst.aniName && asset.animSets.has(inst.aniName)) setKey = inst.aniName;
         else { const k = asset.animSets.keys().next(); setKey = k.done ? undefined : k.value; }
