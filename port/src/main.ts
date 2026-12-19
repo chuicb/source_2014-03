@@ -16,7 +16,10 @@ import {
 } from './render/cartoon.js';
 import { defaultRenderParam, CTT, type RenderParam } from './render/renderTypes.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
-import { PicChar, picCharDamageTemplet, cellRect, ATLAS } from './render/picchar.js';
+import { PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue } from './render/picchar.js';
+import {
+  DialogManager, UIDialog, UIChannel, DialogLayer, type UIDrawCmd,
+} from './render/uiDialog.js';
 import { DeviceManager, EPriority } from './core/deviceManager.js';
 
 const canvas = document.querySelector('canvas') as HTMLCanvasElement;
@@ -60,6 +63,30 @@ const fakeLoader = (kb: number) => () => new Uint8Array(kb * 1024);
 devMgr.open('BG_STONE_01', EPriority.PRIORITY_HIGH, fakeLoader(300));
 devMgr.open('BG_STONE_02', EPriority.PRIORITY_HIGH, fakeLoader(300));
 devMgr.open('BG_TREE_01', EPriority.PRIORITY_LOW, fakeLoader(300));
+
+// ── UI demo（rendering/04：Dialog + Button 三通道事件 → 重置 dummy HP） ──
+const UI_W = 1280;
+const UI_H = 720;
+const uiMgr = new DialogManager();
+uiMgr.addEventListener((e) => {
+  // KM_UI_CONTROL_CUSTOM_EVENT → Stage::MsgProc 對應（doc04 §4/§9.2）
+  if (e.channel === UIChannel.KM_UI_CONTROL_CUSTOM_EVENT && e.wParam === 1001) {
+    dummy.hp = dummy.maxHp;
+  }
+});
+const uiDlg = new UIDialog('DLG_Demo', 0.07, DialogLayer.XDL_NORMAL_0);
+uiDlg.setModal(false);
+uiDlg.setFront(true);
+const resetBtn = uiDlg.createButton();
+resetBtn.name = 'g_pResetButton';
+resetBtn.size = [200, 44];
+resetBtn.setNormalPoint({ changeTime: 0, leftTop: [1040, 640] });
+resetBtn.setCustomMsgMouseUp(1001); // LUEMCUM 型 id（§9.5 千位分段）
+uiDlg.addControl(resetBtn);
+uiMgr.addDlg(uiDlg);
+// 按鈕標籤（rendering/05 FontArticle 隊列 → 合批字形）
+const uiTexts = new FontArticleQueue();
+uiTexts.push2DText('RESET HP', { pos: [1044, 650, 0], color: [1, 1, 1, 1] });
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
 // ── 鍵盤（pure/one 邊沿） ──
@@ -71,6 +98,26 @@ window.addEventListener('keydown', (e) => {
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyX', 'KeyZ'].includes(e.code)) e.preventDefault();
 });
 window.addEventListener('keyup', (e) => keys.delete(e.code));
+
+// ── 滑鼠 → UI 虛擬座標（1280×720）→ DialogManager::MsgProc ──
+const clientToUi = (e: MouseEvent): [number, number] => {
+  const r = canvas.getBoundingClientRect();
+  return [((e.clientX - r.left) / r.width) * UI_W, ((e.clientY - r.top) / r.height) * UI_H];
+};
+canvas.addEventListener('mousemove', (e) => {
+  const [x, y] = clientToUi(e);
+  uiMgr.msgProc({ kind: 'mouse', mouse: 'MOUSEMOVE', x, y });
+});
+canvas.addEventListener('mousedown', (e) => {
+  if (e.button !== 0) return;
+  const [x, y] = clientToUi(e);
+  uiMgr.msgProc({ kind: 'mouse', mouse: 'LBUTTONDOWN', x, y });
+});
+canvas.addEventListener('mouseup', (e) => {
+  if (e.button !== 0) return;
+  const [x, y] = clientToUi(e);
+  uiMgr.msgProc({ kind: 'mouse', mouse: 'LBUTTONUP', x, y });
+});
 
 const STATE_NAME: Record<number, string> = {
   [USI.USI_WAIT]: 'WAIT', [USI.USI_WALK]: 'WALK',
@@ -108,6 +155,8 @@ const loop = new FixedTimestepLoop({
     dmgChars.onFrameMove(1 / 60);
     particles.onFrameMove(1 / 60);
     devMgr.pumpBackground(); // §7.1 HIGH→LOW 消化 + 512KB 片預算讓位
+    uiMgr.onFrameMove(1 / 60); // SetPos 補間 + 控制項（含按鈕 Point 補間）
+    uiTexts.onFrameMove(1 / 60);
     player.prevPureLeft = input.pureLeft;
     player.prevPureRight = input.pureRight;
     oneFrame.clear();
@@ -219,12 +268,14 @@ async function initWebGPU(): Promise<(() => void) | null> {
   // 粒子管線（§8：blend per sequence；逐幀四邊形 + atlas 採樣，doc05 §3）
   const partModule = device.createShaderModule({
     code: /* wgsl */ `
+struct Cam { viewProj : mat4x4f };
 struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @location(1) uv : vec2f };
-@vertex fn vs(@location(0) p : vec3f, @location(1) c : vec4f, @location(2) t : vec2f) -> VOut {
-  var o : VOut; o.pos = vec4f(p, 1.0); o.color = c; o.uv = t; return o;
-}
 @group(0) @binding(0) var samp : sampler;
 @group(0) @binding(1) var atlas : texture_2d<f32>;
+@group(0) @binding(2) var cam : Cam;
+@vertex fn vs(@location(0) p : vec3f, @location(1) c : vec4f, @location(2) t : vec2f) -> VOut {
+  var o : VOut; o.pos = cam.viewProj * vec4f(p, 1.0); o.color = c; o.uv = t; return o;
+}
 @fragment fn fs(i : VOut) -> @location(0) vec4f { return textureSample(atlas, samp, i.uv) * i.color; }
 `,
   });
@@ -258,13 +309,29 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     size: MAX_PART_VERTS * 36,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
-  const partBind = device.createBindGroup({
-    layout: pipePart.getBindGroupLayout(0),
-    entries: [
-      { binding: 0, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) },
-      { binding: 1, resource: atlasTex.createView() },
-    ],
+  // 兩個 bind group 同構：世界（viewProj）/ UI（identity → NDC 直通）
+  const partCamBuf = device.createBuffer({
+    size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
   });
+  const uiCamBuf = device.createBuffer({
+    size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(
+    uiCamBuf, 0,
+    new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]).buffer as ArrayBuffer,
+  );
+  const partLayout = pipePart.getBindGroupLayout(0);
+  const mkPartBind = (camBuf: GPUBuffer): GPUBindGroup =>
+    device.createBindGroup({
+      layout: partLayout,
+      entries: [
+        { binding: 0, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) },
+        { binding: 1, resource: atlasTex.createView() },
+        { binding: 2, resource: { buffer: camBuf } },
+      ],
+    });
+  const partBind = mkPartBind(partCamBuf); // 世界粒子
+  const partBindUI = mkPartBind(uiCamBuf); // UI（screen space）
 
   // 單位 RenderParam（單位預設 RT_CARTOON_BLACK_EDGE；受擊換 CTT_DAMAGE — §3）
   const playerParam: RenderParam = { ...defaultRenderParam(), color: [1.0, 0.85, 0.2, 1] };
@@ -283,6 +350,7 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
 
     // ① 地圖線
     device.queue.writeBuffer(lineCamBuf, 0, viewProj.buffer as ArrayBuffer);
+    device.queue.writeBuffer(partCamBuf, 0, viewProj.buffer as ArrayBuffer);
     pass.setPipeline(pipeLine);
     pass.setBindGroup(0, lineBind);
     pass.setVertexBuffer(0, mapBuf);
@@ -330,13 +398,66 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       ];
       for (const v of quad) pv.push(v[0], v[1], v[2], r, g, b, a, v[3], v[4]);
     }
-    if (pv.length > 0) {
-      const arr = new Float32Array(pv);
-      device.queue.writeBuffer(partBuf, 0, arr.buffer as ArrayBuffer, arr.byteOffset, Math.min(arr.byteLength, MAX_PART_VERTS * 36));
+    // ④ UI 批次（doc04 §7 保留式合批：Dialog 色塊 + FontArticle 字形 → NDC）
+    const ui: number[] = [];
+    const uiCmds: UIDrawCmd[] = [];
+    uiMgr.onFrameRender(false, (c) => uiCmds.push(c));
+    uiMgr.onFrameRender(true, (c) => uiCmds.push(c));
+    const uiToNdc = (x: number, y: number): [number, number] => [
+      (x / UI_W) * 2 - 1, 1 - (y / UI_H) * 2,
+    ];
+    const pushQuad = (
+      x0n: number, y0n: number, x1n: number, y1n: number,
+      col: [number, number, number, number],
+      u0: number, v0: number, u1: number, v1: number,
+    ): void => {
+      const [r, g, b, a] = col;
+      const quad = [
+        [x0n, y0n, u0, v1], [x1n, y0n, u1, v1], [x1n, y1n, u1, v0],
+        [x0n, y0n, u0, v1], [x1n, y1n, u1, v0], [x0n, y1n, u0, v0],
+      ];
+      for (const v of quad) ui.push(v[0], v[1], 0, r, g, b, a, v[2], v[3]);
+    };
+    const white = cellRect(0);
+    for (const c of uiCmds) {
+      const [ax, ay] = uiToNdc(c.x, c.y);
+      const [bx, by] = uiToNdc(c.x + c.w, c.y + c.h);
+      pushQuad(ax, ay, bx, by, c.color, white.u0, white.v0, white.u1, white.v1);
+    }
+    for (const g of uiTexts.getDrawList()) {
+      const code = g.ch.charCodeAt(0);
+      const cell = cellRect(code <= 255 ? code : 0);
+      const [ax, ay] = uiToNdc(g.x, g.y);
+      const [bx, by] = uiToNdc(g.x + 24, g.y + 24);
+      pushQuad(ax, ay, bx, by, g.color, cell.u0, cell.v0, cell.u1, cell.v1);
+      if (g.overlay) {
+        const [ox, oy] = uiToNdc(g.x + g.overlay.dx, g.y + g.overlay.dy);
+        const [ox1, oy1] = uiToNdc(g.x + 24 + g.overlay.dx, g.y + 24 + g.overlay.dy);
+        pushQuad(ox, oy, ox1, oy1, g.overlay.color, cell.u0, cell.v0, cell.u1, cell.v1);
+      }
+    }
+
+    // 合批：世界粒子在前、UI 在後（單 buffer、雙 draw + 不同 bind group）
+    const worldArr = new Float32Array(pv);
+    const uiArr = new Float32Array(ui);
+    if (worldArr.length > 0 || uiArr.length > 0) {
+      const total = new Float32Array(worldArr.length + uiArr.length);
+      total.set(worldArr, 0);
+      total.set(uiArr, worldArr.length);
+      device.queue.writeBuffer(
+        partBuf, 0, total.buffer as ArrayBuffer, total.byteOffset,
+        Math.min(total.byteLength, MAX_PART_VERTS * 36),
+      );
       pass.setPipeline(pipePart);
-      pass.setBindGroup(0, partBind);
       pass.setVertexBuffer(0, partBuf);
-      pass.draw(arr.length / 9);
+      if (worldArr.length > 0) {
+        pass.setBindGroup(0, partBind); // 世界 viewProj
+        pass.draw(worldArr.length / 9, 0);
+      }
+      if (uiArr.length > 0) {
+        pass.setBindGroup(0, partBindUI); // identity → screen space
+        pass.draw(uiArr.length / 9, worldArr.length / 9);
+      }
     }
 
     pass.end();
