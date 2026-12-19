@@ -14,7 +14,7 @@ import {
   rollHit,
   HitGapTracker,
   GroupDamageTracker,
-} from '../src/game/damage.js';
+} from '../src/combat/damage.js';
 
 const seq = (vals: number[]) => {
   let i = 0;

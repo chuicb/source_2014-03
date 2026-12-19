@@ -10,7 +10,7 @@ import {
   SKILL_KEY_TO_SLOT,
   skillStateIdForSlot,
   specialAttackEventProcess,
-} from '../src/game/combo.js';
+} from '../src/combat/combo.js';
 
 test('攻擊判定窗：animTime 嚴格開區間（docs §2.1）', () => {
   const wins = [{ start: 0.1, end: 0.3 }, { start: 0.5, end: 0.6 }];

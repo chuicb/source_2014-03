@@ -24,9 +24,10 @@ import {
   type PhysicParam,
 } from './physic.js';
 import { StateMachine, USI } from './stateMachine.js';
-import { evalComboStep, elswordComboRules, activeAttackWindows, type ComboChainRules } from './combo.js';
-import { UnitCollisionSets, scanAttackOnDefender, CT, type CollisionData } from './collision.js';
-import { HitGapTracker } from './damage.js';
+import { evalComboStep, elswordComboRules, activeAttackWindows, type ComboChainRules } from '../combat/combo.js';
+import { UnitCollisionSets, CT, type CollisionData } from '../combat/collision.js';
+import { HitGapTracker, RT } from '../combat/damage.js';
+import { unitToUnit, makeUnitToUnitDamageData, type HitUnitRecord } from '../combat/unitToUnit.js';
 import type { Dummy } from './dummy.js';
 import { SkinAnim, makeAnimSet, bindStateAnim, XAP, type AnimSet } from '../render/skinAnim.js';
 
@@ -75,6 +76,10 @@ export class Player {
   readonly boxes = new UnitCollisionSets();
   readonly hitGap = new HitGapTracker();
   readonly attackerUID = 1;
+  /** 隊伍（UnitToUnit ④ 隊伍過濾，06 §13）：demo 攻方=1、木樁=0 */
+  readonly team = 1;
+  /** 本次 DamageData 實例的 hitUnitList（⑥ dedup；窗口外清空 = 新實例） */
+  private readonly hitList: HitUnitRecord[] = [];
   /** 攻擊窗（physics/07 §2.1：animTime 開區間） */
   private static readonly ATTACK_WINDOW = { start: 0.08, end: 0.3 };
   /** 動畫播放實例（rendering/02，狀態→動畫綁定） */
@@ -162,6 +167,8 @@ export class Player {
   }
 
   update(dt: number, input: PlayerInput): void {
+    // RE_ATTACK：fHitGap/hitUnit 冷卻每幀遞減（X2GUUser.cpp:17293-17311）
+    this.hitGap.tick(dt);
     const p = this.physic;
     const st = this.sm.currentState;
 
@@ -307,9 +314,15 @@ export class Player {
   /** 攻擊窗內掃描 dummy 受擊盒 → 命中結算（06 管線；每幀呼叫） */
   tryHit(dummy: Dummy): number | null {
     const st = this.state;
-    if (st !== ST_ATTACK_Z1 && st !== ST_ATTACK_Z2) return null;
+    if (st !== ST_ATTACK_Z1 && st !== ST_ATTACK_Z2) {
+      this.hitList.length = 0; // 攻擊狀態進出 = 新 DamageData 實例
+      return null;
+    }
     const wins = activeAttackWindows([Player.ATTACK_WINDOW], this.animTime);
-    if (wins.length === 0) return null;
+    if (wins.length === 0) {
+      this.hitList.length = 0;
+      return null;
+    }
     // 同步攻擊盒到角色前方（骨架：矩陣鏈由呼叫端算世界座標）
     const front = this.isRight ? 45 : -45;
     const box: CollisionData = {
@@ -319,14 +332,47 @@ export class Player {
       scale: { x: 1, y: 1 }, enabled: true,
     };
     this.boxes.attackBoxes.set('z', box);
-    const hit = scanAttackOnDefender(this.boxes, dummy.boxes);
-    if (!hit) return null;
-    return dummy.applyHit(this.hitGap, this.attackerUID, {
-      physicAttack: 300,
-      powerRate: 1.0,
-      attackerLevel: 30,
-      roll: Math.random,
-      criticalRate: 0.1,
+    // RE_ATTACK 語意（X2GUUser.cpp:17293-17311）：fHitGap 冷卻過 →
+    // hitUnitList 該筆 erase → 可再擊（demo 的 hitUnit 與 HitGap 同源 0.35）
+    if (this.hitGap.canHit(this.attackerUID, dummy.uid)) {
+      const i = this.hitList.findIndex((h) => h.uid === dummy.uid);
+      if (i >= 0) this.hitList.splice(i, 1);
+    }
+    // UnitToUnit 主迭代（06 §13：過濾器 → 三層掃描 → 命中骰 → DamageReact）
+    const dd = makeUnitToUnitDamageData({
+      reactType: RT.RT_SMALL_DAMAGE,
+      fHitGap: 0.35, // lua HIT_GAP 近似（與 hitGap.onHit 同值）
     });
+    const applied: { dmg: number | null } = { dmg: null };
+    const res = unitToUnit({
+      damageData: dd,
+      attacker: {
+        uid: this.attackerUID,
+        team: this.team,
+        isUser: true,
+        boxes: this.boxes,
+      },
+      defenders: [{
+        uid: dummy.uid,
+        team: dummy.team,
+        dead: dummy.hp <= 0,
+        grapplingMe: null,
+        boxes: dummy.boxes.hurtBoxes,
+      }],
+      hitUnitList: this.hitList,
+      roll: Math.random,
+      damageReact: () => {
+        // pDefender->DamageReact（:1482）：demo 以 applyHit 落扣血/爆擊後乘算
+        applied.dmg = dummy.applyHit(this.hitGap, this.attackerUID, {
+          physicAttack: 300,
+          powerRate: 1.0,
+          attackerLevel: 30,
+          roll: Math.random,
+          criticalRate: 0.1,
+        });
+      },
+    });
+    if (!res.hit) return null;
+    return applied.dmg;
   }
 }

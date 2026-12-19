@@ -14,8 +14,8 @@ import {
   checkCollisionGuard,
   makeDamageData,
   type CollisionData,
-} from '../src/game/collision.js';
-import { RT } from '../src/game/damage.js';
+} from '../src/combat/collision.js';
+import { RT } from '../src/combat/damage.js';
 
 function sphere(over: Partial<CollisionData> = {}): CollisionData {
   return {

@@ -17,10 +17,13 @@
  * - §4 防禦格擋：fGuardFront/Back（physics/04 §2.1）→ GUARD react +
  *   HTD_GUARD_1/2 + m_bGuard
  *
+ * - §2.2b CollisionDataCheckFromUnitToUnit（X2DamageManager.cpp:3256-3284）：
+ *   三層 attack set 掃描（AttackList → SubAttackList → 逐對 pair sub set）
+ *
  * 骨架偏離點（roadmap 補齊）：
  * - 矩陣鏈/骨骼幀偏移 → 呼叫端先算世界座標再喂入（本模組只做原語幾何）；
- * - HITTED_TYPE 全序以 h:174+ 為準，此處收錄常用子集；
- * - GUARD_1=前向 / GUARD_2=後向為骨架假設（原版依 HITTED 條件分支）。
+ * - GUARD_1=前向 / GUARD_2=後向為骨架假設（原版依 HITTED 條件分支）；
+ * - CT_GUARD 盒以球近似（原版 D3DX guard 幾何），collType 回報防守方型別。
  */
 
 // ---------------------------------------------------------------------------
@@ -48,8 +51,9 @@ export const REACTER = {
 } as const;
 export type ReacterType = (typeof REACTER)[keyof typeof REACTER];
 
-/** HITTED_TYPE 常用子集（完整序見 h:174+；GUARD_1/2 為格擋音效） */
+/** HITTED_TYPE 全序（X2DamageManager.h:174-194 1:1，含 NO_SOUND/COUNT） */
 export const HTD = {
+  HTD_NO_SOUND: -1, // h:176（靜音命中）
   HTD_DEFAULT: 0,
   HTD_MEAT: 1,
   HTD_WOOD: 2,
@@ -60,6 +64,7 @@ export const HTD = {
   HTD_BEEHOUSE: 7,
   HTD_GUARD_1: 8,
   HTD_GUARD_2: 9,
+  HITTED_TYPE_COUNT: 10, // h:193 終結子
 } as const;
 export type HittedType = (typeof HTD)[keyof typeof HTD];
 
@@ -170,6 +175,8 @@ export class UnitCollisionSets {
   readonly attackBoxes = new Map<string, CollisionData>();
   /** 副攻擊盒 */
   readonly subAttackBoxes = new Map<string, CollisionData>();
+  /** 成對副攻擊盒集合（GetSubAttackListGetFromPair，:3266 第三層掃描） */
+  readonly pairSubAttackLists: CollisionData[][] = [];
 
   addHurtBox(c: CollisionData): void {
     this.hurtBoxes.push(c);
@@ -214,6 +221,57 @@ export function scanAttackOnDefender(
         return { attackBoxName: name, hurtIndex: i, impactPoint: r.impactPoint };
       }
     }
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// §2.2b CollisionDataCheckFromUnitToUnit（X2DamageManager.cpp:3256-3284）
+// ---------------------------------------------------------------------------
+
+export interface UnitScanResult {
+  /** collType：命中方盒型別（CT_GUARD → 呼叫端 m_bGuard=true，:1442） */
+  collType: CollisionType;
+  impactPoint: Vec3;
+}
+
+/** 一層 attack set × defender set：首個命中（含撞擊點與 collType） */
+function scanSet(
+  attackSet: Iterable<CollisionData>,
+  defenderSet: readonly CollisionData[],
+): UnitScanResult | null {
+  for (const box of attackSet) {
+    if (!box.enabled) continue;
+    for (const b of defenderSet) {
+      // guard 盒以球近似（原版 CT_GUARD 幾何；collType 回報防守方型別）
+      const probe: CollisionData =
+        b.type === CT.CT_GUARD ? { ...b, type: CT.CT_SPHERE } : b;
+      const r = collisionDataCheck(box, probe);
+      if (r.hit && r.impactPoint) {
+        return { collType: b.type, impactPoint: r.impactPoint };
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 三層 attack set 掃描（:3256-3284）：
+ * ① GetAttackListSet vs defender set → ② GetSubAttackListSet →
+ * ③ 逐個成對 sub-attack set；全空 → null。
+ * defender set = GetCollisionListSet（受擊盒 + guard 盒）。
+ */
+export function collisionDataCheckFromUnitToUnit(
+  attacker: UnitCollisionSets,
+  defenderSet: readonly CollisionData[],
+): UnitScanResult | null {
+  const layer1 = scanSet(attacker.attackBoxes.values(), defenderSet);
+  if (layer1) return layer1;
+  const layer2 = scanSet(attacker.subAttackBoxes.values(), defenderSet);
+  if (layer2) return layer2;
+  for (const pairSet of attacker.pairSubAttackLists) {
+    const layer3 = scanSet(pairSet, defenderSet);
+    if (layer3) return layer3;
   }
   return null;
 }

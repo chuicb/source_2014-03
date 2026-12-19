@@ -7,18 +7,20 @@
  * - 受擊閃爍計時（純 HUD/視覺，無渲染依賴）
  */
 
-import { UnitCollisionSets, type CollisionData } from './collision.js';
-import { CT } from './collision.js';
+import { UnitCollisionSets, type CollisionData } from '../combat/collision.js';
+import { CT } from '../combat/collision.js';
 import {
   getFinalDamage,
   damageReactPost,
   HitGapTracker,
   DT,
   GT,
-} from './damage.js';
+} from '../combat/damage.js';
 
 export class Dummy {
   readonly uid: number;
+  /** 隊伍（UnitToUnit ④）：demo 受方=0（攻方 player=1 → 敵隊可命中） */
+  readonly team = 0;
   readonly boxes = new UnitCollisionSets();
   hp: number;
   maxHp: number;
