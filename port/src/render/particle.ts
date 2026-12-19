@@ -666,6 +666,9 @@ export interface SequenceTemplet {
    *  D 類 PT_MESH 渲染見 main.ts 粒子圈） */
   particleType: string;
   meshName: string;
+  /** BILLBOARDTYPE（cpp:2697 序列預設 BT_ALL；quad/mesh 朝向，
+   *  render/billboard.ts —— main.ts 粒子圈消費） */
+  billBoardType: string;
   /** D 類 SPHERICAL_EMIT（cpp:1372-1376 token → h:134-136 Is*；
    *  發射分支 cpp:5057-5084：radius.max≠0 → 球座標 offset）——
    *  azimuth/polar 已轉弧度（cpp:1409-1420 deg×π/180） */
@@ -706,6 +709,7 @@ export function makeTemplet(over: Partial<SequenceTemplet> & { name: string }): 
     blackHolePos: null,
     particleType: 'PT_2D_PLANE',
     meshName: '',
+    billBoardType: 'BT_ALL', // cpp:2697 序列預設
     sourceBlend: 'D3DBLEND_SRCALPHA',
     destBlend: 'D3DBLEND_INVSRCALPHA',
     ...over,

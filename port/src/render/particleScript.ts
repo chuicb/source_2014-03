@@ -37,7 +37,8 @@
 //   • 序列屬性 → SequenceTemplet 欄位；useLand/trace/blackHolePos/landPos/
 //     emitRadiusMin/meshName/particleType/sourceBlend/destBlend 已落值；
 //     D 類補 SPHERICAL_EMITRADIUS/AZIMUTH/POLAR/ROTATION（cpp:1372-1374/
-//     :1420，AZ/POLAR/ROTATION deg×π/180）；無欄位者（billboardType / Z* /
+//     :1420，AZ/POLAR/ROTATION deg×π/180）；Billboard 補 billBoardType
+//     （BT_*，cpp:1510/預設 :2697 → render/billboard.ts）；無欄位者（Z* /
 //     DrawCount / Screw* / LightPos / AddRotateRel 等）純驗證後丟棄。
 //   • 事件 → EventType **16 類全**（⑩：SCALE/DIRSPEED/BLACKHOLETIME/
 //     RESETCRASH/CRASH/TEX0UV/1/2UV/STRETCH 入映射）；TEXTURE（atlas 名→ID
@@ -756,8 +757,15 @@ export function parseParticleScript(
               // D 類：blend 存值（PT_MESH 管線變體 xMeshPipeFor 用；cpp:1346-1348）
               if (t.value === 'SOURCEBLENDMODE') templet.sourceBlend = v.value;
               else if (t.value === 'DESTBLENDMODE') templet.destBlend = v.value;
+            } else if (t.type === 'SeqBillboardTypeProp') {
+              // Billboard：BT_* 存值（cpp:1510 seq.SetBillBoardType；
+              // 預設 BT_ALL = :2697）→ render/billboard.ts 消費
+              if (v.value === 'BT_NONE' || v.value === 'BT_X' || v.value === 'BT_Y'
+                || v.value === 'BT_Z' || v.value === 'BT_ALL') {
+                templet.billBoardType = v.value;
+              }
             }
-            // CullMode/MeshRenderType/BillBoardType → 純驗證
+            // CullMode/MeshRenderType → 純驗證
             break;
           }
         }

@@ -34,6 +34,9 @@ import {
   X_TICKS_PER_SECOND, X_MESH_WGSL,
   type XFrameNode, type XAnimation, type XMeshData, type XMaterial, type Mat4,
 } from './render/xfile.js';
+import {
+  billboardMat, composeBillboardTRS, xform3, type BillboardType,
+} from './render/billboard.js';
 import { collectFrameWorlds, skinMesh } from './render/skinning.js';
 import { parseXFileBytes } from './render/xfileBin.js';
 import { EffectSetPlayer } from './render/effectSetPlayer.js';
@@ -1249,6 +1252,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
 
   return () => {
     const viewProj = lookAtLH(cam.eye, cam.lookAt);
+    // Billboard 用（render/billboard.ts）：lookAtLH 回的即 view（flat col-major）
+    const view = viewProj;
     const swapView = ctx.getCurrentTexture().createView();
     ensureRT();
 
@@ -1493,12 +1498,16 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         const quat = quatFromYawPitchRoll(
           rd[0] + rl[0], rd[1] + rl[1], rd[2] + rl[2],
         );
-        const mi = mat4FromTRS(
+        // ── Billboard（render/billboard.ts：cpp GetMatrix 對位 T·bill·R·S；
+        //    X_MESH templet billBoardType 預設 BT_NONE 同原始碼 :1612）──
+        const td = inst.templetData;
+        const mi = composeBillboardTRS(
           [inst.pos[0], inst.pos[1], inst.pos[2]],
           quat,
           [scale[0], scale[1], scale[2]],
+          td.billBoardType as BillboardType,
+          view,
         );
-        const td = inst.templetData;
         const pipe = xMeshPipeFor(td.srcBlend, td.destBlend); // ⑯-C blend 變體
         // D 類蒙皮：hasSkin 資產收集骨世界表（合成式同 drawTree）
         const bones = asset.hasSkin
@@ -1510,7 +1519,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       }
     }
 
-    // ③ 粒子（側視 XY 平面 quad；textureID → atlas cell UV，doc05 §2.2）
+    // ③ 粒子（PT_3D_PLANE：bill·R 世界 quad；PT_2D_PLANE：RHW 近似維持
+    //    世界 XY；textureID → atlas cell UV，doc05 §2.2）
     const pv: number[] = [];
     for (const { p: pt, scale, templet } of particles.visibleParticles()) {
       // D 類 PT_MESH/PT_SKINMESH：per-particle mesh 繪製（cpp:3433-3437 分派
@@ -1529,10 +1539,13 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
               const quat = quatFromYawPitchRoll(
                 pt.rotate[0], pt.rotate[1], pt.rotate[2],
               );
-              const mi = mat4FromTRS(
+              // Billboard：mesh 粒子 GetMatrix(m_BillBoardType)（cpp:4766）
+              const mi = composeBillboardTRS(
                 [pt.pos[0], pt.pos[1], pt.pos[2]],
                 quat,
                 [pt.size[0] * scale[0], pt.size[1] * scale[1], pt.size[2] * scale[2]],
+                templet.billBoardType as BillboardType,
+                view,
               );
               const pipe = xMeshPipeFor(templet.sourceBlend, templet.destBlend);
               // D 類蒙皮：PT_MESH 粒子 mesh 若帶 SkinWeights 同走蒙皮
@@ -1551,10 +1564,33 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       const [x, y, z] = pt.pos;
       const [r, g, b, a] = pt.color;
       const { u0, v0, u1, v1 } = cellRect(pt.textureID);
+      // ── Billboard（render/billboard.ts；cpp quad 分支 :3361→:3930
+      //    GetMatrix(m_BillBoardType)）：PT_3D_PLANE → bill·R（R=pt.rotate
+      //    合一欄近似，檔頭註記）後作用在世界 XY 四角；PT_2D_PLANE 走
+      //    cpp RHWRenderState（螢幕空間，cpp:637/:3405）→ 維持現狀世界
+      //    quad（side-view 相機近似）；PT_SKINMESH 1 序列留現狀。──
+      let corner: (lx: number, ly: number) => [number, number, number];
+      if (templet.particleType === 'PT_3D_PLANE') {
+        const rq = quatFromYawPitchRoll(pt.rotate[0], pt.rotate[1], pt.rotate[2]);
+        const m3 = mat4Mul(
+          billboardMat(templet.billBoardType as BillboardType, view),
+          mat4FromTRS([0, 0, 0], rq, [1, 1, 1]),
+        );
+        corner = (lx, ly) => {
+          const w = xform3(m3, [lx, ly, 0]);
+          return [x + w[0], y + w[1], z + w[2]];
+        };
+      } else {
+        corner = (lx, ly) => [x + lx, y + ly, z];
+      }
       // y− = 貼圖下緣 v1、y+ = 上緣 v0（WebGPU v 向下）
+      const bl = corner(-sx, -sy);
+      const br = corner(sx, -sy);
+      const tr = corner(sx, sy);
+      const tl = corner(-sx, sy);
       const quad: [number, number, number, number, number][] = [
-        [x - sx, y - sy, z, u0, v1], [x + sx, y - sy, z, u1, v1], [x + sx, y + sy, z, u1, v0],
-        [x - sx, y - sy, z, u0, v1], [x + sx, y + sy, z, u1, v0], [x - sx, y + sy, z, u0, v0],
+        [bl[0], bl[1], bl[2], u0, v1], [br[0], br[1], br[2], u1, v1], [tr[0], tr[1], tr[2], u1, v0],
+        [bl[0], bl[1], bl[2], u0, v1], [tr[0], tr[1], tr[2], u1, v0], [tl[0], tl[1], tl[2], u0, v0],
       ];
       for (const v of quad) pv.push(v[0], v[1], v[2], r, g, b, a, v[3], v[4]);
     }
