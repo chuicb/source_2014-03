@@ -2,7 +2,7 @@
 
 > 目標：以 `docs/` 的精讀文檔為規格，將 Elsword 2014-03 客戶端核心子系統
 > 重寫為 TypeScript + WebGPU。**路線圖全數完成**：純邏輯核心跑
-> `node --test`（358 用例，含 WGSL 離線解析閘），渲染為完整卡通管線
+> `node --test`（364 用例，含 WGSL 離線解析閘），渲染為完整卡通管線
 > （19 techniques / cel+外框雙 pass / 真檔 KOM·KSM·lua 資料背景載入
 > ＋粒子貼圖 atlas ＋ PostEffect depth/RT demo 接線
 > ＋XMesh mesh 渲染接線）。
@@ -39,7 +39,7 @@
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |
 | rendering/06 §4 後處理（CKTDGPostEffect 五 technique：透傳/Depth/13-tap 高斯/DOF depth-lerp/Filter01）＋⑬ depth/RT demo 接線（場景 RT=viewport×texScale + depth24plus 前置 → post chain → swapchain；Delete=enable/O=technique 循環；depth 取樣 non-filtering depthSamp） | `src/render/postEffect.ts` + `postEffectShader.ts` + `main.ts` | ✅ 真 fx 權重逐字 + WGSL 閘 + 狀態機 + demo 接線（⑬-C） |
-| rendering/03 §7 XMesh mesh 渲染接線（⑭⑮⑯：`xof 0303txt` 文字 .X 解析 Frame 層級/Mesh/AnimationSet + KOG template 跳過、動畫求值 4800 ticks/s·type0 quat (w,x,y,z)·type1 scale·type2 position、首鍵 TRS≡bind FTM 對拍、pipeXMesh fullbright alpha+cull none+depth 場景逐實例繪 M=instance(T·S)×outer(anim\|bind)×inner(FTM)；⑮=腳本 3,339 templet 之 1,264 .X+6 貼圖全萃取 manifest、實例首用懶載入 fetch/parse、白底 fallback、MeshName 即檔名（cpp:1368）；⑯=MeshNormals 面連通展開→世界法線半 Lambert+環境光、D3DX Material 全欄位（diffuse/power/specular/emissive→Blinn-Phong；EffectInstance 真檔 0 使用）、per-templet blend 變體 xMeshBlendFactor、WGSL 反射閘） | `tools/extract_xmesh.py` + `src/render/xfile.ts` + `xmeshPlayer.ts` + `effectSetSink.ts` + `main.ts` | ✅ 358 tests + FLAME_GEYSER demo（⑭⑮⑯） |
+| rendering/03 §7 XMesh mesh 渲染接線（⑭⑮⑯：`xof 0303txt` 文字 .X 解析 Frame 層級/Mesh/AnimationSet + KOG template 跳過、動畫求值 4800 ticks/s·type0 quat (w,x,y,z)·type1 scale·type2 position、首鍵 TRS≡bind FTM 對拍、pipeXMesh fullbright alpha+cull none+depth 場景逐實例繪 M=instance(T·S)×outer(anim\|bind)×inner(FTM)；⑮=腳本 3,339 templet 之 1,264 .X+6 貼圖全萃取 manifest、實例首用懶載入 fetch/parse、白底 fallback、MeshName 即檔名（cpp:1368）；⑯=MeshNormals 面連通展開→世界法線半 Lambert+環境光、D3DX Material 全欄位（diffuse/power/specular/emissive→Blinn-Phong；EffectInstance 真檔 0 使用）、per-templet blend 變體 xMeshBlendFactor、WGSL 反射閘；⑰=bzip 二進位 .X 全通：decompressBzipX 多 member 字典鏈（後續 member 以先前輸出末32KB 為 preset dictionary）+ parseBinaryX token walker（NAME/STRING/GUID/INT_LIST/FLOAT_LIST/0x0a/0x0b/0x1f、template decl 0x28-0x34/0x0e-0x0f/0x14 跳過）、parseXFileBytes 統一入口 sniff bzip/bin/txt → 1,173 bzip 中 1,172 可解析 + 1 純 bin + 8 文字，輸出同構 XFileData） | `tools/extract_xmesh.py` + `src/render/xfile.ts` + `xfileBin.ts` + `xmeshPlayer.ts` + `effectSetSink.ts` + `main.ts` | ✅ 364 tests + FLAME_GEYSER demo（⑭⑮⑯⑰） |
 | assets/01 KOM V0.3 解析/提取（header/XML/algo0+2 XORCRCDecrypt/adler 驗證） | `src/core/kom.ts` | ✅ 真實檔 89/89 + 2/2 |
 | assets/04 KSM/KAC 動作模型（frame 樹/mesh/蒙皮/KAC keyframed unpack） | `src/anim/ksm.ts` | ✅ 真實檔 266 動畫全 unpack |
 | assets/04 §6 蒙皮網格 demo（KAC 採樣→層級→palette→CPU 蒙皮→卡通雙 pass） | `src/anim/animEval.ts` + `main.ts` | ✅ 真檔 147 測（palette≈I/bbox） |

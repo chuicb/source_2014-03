@@ -25,8 +25,10 @@
 // 全欄位 diffuse/power/specular/emissive）+ 動畫軌求值 + TRS/矩陣工具 +⑯
 // X_MESH_WGSL（半 Lambert + Blinn-Phong + emissive，法線 null → fullbright）
 // （可測）。渲染接線 main.ts；EffectInstance 真檔 1,264 檔 0 使用（模板僅定義）
-// → 材質參數全來自 Material 區塊。留待：per-face 多材質子集繪製、XSkinMesh
-// 骨骼蒙皮、bzip 二進位 .X（1,173 檔）、KSM 魔數檔（81 檔）、BillBoard。
+// → 材質參數全來自 Material 區塊。⑰ bzip 二進位 .X（1,173 檔）由 xfileBin.ts
+// （parseXFileBytes 統一入口：decompressBzipX 字典鏈 + parseBinaryX token walker）
+// 解析，輸出與本 parser 同構 XFileData。留待：per-face 多材質子集繪製、
+// XSkinMesh 骨骼蒙皮、KSM 魔數檔（82 檔）、BillBoard。
 // ===========================================================================
 
 // ---------------------------------------------------------------- tokenizer
@@ -140,6 +142,31 @@ export interface XFileData {
 /** D3DX ticks/秒（檔內 key 距 160 = 1/30s 證；cpp m_fAniTime 秒 ×此值） */
 export const X_TICKS_PER_SECOND = 4800;
 
+/** MeshNormals → 每頂點法線（text/binary parser 共用）：
+ * 面連通表與 Mesh faces 平行 → 逐角 normalIdx→vertexIdx 展開；
+ * nN===nV → 直取；否則 null（真檔 12 法線/14 頂點案例） */
+export function xExpandNormals(
+  vecs: number[], nN: number, faces: number[][], nFaces: number[][], nV: number,
+): number[] | null {
+  if (nFaces.length === faces.length) {
+    const per = new Array<number>(nV * 3).fill(0);
+    for (let f = 0; f < nFaces.length; f++) {
+      const mf = faces[f];
+      const nf = nFaces[f];
+      for (let k = 1; k < mf.length && k < nf.length; k++) {
+        const vi = mf[k];
+        const ni = nf[k];
+        per[vi * 3] = vecs[ni * 3];
+        per[vi * 3 + 1] = vecs[ni * 3 + 1];
+        per[vi * 3 + 2] = vecs[ni * 3 + 2];
+      }
+    }
+    return per;
+  }
+  if (nN === nV) return vecs;
+  return null;
+}
+
 // ---------------------------------------------------------------- 解析
 export function parseXFile(text: string): XFileData {
   const toks = [...lexX(text)];
@@ -229,22 +256,8 @@ export function parseXFile(text: string): XFileData {
           for (let k = 0; k < n; k++) { idx.push(readInt()); seps(); }
           nFaces.push(idx);
         }
-        if (nNF === faces.length) {
-          const per = new Array<number>(nV * 3).fill(0);
-          for (let f = 0; f < nNF; f++) {
-            const mf = faces[f];
-            const nf = nFaces[f];
-            for (let k = 1; k < mf.length && k < nf.length; k++) {
-              const vi = mf[k];
-              const ni = nf[k];
-              per[vi * 3] = vecs[ni * 3];
-              per[vi * 3 + 1] = vecs[ni * 3 + 1];
-              per[vi * 3 + 2] = vecs[ni * 3 + 2];
-            }
-          }
-          normals = per;
-        } else if (nN === nV) {
-          normals = vecs;
+        if (nNF === faces.length || nN === nV) {
+          normals = xExpandNormals(vecs, nN, faces, nFaces, nV);
         } else {
           normals = null;
         }

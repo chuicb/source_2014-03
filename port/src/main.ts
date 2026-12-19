@@ -29,10 +29,11 @@ import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/partic
 import { parseParticleScript } from './render/particleScript.js';
 import { parseXMeshScript, xMeshBlendFactor } from './render/xmeshPlayer.js';
 import {
-  parseXFile, mat4Mul, mat4FromTRS, xFrameLocalMatrix, X_TICKS_PER_SECOND,
+  mat4Mul, mat4FromTRS, xFrameLocalMatrix, X_TICKS_PER_SECOND,
   X_MESH_WGSL,
   type XFrameNode, type XAnimation, type XMeshData, type XMaterial, type Mat4,
 } from './render/xfile.js';
+import { parseXFileBytes } from './render/xfileBin.js';
 import { EffectSetPlayer } from './render/effectSetPlayer.js';
 import { parseEffectSetScript, type EffectSetTemplet } from './render/effectSet.js';
 import { GameEffectSink, XMeshSystem, simpleUnitView } from './render/effectSetSink.js';
@@ -1038,8 +1039,9 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     try {
       const entry = xMeshManifest.get(file);
       if (!entry) { xMeshFailed.add(file); return; }
-      const text = await (await fetch(`data/xmesh/${file}`)).text();
-      const xf = parseXFile(text);
+      // ⑰ 任意格式：文字（xof 0303txt）與 bzip 二進位（1,061 檔）統一入口
+      const bytes = new Uint8Array(await (await fetch(`data/xmesh/${file}`)).arrayBuffer());
+      const xf = parseXFileBytes(bytes);
       const bind = entry.texture ? await ensureTexBind(entry.texture) : xMeshWhiteBind;
       const asset: XMeshAsset = {
         roots: xf.frames, animSets: xf.animSets, materials: xf.materials, bind, meshes: new Map(),
