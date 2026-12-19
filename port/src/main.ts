@@ -532,6 +532,22 @@ async function initWebGPU(): Promise<(() => void) | null> {
         } else {
           luaStatus = 'no INIT_PHYSIC';
         }
+        // ESSI_COMBO_Z1/Z2.ATTACK_TIME0 → 真攻擊判定窗（physics/07 §2.1 直吃 lua）
+        const wins: { state: number; window: { start: number; end: number } }[] = [];
+        const readWin = (name: string, state: number): void => {
+          const entry = tbl[name];
+          if (!entry || typeof entry !== 'object') return;
+          const at = (entry as LuaTable).ATTACK_TIME0;
+          if (!at || typeof at !== 'object') return;
+          const s = (at as LuaTable)['1'];
+          const e = (at as LuaTable)['2'];
+          if (typeof s === 'number' && typeof e === 'number') {
+            wins.push({ state, window: { start: s, end: e } });
+          }
+        };
+        readWin('ESSI_COMBO_Z1', ST_ATTACK_Z1);
+        readWin('ESSI_COMBO_Z2', ST_ATTACK_Z2);
+        if (wins.length === 2) player.setAttackWindows(wins);
       } catch {
         luaStatus = 'parse-err';
       }

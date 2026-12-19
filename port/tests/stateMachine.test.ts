@@ -55,12 +55,15 @@ test('UnitCondition 預設 + USI 枚舉完整性', () => {
   assert.equal(c.stateChangeNum, 0);
   assert.equal(c.bFootOnLine, false);
   assert.equal(c.dirVector[0], 1);
-  // X2GUUser.h:296-405 順序抽查
-  assert.equal(USI.USI_WAIT, USI_BASE + 6);
-  assert.equal(USI.USI_WALK, USI_BASE + 7);
-  assert.equal(USI.USI_HYPER_MODE, USI_BASE + 16);
-  assert.equal(USI.USI_SPECIAL_ATTACK_1, USI_BASE + 42);
-  assert.equal(USI_END, USI_BASE + Object.keys(USI).length);
+  // X2GUUser.h:296-405 順序抽查（USI_BASE=6=GUSI_END+1 哨兵；DIE_FRONT=BASE+1 起）
+  assert.equal(USI_BASE, 6); // X2GameUnit.h:91 GUSI_END=5 → +1
+  assert.equal(USI.USI_WAIT, USI_BASE + 7); // WAIT = 第7個狀態（索引6 +1）
+  assert.equal(USI.USI_WALK, USI_BASE + 8);
+  assert.equal(USI.USI_HYPER_MODE, USI_BASE + 17);
+  assert.equal(USI.USI_SPECIAL_ATTACK_1, USI_BASE + 43);
+  assert.equal(USI_END, USI_BASE + 1 + Object.keys(USI).length);
+  assert.equal(USI.USI_WAIT, 13); // 絕對值抽查（6+1+6）
+  assert.equal(USI_END, 88); // 6+1+81
 });
 
 test('stateChange：計數/nextState/bDirectChange；changeBlocked 拒絕', () => {

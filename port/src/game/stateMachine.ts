@@ -14,8 +14,9 @@
  *   : GetStateIdChained()）
  *
  * 骨架偏離點（roadmap 補齊）：
- * - USI_* 數值以 USI_BASE=1001 起連續編號（原版 = GUSI_END+1 起，
- *   GUSI_* 在 X2GUNPC 側，尚未解析實際數值）；
+ * - USI_* 數值已接真值：GUSI_END=5（X2GameUnit.h:91 GUSI_NONE=0…END）、
+ *   USI_BASE=GUSI_END+1=6（X2GUUser.h:298；哨兵 —— cpp:662 m_OldStateId(USI_BASE)）、
+ *   首狀態 USI_DIE_FRONT=USI_BASE+1=7（C++ 枚舉遞增，BASE 非狀態）；
  * - KProtectedType 同步校驗、EnchantShock/Frozen 的實際判定源、
  *   m_Receive 真佇列重放 → 以旗標/計數近似；
  * - 連段鏈 ConnectNextChainInfo 原版依 COMBO_AND_SKILL_CHAIN_TYPE 語意串接，
@@ -218,13 +219,16 @@ const USI_NAMES = [
   'RIDING_SPECIAL_ATTACK', 'RIDING_SPECIAL_MOVE',
 ] as const;
 
-export const USI_BASE = 1001; // 偏離點：原版 = GUSI_END + 1
+/** GUSI_END + 1 = 6（X2GameUnit.h:91 GUSI_END=5；X2GUUser.h:298）。哨兵非狀態 */
+export const USI_BASE = 6;
 type UsiName = `USI_${(typeof USI_NAMES)[number]}`;
+/** 首狀態 DIE_FRONT = USI_BASE+1（C++：BASE 後首個枚舉再 +1）→ +1+i */
 export const USI: Record<UsiName, number> = Object.fromEntries(
-  USI_NAMES.map((n, i) => [`USI_${n}`, USI_BASE + i]),
+  USI_NAMES.map((n, i) => [`USI_${n}`, USI_BASE + 1 + i]),
 ) as Record<UsiName, number>;
 
-export const USI_END = USI_BASE + USI_NAMES.length;
+/** 末狀態 +1（C++ USI_END；=6+1+81=88） */
+export const USI_END = USI_BASE + 1 + USI_NAMES.length;
 
 // ---------------------------------------------------------------------------
 // §3/§4 狀態機核心（X2GUUser.cpp:7298-7460, 6278-6430；docs §4）

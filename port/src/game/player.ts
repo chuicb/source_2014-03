@@ -7,7 +7,13 @@
  * - linemap（physics/03）：landPosition 落地吸附、LINE_RADIUS=30
  * - combo（physics/07）：ComboZ1 決策鏈（0.27/0.4 硬編門檻）
  *
- * 骨架偏離點：戰鬥狀態 id 用 demo 值 200/201（原版 ESSI_* 每角色一張表）；
+ * - 真狀態 id + 攻擊窗（roadmap 補齊）：ST_ATTACK_Z1/Z2 = ESSI_COMBO_Z1/Z2
+ *   （X2GUElsword_SwordMan.h:8-24：ESSI_BASE=USI_END+1 哨兵、COMBO_Z1 為
+ *   第10個遞增 → USI_END+11/+12 = 99/100）；攻擊判定窗 ATTACK_TIME0 直吃
+ *   Elsword_SwordMan.lua（Z1 [0.1,0.2] :3715、Z2 [0.2,0.24] :3752），
+ *   main 載入後 setAttackWindows 覆寫。
+ *
+ * 骨架偏離點：職業變體（ETK/ELK…）與 ESSI 全表未接（demo 僅 Z1/Z2 戰鬥態）；
  * 攻擊不接 DamageCheck（damage.ts 的管線待接進 attack 窗）。
  */
 
@@ -23,8 +29,11 @@ import {
   inputDash,
   type PhysicParam,
 } from './physic.js';
-import { StateMachine, USI } from './stateMachine.js';
-import { evalComboStep, elswordComboRules, activeAttackWindows, type ComboChainRules } from '../combat/combo.js';
+import { StateMachine, USI, USI_END } from './stateMachine.js';
+import {
+  evalComboStep, elswordComboRules, activeAttackWindows,
+  type ComboChainRules, type AttackTimeWindow,
+} from '../combat/combo.js';
 import { UnitCollisionSets, CT, type CollisionData } from '../combat/collision.js';
 import { HitGapTracker, RT } from '../combat/damage.js';
 import { unitToUnit, makeUnitToUnitDamageData, type HitUnitRecord } from '../combat/unitToUnit.js';
@@ -32,9 +41,13 @@ import type { Dummy } from './dummy.js';
 import { SkinAnim, makeAnimSet, makeAnimSetFromKac, bindStateAnim, XAP, type AnimSet } from '../render/skinAnim.js';
 import type { KsmFile } from '../anim/ksm.js';
 
-/** demo 戰鬥狀態（原版為 ESSI_* 角色狀態表） */
-export const ST_ATTACK_Z1 = 200;
-export const ST_ATTACK_Z2 = 201;
+/**
+ * ESSI_* 戰鬥狀態（X2GUElsword_SwordMan.h:8-24 ELSWORD_SWORDMAN_STATE_ID：
+ * ESSI_BASE = USI_END+1 為哨兵；其後枚舉遞增，COMBO_Z1 為第10個 →
+ * ST_ATTACK_Z1 = USI_END+11、Z2 = USI_END+12（=99/100）
+ */
+export const ST_ATTACK_Z1 = USI_END + 11;
+export const ST_ATTACK_Z2 = USI_END + 12;
 
 export interface PlayerInput {
   pureLeft: boolean;
@@ -82,7 +95,19 @@ export class Player {
   /** 本次 DamageData 實例的 hitUnitList（⑥ dedup；窗口外清空 = 新實例） */
   private readonly hitList: HitUnitRecord[] = [];
   /** 攻擊窗（physics/07 §2.1：animTime 開區間） */
-  private static readonly ATTACK_WINDOW = { start: 0.08, end: 0.3 };
+  /**
+   * 攻擊判定窗（state → ATTACK_TIME0；預設 = lua 實測值，
+   * main 的 Elsword_SwordMan.lua onReady 以 setAttackWindows 覆寫）
+   */
+  private attackWindows = new Map<number, AttackTimeWindow>([
+    [ST_ATTACK_Z1, { start: 0.1, end: 0.2 }], // ESSI_COMBO_Z1.ATTACK_TIME0（lua:3715）
+    [ST_ATTACK_Z2, { start: 0.2, end: 0.24 }], // ESSI_COMBO_Z2.ATTACK_TIME0（lua:3752）
+  ]);
+
+  /** lua ESSI_COMBO_*.ATTACK_TIME0 覆寫（真檔載入時呼叫） */
+  setAttackWindows(wins: { state: number; window: AttackTimeWindow }[]): void {
+    for (const w of wins) this.attackWindows.set(w.state, w.window);
+  }
   /** 動畫播放實例（rendering/02，狀態→動畫綁定） */
   readonly anim = new SkinAnim();
 
@@ -367,7 +392,8 @@ export class Player {
       this.hitList.length = 0; // 攻擊狀態進出 = 新 DamageData 實例
       return null;
     }
-    const wins = activeAttackWindows([Player.ATTACK_WINDOW], this.animTime);
+    const w = this.attackWindows.get(st);
+    const wins = w ? activeAttackWindows([w], this.animTime) : [];
     if (wins.length === 0) {
       this.hitList.length = 0;
       return null;

@@ -13,9 +13,9 @@
 | physics/10 §5.5 CKTDGCamera（SetTracking 均速追蹤） | `src/core/camera.ts` | ✅ 骨架 |
 | physics/03 KTDGLineMap（線型/線組/查詢） | `src/game/linemap.ts` | ✅ 骨架 |
 | physics/10 §4 X2SimplePathFinder（貪心狀態機） | `src/game/pathfinder.ts` | ✅ 地面核心 |
-| physics/04 狀態機（StateParam/USI/StateChange/連段鏈） | `src/game/stateMachine.ts` | ✅ 遷移與回調核心 |
+| physics/04 狀態機（StateParam/USI/StateChange/連段鏈） | `src/game/stateMachine.ts` | ✅ 遷移回調 + 真 USI 基數 |
 | physics/06 傷害管線（防禦率/乘算鏈/爆擊背擊/HitGap） | `src/combat/damage.ts` | ✅ 公式與計時器核心 |
-| physics/07 攻擊與連段（判定窗/EVENT_PROCESS_TIME/Elsword 門檻/技能鍵） | `src/combat/combo.ts` | ✅ 輸入窗與接段核心 |
+| physics/07 攻擊與連段（判定窗/EVENT_PROCESS_TIME/Elsword 門檻/技能鍵） | `src/combat/combo.ts` | ✅ 真 ESSI id + ATTACK_TIME0 窗 |
 | physics/08 Buff 系統（BBT/BFT 枚舉、疊加語意、每幀迭代） | `src/progress/buff.ts` | ✅ Templet 與容器核心 |
 | physics/09 技能樹（ST/ASUT/SA 142 枚舉、UserSkillTree、MP/冷卻/PowerRate） | `src/progress/skillTree.ts` | ✅ 存取與進度核心 |
 | physics/02 PhysicProcess（十五步核心/水域/重力旗標/TIME_SPEED/速度鏈） | `src/game/physic.ts` | ✅ 移動物理核心 |

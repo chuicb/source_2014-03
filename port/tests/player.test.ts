@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
 import { LineMap } from '../src/game/linemap.js';
 import { Player, emptyPlayerInput, ST_ATTACK_Z1, ST_ATTACK_Z2 } from '../src/game/player.js';
-import { USI } from '../src/game/stateMachine.js';
+import { USI, USI_END } from '../src/game/stateMachine.js';
+import { parseLuaTables } from '../src/data/luaTable.js';
 import { Dummy } from '../src/game/dummy.js';
 
 function makePlayer(): { p: Player; map: LineMap } {
@@ -106,10 +108,10 @@ test('combat 整合：攻擊窗命中 → 扣血；HitGap 冷卻；窗外/落空
   // 起手
   step(p, { ...emptyPlayerInput(), oneAttack: true });
   assert.equal(p.state, ST_ATTACK_Z1);
-  // 窗前（animTime < 0.08）→ 不傷
+  // 窗前（animTime < 0.1）→ 不傷
   assert.equal(p.tryHit(dummy), null);
-  // 進入窗（0.08–0.3）→ 命中
-  step(p, emptyPlayerInput(), 6); // ~0.1s
+  // 進入窗（ESSI_COMBO_Z1.ATTACK_TIME0 = (0.1, 0.2) 嚴格開區間）→ 命中
+  step(p, emptyPlayerInput(), 8); // ~0.133s
   const dmg = p.tryHit(dummy);
   assert.ok(dmg !== null && dmg > 0, `dmg=${dmg}`);
   assert.ok(dummy.hp < 1000);
@@ -133,9 +135,39 @@ test('combat：窗外（收尾後）不再造成傷害', () => {
   const { p } = makePlayer();
   const dummy = new Dummy(2, { x: p.pos.x + 100, y: 0, z: 0 }, 1000);
   step(p, { ...emptyPlayerInput(), oneAttack: true });
-  step(p, emptyPlayerInput(), 30); // ~0.5s > 0.3 窗外
+  step(p, emptyPlayerInput(), 30); // ~0.5s > 0.2 窗外（Z1 真窗上界）
   assert.equal(p.tryHit(dummy), null);
   assert.equal(dummy.hp, 1000);
+});
+
+test('真狀態 id：ST_ATTACK_Z1/Z2 = ESSI_COMBO_Z1/Z2 = USI_END+11/+12（X2GUElsword_SwordMan.h:8-24）', () => {
+  assert.equal(ST_ATTACK_Z1, USI_END + 11);
+  assert.equal(ST_ATTACK_Z2, USI_END + 12);
+  assert.equal(ST_ATTACK_Z1, 99); // USI_END=88（6+1+81）
+  assert.equal(ST_ATTACK_Z2, 100);
+  assert.ok(ST_ATTACK_Z1 > USI_END); // 與 USI 空間不重疊
+});
+
+test('真攻擊窗引用：Elsword_SwordMan.lua ESSI_COMBO_Z1/Z2.ATTACK_TIME0（缺席 skip）', (t) => {
+  const luaPath = 'public/data/Elsword_SwordMan.lua';
+  if (!existsSync(luaPath)) {
+    t.skip('asset 未解壓（public/data/）');
+    return;
+  }
+  const tbl = parseLuaTables(readFileSync(luaPath, 'utf8'));
+  const readAt = (name: string): [number, number] => {
+    const entry = tbl[name];
+    assert.ok(entry && typeof entry === 'object', `${name} 存在`);
+    const at = (entry as { ATTACK_TIME0?: unknown }).ATTACK_TIME0;
+    assert.ok(at && typeof at === 'object', `${name}.ATTACK_TIME0 存在`);
+    const arr = at as Record<string, unknown>;
+    const s = arr['1'];
+    const e = arr['2'];
+    assert.ok(typeof s === 'number' && typeof e === 'number', '1-based 陣列');
+    return [s, e];
+  };
+  assert.deepEqual(readAt('ESSI_COMBO_Z1'), [0.1, 0.2]); // lua:3715
+  assert.deepEqual(readAt('ESSI_COMBO_Z2'), [0.2, 0.24]); // lua:3752
 });
 
 test('動畫綁定：狀態切換 → SkinAnim 播放對應 set（rendering/02 §2）', () => {
