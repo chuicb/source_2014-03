@@ -16,10 +16,11 @@ struct QuadOut {
 };
 
 @group(0) @binding(0) var tex0: texture_2d<f32>;
-@group(0) @binding(1) var depthTex: texture_2d<f32>;
+@group(0) @binding(1) var depthTex: texture_2d<f32>; // depth24plus → unfilterable-float
 @group(0) @binding(2) var filterTex: texture_2d<f32>;
-@group(0) @binding(3) var samp: sampler;
+@group(0) @binding(3) var samp: sampler;             // filtering（color）
 @group(0) @binding(4) var<uniform> texSize: vec2f;
+@group(0) @binding(5) var depthSamp: sampler;        // non-filtering（depth 不可 filter，spec: DescriptorSampleType）
 
 @vertex
 fn vsPassthrough(input: QuadIn) -> QuadOut {
@@ -38,7 +39,7 @@ fn psPassthrough(input: QuadOut) -> @location(0) vec4f {
 // fx:213-216 DEPTH_PS —— 深度圖取樣輸出
 @fragment
 fn psDepth(input: QuadOut) -> @location(0) vec4f {
-  return textureSample(depthTex, samp, input.uv);
+  return textureSample(depthTex, depthSamp, input.uv);
 }
 
 // fx:119-135 BlurWeights（13-tap 高斯，逐字）
@@ -76,7 +77,7 @@ fn psBlurV(input: QuadOut) -> @location(0) vec4f {
 //   return lerp(OriCol, BlurCol, fDepth)
 @fragment
 fn psDof(input: QuadOut) -> @location(0) vec4f {
-  let depth = textureSample(depthTex, samp, input.uv).r;
+  let depth = textureSample(depthTex, depthSamp, input.uv).r;
   let ori = textureSample(tex0, samp, input.uv);
   let blur = textureSample(filterTex, samp, input.uv);
   let f = clamp(depth * 1.0, 0.0, 1.0);

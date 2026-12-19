@@ -40,6 +40,18 @@ test('POST_EFFECT_WGSL：語法可解析；entry = vsPassthrough ×6 fragment', 
   assert.equal(r.entry.compute.length, 0);
 });
 
+test('⑬=C depth 取樣走 depthSamp（binding5 non-filtering；depth 格式無 float sample type）', () => {
+  // spec：depth24plus 只支援 depth/unfilterable-float → 不可配 filtering samp
+  assert.match(POST_EFFECT_WGSL, /@binding\(5\) var depthSamp: sampler;/);
+  assert.ok(!/textureSample\(depthTex, samp,/.test(POST_EFFECT_WGSL),
+    'depth 不得用 filtering samp');
+  const uses = POST_EFFECT_WGSL.match(/textureSample\(depthTex, depthSamp,/g) ?? [];
+  assert.equal(uses.length, 2); // psDepth + psDof
+  // color 路徑（tex0/filterTex）仍用 filtering samp
+  const colorUses = POST_EFFECT_WGSL.match(/textureSample\((tex0|filterTex), samp,/g) ?? [];
+  assert.ok(colorUses.length >= 4);
+});
+
 // ---------------------------------------------------------------------------
 // C++ 引證（repo 檔恆在）
 // ---------------------------------------------------------------------------

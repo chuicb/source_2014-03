@@ -35,6 +35,7 @@ import { DamageEffectSystem, parseDamageEffectScript } from './render/damageEffe
 import {
   PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue, setParticleCells,
 } from './render/picchar.js';
+import { PostEffect, POST_EFFECT_WGSL } from './render/postEffect.js';
 import {
   DialogManager, UIDialog, UIChannel, DialogLayer, type UIDrawCmd,
 } from './render/uiDialog.js';
@@ -158,6 +159,12 @@ const effectPlayer = new EffectSetPlayer([], {
 /** ⑫=B atlas.json 名（小寫）→ textureID；atlas.json onReady 先於粒子腳本（FIFO） */
 let particleTexIds: ReadonlyMap<string, number> | undefined;
 let atlasStatus = 'atlas…';
+/** ⑬=C PostEffect 狀態機實例（doc06 §4：DIK_DELETE 開關；RT 接線於 initWebGPU） */
+const post = new PostEffect({ hasEffect: true, hasRT: true });
+/** O 鍵循環手動 technique（[0,1,3,2]；[4] Filter01.tga 缺檔 → renderPost 永不自動選） */
+const POST_CYCLE = [0, 1, 3, 2] as const;
+let postCycleIdx = 0;
+let postForceTech: number | undefined;
 const ES_DEMO_LIST = [
   'EffectSet_ELSWORD_WINDMILL', // particle+damage+shake
   'EffectSet_ELSWORD_ROLLING_SMASH', // particle+damage+shake
@@ -190,6 +197,12 @@ let dummyRenderType: RenderType = RT.RT_CARTOON_BLACK_EDGE;
 window.addEventListener('keydown', (e) => {
   if (!keys.has(e.code)) oneFrame.add(e.code);
   keys.add(e.code);
+  // ⑬=C：Delete = PostEffect 開關（doc06 §4 DIK_DELETE）；O = technique 循環
+  if (e.code === 'Delete') post.enable = !post.enable;
+  if (e.code === 'KeyO') {
+    postCycleIdx = (postCycleIdx + 1) % POST_CYCLE.length;
+    postForceTech = POST_CYCLE[postCycleIdx];
+  }
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'KeyX', 'KeyZ'].includes(e.code)) e.preventDefault();
   if (e.code === 'KeyR') dummyRenderType = (((dummyRenderType as number) + 1) % 19) as RenderType;
   // 數字鍵 1-9 切換 NPC 動畫集（ANU.lua WAIT_ANIMATION_SET_NAME 同型）
@@ -400,6 +413,10 @@ async function initWebGPU(): Promise<(() => void) | null> {
     vertex: { module: lineModule, entryPoint: 'vs' },
     fragment: { module: lineModule, entryPoint: 'fs', targets: [{ format }] },
     primitive: { topology: 'line-list' },
+    // ⑬=C depth 前置（PostEffect DepthTex；doc06 §4）
+    depthStencil: {
+      format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less',
+    },
   });
   const mapVerts: number[] = [];
   for (const l of map.lines) mapVerts.push(...l.startPos, ...l.endPos);
@@ -792,29 +809,52 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
 @fragment fn fs(i : VOut) -> @location(0) vec4f { return textureSample(atlas, samp, i.uv) * i.color; }
 `,
   });
+  // ⑬=C 顯式共用 layout（世界管線帶 depth、UI 管線不帶 —— swapchain pass 無 depth attach）
+  const partBGL = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT,
+        sampler: { type: 'filtering' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.VERTEX, buffer: { type: 'uniform' } },
+    ],
+  });
+  const partPL = device.createPipelineLayout({ bindGroupLayouts: [partBGL] });
+  const partVertex: GPUVertexState = {
+    module: partModule, entryPoint: 'vs',
+    buffers: [{
+      arrayStride: 36, // pos3 + color4 + uv2
+      attributes: [
+        { shaderLocation: 0, offset: 0, format: 'float32x3' },
+        { shaderLocation: 1, offset: 12, format: 'float32x4' },
+        { shaderLocation: 2, offset: 28, format: 'float32x2' },
+      ],
+    }],
+  };
+  const partFragment: GPUFragmentState = {
+    module: partModule, entryPoint: 'fs',
+    targets: [{
+      format,
+      blend: { // SourceBlendMode=SRCALPHA / Dest=INVSRCALPHA（§2）
+        color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+        alpha: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+      },
+    }],
+  };
   const pipePart = device.createRenderPipeline({
-    layout: 'auto',
-    vertex: {
-      module: partModule, entryPoint: 'vs',
-      buffers: [{
-        arrayStride: 36, // pos3 + color4 + uv2
-        attributes: [
-          { shaderLocation: 0, offset: 0, format: 'float32x3' },
-          { shaderLocation: 1, offset: 12, format: 'float32x4' },
-          { shaderLocation: 2, offset: 28, format: 'float32x2' },
-        ],
-      }],
+    layout: partPL,
+    vertex: partVertex,
+    fragment: partFragment,
+    primitive: { topology: 'triangle-list' },
+    // 世界粒子：寫深度（DOF DepthTex 前置）；透明序 = 現行繪序
+    depthStencil: {
+      format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less',
     },
-    fragment: {
-      module: partModule, entryPoint: 'fs',
-      targets: [{
-        format,
-        blend: { // SourceBlendMode=SRCALPHA / Dest=INVSRCALPHA（§2）
-          color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-          alpha: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
-        },
-      }],
-    },
+  });
+  /** UI 粒子：無 depth（swapchain post pass 無 depth attach；同 shader/layout） */
+  const pipePartUI = device.createRenderPipeline({
+    layout: partPL,
+    vertex: partVertex,
+    fragment: partFragment,
     primitive: { topology: 'triangle-list' },
   });
   const MAX_PART_VERTS = 4096 * 6;
@@ -833,7 +873,7 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     uiCamBuf, 0,
     new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]).buffer as ArrayBuffer,
   );
-  const partLayout = pipePart.getBindGroupLayout(0);
+  const partLayout = partBGL;
   const mkPartBind = (camBuf: GPUBuffer): GPUBindGroup =>
     device.createBindGroup({
       layout: partLayout,
@@ -846,19 +886,141 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
   const partBind = mkPartBind(partCamBuf); // 世界粒子
   const partBindUI = mkPartBind(uiCamBuf); // UI（screen space）
 
+  // ── ⑬=C PostEffect RT/depth 接線（KTDGPostEffect.cpp:45 m_fTexScale=2、
+  //    :135 RT=viewport×texScale、:172 DepthTex handle；doc06 §4 DIK_DELETE）
+  //    post/POST_CYCLE/postForceTech 為模組域（keydown 在模組層）──
+  const postTexSize = device.createBuffer({
+    size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+  });
+  // 全屏 quad（clip space；v0=上 → RT row0 與螢幕同向）
+  const postQuad = device.createBuffer({
+    size: 6 * 16, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+  });
+  device.queue.writeBuffer(postQuad, 0, new Float32Array([
+    -1, 1, 0, 0, 1, 1, 1, 0, 1, -1, 1, 1,
+    -1, 1, 0, 0, 1, -1, 1, 1, -1, -1, 0, 1,
+  ]).buffer as ArrayBuffer);
+  const postBGL = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      // depth24plus 只支援 unfilterable-float（spec：depth 格式無 float sample type）
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 3, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+      { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 5, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'non-filtering' } },
+    ],
+  });
+  const postPL = device.createPipelineLayout({ bindGroupLayouts: [postBGL] });
+  const postModule = device.createShaderModule({ code: POST_EFFECT_WGSL });
+  const mkPostPipe = (fs: string): GPURenderPipeline => device.createRenderPipeline({
+    layout: postPL,
+    vertex: {
+      module: postModule, entryPoint: 'vsPassthrough',
+      buffers: [{
+        arrayStride: 16,
+        attributes: [
+          { shaderLocation: 0, offset: 0, format: 'float32x2' },
+          { shaderLocation: 1, offset: 8, format: 'float32x2' },
+        ],
+      }],
+    },
+    fragment: { module: postModule, entryPoint: fs, targets: [{ format }] },
+    primitive: { topology: 'triangle-list' },
+  });
+  const postPipes = {
+    passthrough: mkPostPipe('psPassthrough'), // [0] + 關閉時 blit
+    depth: mkPostPipe('psDepth'),             // [1] DepthTex 視圖
+    blurH: mkPostPipe('psBlurH'),             // [2]/[3] H pass
+    blurV: mkPostPipe('psBlurV'),             // [2]/[3] V pass
+    dof: mkPostPipe('psDof'),                 // [3] DOF（fx:247-299）
+    filter01: mkPostPipe('psFilter01'),       // [4] 無資產 → 不入手動循環
+  };
+  const postSamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
+  const postDepthSamp = device.createSampler(); // nearest（depth unfilterable → non-filtering）
+  interface SceneRT {
+    color: GPUTexture; depth: GPUTexture; blurA: GPUTexture; blurB: GPUTexture;
+    /** tex0=scene、depth=DepthTex、filter=blurB（passthrough/depth/dof/filter01 共用） */
+    bindScene: GPUBindGroup;
+    /** V pass：tex0=blurA（filter 綁 blurA 避免與 attachment 同紋理） */
+    bindV: GPUBindGroup;
+    w: number; h: number;
+  }
+  let sceneRT: SceneRT | null = null;
+  let directDepth: GPUTexture | null = null; // post 關閉路徑的 depth（canvas 尺寸）
+  const mkRT = (w: number, h: number): SceneRT => {
+    const mk = (f: GPUTextureFormat, usage: GPUTextureUsageFlags): GPUTexture =>
+      device.createTexture({ size: [w, h], format: f, usage });
+    const tu = GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT;
+    const color = mk('rgba8unorm', tu);
+    const depth = mk('depth24plus', tu);
+    const blurA = mk('rgba8unorm', tu);
+    const blurB = mk('rgba8unorm', tu);
+    device.queue.writeBuffer(postTexSize, 0, new Float32Array([w, h]).buffer as ArrayBuffer);
+    const mkBind = (t0: GPUTexture, fl: GPUTexture): GPUBindGroup =>
+      device.createBindGroup({
+        layout: postBGL,
+        entries: [
+          { binding: 0, resource: t0.createView() },
+          { binding: 1, resource: depth.createView() },
+          { binding: 2, resource: fl.createView() },
+          { binding: 3, resource: postSamp },
+          { binding: 4, resource: { buffer: postTexSize } },
+          { binding: 5, resource: postDepthSamp },
+        ],
+      });
+    return {
+      color, depth, blurA, blurB,
+      bindScene: mkBind(color, blurB),
+      bindV: mkBind(blurA, blurA),
+      w, h,
+    };
+  };
+  /** 每幀尺寸檢查：canvas 變動 → 重建 RT（cpp:135 viewport×texScale，上限 maxDim 夾） */
+  const ensureRT = (): void => {
+    const w = Math.max(1, canvas.width);
+    const h = Math.max(1, canvas.height);
+    if (!sceneRT || sceneRT.w !== w || sceneRT.h !== h) {
+      sceneRT?.color.destroy();
+      sceneRT?.depth.destroy();
+      sceneRT?.blurA.destroy();
+      sceneRT?.blurB.destroy();
+      const maxDim = device.limits.maxTextureDimension2D;
+      let scale = post.texScale;
+      if (Math.max(w, h) * scale > maxDim) scale = maxDim / Math.max(w, h);
+      sceneRT = mkRT(Math.max(1, Math.floor(w * scale)), Math.max(1, Math.floor(h * scale)));
+    }
+    if (!directDepth || directDepth.width !== w || directDepth.height !== h) {
+      directDepth?.destroy();
+      directDepth = device.createTexture({
+        size: [w, h], format: 'depth24plus', usage: GPUTextureUsage.RENDER_ATTACHMENT,
+      });
+    }
+  };
+
   // 單位 RenderParam（單位預設 RT_CARTOON_BLACK_EDGE；受擊換 CTT_DAMAGE — §3）
   const playerParam: RenderParam = { ...defaultRenderParam(), color: [1.0, 0.85, 0.2, 1] };
   const dummyParam: RenderParam = { ...defaultRenderParam(), color: [0.9, 0.3, 0.28, 1] };
 
   return () => {
     const viewProj = lookAtLH(cam.eye, cam.lookAt);
-    const view = ctx.getCurrentTexture().createView();
+    const swapView = ctx.getCurrentTexture().createView();
+    ensureRT();
 
     const enc = device.createCommandEncoder();
+    // ⑬=C 場景 pass：post 開 → RT(texScale×)+depth；關 → swapchain+directDepth
+    const postOn = post.enable && post.beginRender();
     const pass = enc.beginRenderPass({
       colorAttachments: [{
-        view, clearValue: { r: 0.05, g: 0.07, b: 0.1, a: 1 }, loadOp: 'clear', storeOp: 'store',
+        view: postOn ? sceneRT!.color.createView() : swapView,
+        clearValue: { r: 0.05, g: 0.07, b: 0.1, a: 1 }, loadOp: 'clear', storeOp: 'store',
       }],
+      depthStencilAttachment: {
+        view: (postOn ? sceneRT!.depth : directDepth!).createView(),
+        depthClearValue: 1,
+        depthLoadOp: 'clear',
+        depthStoreOp: 'store',
+      },
     });
 
     // ① 地圖線
@@ -1052,13 +1214,61 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         pass.setBindGroup(0, partBind); // 世界 viewProj
         pass.draw(worldArr.length / 9, 0);
       }
-      if (uiArr.length > 0) {
+      // post 關：UI 直接畫在場景 pass（pipePartUI 無 depth → pass 有 depth attach 允許）
+      if (uiArr.length > 0 && !postOn) {
+        pass.setPipeline(pipePartUI);
         pass.setBindGroup(0, partBindUI); // identity → screen space
         pass.draw(uiArr.length / 9, worldArr.length / 9);
       }
     }
 
     pass.end();
+
+    // ⑬=C post chain → swapchain（cpp:85-125 RenderPost；demo統一 blit 收尾）
+    if (postOn) {
+      const rt = sceneRT!;
+      const tech = post.renderPost(postForceTech) ?? 0;
+      const quad = (rp: GPURenderPipeline, bind: GPUBindGroup, target: GPUTextureView): void => {
+        const p = enc.beginRenderPass({
+          colorAttachments: [{
+            view: target,
+            clearValue: { r: 0, g: 0, b: 0, a: 1 }, loadOp: 'clear', storeOp: 'store',
+          }],
+        });
+        p.setPipeline(rp);
+        p.setBindGroup(0, bind);
+        p.setVertexBuffer(0, postQuad);
+        p.draw(6);
+        p.end();
+      };
+      if (tech === 2 || tech === 3) quad(postPipes.blurH, rt.bindScene, rt.blurA.createView());
+      if (tech === 3) quad(postPipes.blurV, rt.bindV, rt.blurB.createView());
+      // 終 pass：post quad + UI 同 pass（UI 後畫覆上）
+      const finalRp = tech === 1 ? postPipes.depth
+        : tech === 2 ? postPipes.blurV
+          : tech === 3 ? postPipes.dof
+            : postPipes.passthrough;
+      const finalBind = tech === 2 ? rt.bindV : rt.bindScene;
+      const p = enc.beginRenderPass({
+        colorAttachments: [{
+          view: swapView, clearValue: { r: 0, g: 0, b: 0, a: 1 },
+          loadOp: 'clear', storeOp: 'store',
+        }],
+      });
+      p.setPipeline(finalRp);
+      p.setBindGroup(0, finalBind);
+      p.setVertexBuffer(0, postQuad);
+      p.draw(6);
+      if (uiArr.length > 0) { // UI 疊在 post 結果上（pipePartUI 無 depth）
+        p.setPipeline(pipePartUI);
+        p.setVertexBuffer(0, partBuf);
+        p.setBindGroup(0, partBindUI);
+        p.draw(uiArr.length / 9, worldArr.length / 9);
+      }
+      p.end();
+      post.endRender();
+    }
+
     device.queue.submit([enc.finish()]);
   };
 }

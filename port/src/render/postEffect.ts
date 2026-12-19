@@ -27,11 +27,13 @@
 //   :310/:320/:330/:359/:381 五 technique 定義
 //
 // 移植範圍：狀態機 + 五 shader 的 WGSL（POST_EFFECT_WGSL，wgsl gate 驗證）
-// + DOF/高斯數學 CPU 鏡像（可測）。**demo 接線留後續**：現行管線無 depth
-// attachment、無場景 RT（main.ts 單 pass 直上 swapchain），而 CKTDGPostEffect
-// 的 DepthTex 來源為深度前置 —— 接線需全管線 depth 重構（實驗性效果，按
-// docs06 §4 規格先落模組與 shader）。C++ 側 RenderPost 只選 technique 0/4，
-// DOF[3] 載入但未被自動選用（實驗性殘留，原樣保留 + 開放選項）。
+// + DOF/高斯數學 CPU 鏡像（可測）。**⑬=C demo 接線（main.ts）**：場景 pass
+// → color RT（viewport×texScale，cpp:135）+ depth24plus 前置（cartoon/line/
+// particle 管線帶 depthStencil 寫深度 → DepthTex），post chain 全屏 quad →
+// swapchain；Delete=enable（doc06 §4 DIK_DELETE）、O=technique 循環 [0,1,3,2]
+// （[4] Filter01.tga 缺檔不入）；depth 取樣走 non-filtering depthSamp（spec：
+// depth 格式僅 depth/unfilterable-float sample type）。C++ 側 RenderPost 只選
+// technique 0/4，DOF[3] 載入但未被自動選用（實驗性殘留 → demo 手動開放）。
 // ===========================================================================
 
 import { POST_EFFECT_WGSL } from './postEffectShader.js';

@@ -279,6 +279,10 @@ export function buildCartoonPipelines(
         targets: [{ format, blend }],
       },
       primitive: { topology: 'triangle-list', cullMode: cull },
+      // ⑬=C depth 前置（PostEffect DepthTex 來源；doc06 §4/§8）：卡通面寫深度
+      depthStencil: {
+        format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less',
+      },
     });
   };
 
