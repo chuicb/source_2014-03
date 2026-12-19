@@ -57,6 +57,15 @@ LJD_ROOT=/path/to/els0114/elstools/vendor/ljd \
   | `RecursionError`（rc=1） | 提高 recursion limit（`sys.setrecursionlimit(50000)` 包一層再跑 main.py） |
   | `rc=137`（被 SIGKILL，記憶體爆量） | 加 `--no-unwarp`（跳過 unwarper pass）重跑 |
   | timeout | 調大逾時；巨型資料表檔 150–300s 屬正常 |
+- **工具自動化（2026-12-19 全量重跑）**：`kl_decompile.py` 已內建降級梯
+  （plain → recursionlimit(50000) → `--no-unwarp`，timeout 600→1200s），
+  13 包一輪 **4,498/4,498**：6 檔自動恢復（rlim×4、nounwarp×5，含複合）、
+  18 檔 18B 空 chunk → 空輸出屬正確、20 檔大寫副檔名（19×`.LUA`+1×`.Lua`）
+  由 `.lower()` 過濾一輪抓齊；產出 125 MB 與首跑一致。
+  `Elsword_SwordMan.lua` 16,054 行（§3 同值）→ port 直吃：
+  `port/src/data/luaTable.ts` 解析（TRUE/FALSE、enum 點路徑哨兵、
+  `INIT_PHYSIC.RUN_SPEED` 自引用）+ `applyInitPhysic` 覆寫 PhysicParam，
+  真檔測試斷言 7 key 與手移常數逐一相等。
 - **使用者單位 lua 0 function；NPC lua（data037）1,634/1,772 檔含 function**
   （狀態回調按名呼叫，見 `docs/physics/04` §6）。
 - 反編譯品質：控制流、表構造、數值常量完整；**stripped 無變數名**（locals 會顯示為

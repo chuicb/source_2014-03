@@ -21,6 +21,8 @@
  * - 速度取用鏈的 buff 公式細部（X2BuffTemplet.h:909）→ 四層可插拔。
  */
 
+import type { LuaTable } from '../data/luaTable.js';
+
 // ---------------------------------------------------------------------------
 // §1 PhysicParam + Elsword INIT_PHYSIC 預設
 // ---------------------------------------------------------------------------
@@ -56,6 +58,35 @@ export function elswordPhysicParam(): PhysicParam {
     fJumpSpeed: 1500,
     fDashJumpSpeed: 2300,
   };
+}
+
+/**
+ * 以反編譯 lua 的 INIT_PHYSIC 表覆寫 PhysicParam（assets/02 §3 直吃產物；
+ * X2GameUnit.cpp:3179 `LUA_GET_VALUE` 同義，缺 key 保留預設）。
+ *
+ * key 對映：RUN_SPEED→fRunSpeed、WALK_SPEED→fWalkSpeed、JUMP_SPEED→fJumpSpeed、
+ * DASH_JUMP_SPEED→fDashJumpSpeed、RELOAD_ACCEL→fReloadAccel、
+ * G_ACCEL→fGAccel、MAX_G_SPEED→fMaxGSpeed。
+ */
+export function applyInitPhysic(p: PhysicParam, ip: LuaTable): void {
+  const num = (k: string): number | undefined =>
+    typeof ip[k] === 'number' ? (ip[k] as number) : undefined;
+  type NumField =
+    | 'fReloadAccel' | 'fGAccel' | 'fMaxGSpeed' | 'fDownAccel'
+    | 'fWalkSpeed' | 'fRunSpeed' | 'fJumpSpeed' | 'fDashJumpSpeed';
+  const map: Array<[string, NumField]> = [
+    ['RUN_SPEED', 'fRunSpeed'],
+    ['WALK_SPEED', 'fWalkSpeed'],
+    ['JUMP_SPEED', 'fJumpSpeed'],
+    ['DASH_JUMP_SPEED', 'fDashJumpSpeed'],
+    ['RELOAD_ACCEL', 'fReloadAccel'],
+    ['G_ACCEL', 'fGAccel'],
+    ['MAX_G_SPEED', 'fMaxGSpeed'],
+  ];
+  for (const [luaKey, field] of map) {
+    const v = num(luaKey);
+    if (v !== undefined) p[field] = v;
+  }
 }
 
 // ---------------------------------------------------------------------------

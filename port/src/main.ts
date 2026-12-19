@@ -17,6 +17,8 @@ import {
 import { defaultRenderParam, CTT, type RenderParam } from './render/renderTypes.js';
 import { parseKsm, meshIndices, type KsmFile } from './anim/ksm.js';
 import { skinFrame, setDuration } from './anim/animEval.js';
+import { parseLuaTables, type LuaTable } from './data/luaTable.js';
+import { applyInitPhysic } from './game/physic.js';
 import { ParticleSystem, makeTemplet, MinMax, MinMaxVec3 } from './render/particle.js';
 import { PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue } from './render/picchar.js';
 import {
@@ -111,6 +113,7 @@ interface NpcRig {
 }
 let npc: NpcRig | null = null;
 let npcStatus = 'loading';
+let luaStatus = 'loading';
 const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 
 // ── 鍵盤（pure/one 邊沿） ──
@@ -215,7 +218,7 @@ const loop = new FixedTimestepLoop({
       + `| dummyHP=${dummy.hp.toFixed(0)}/${dummy.maxHp} hits=${dummy.hitCount} lastDmg=${dummy.lastDamage.toFixed(0)} `
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
-      + `| npc=${npcStatus}`
+      + `| npc=${npcStatus} lua=${luaStatus}`
       + (npc && npc.ksm.ac
         ? ` ${npc.setNames[npc.setIndex]}@${Math.floor(npc.ticks)}`
         : '');
@@ -360,6 +363,27 @@ async function initWebGPU(): Promise<(() => void) | null> {
     }
   } catch {
     npcStatus = 'missing';
+  }
+
+  // ── 反編譯 lua 直吃（assets/02 §3：INIT_PHYSIC → PhysicParam，§6 決策） ──
+  try {
+    const res = await fetch('data/Elsword_SwordMan.lua');
+    if (res.ok) {
+      const tbl = parseLuaTables(await res.text());
+      const ip = tbl.INIT_PHYSIC;
+      if (ip && typeof ip === 'object' && !Array.isArray(ip)) {
+        applyInitPhysic(player.physic, ip as LuaTable);
+        luaStatus =
+          `OK RUN=${player.physic.fRunSpeed} WALK=${player.physic.fWalkSpeed}`
+          + ` JUMP=${player.physic.fJumpSpeed} DJ=${player.physic.fDashJumpSpeed}`;
+      } else {
+        luaStatus = 'no INIT_PHYSIC';
+      }
+    } else {
+      luaStatus = 'missing';
+    }
+  } catch {
+    luaStatus = 'parse-err';
   }
 
   // 字元 atlas（doc05 §3：預烘焙字型 atlas；cell0=白 → 純色粒子不變）
