@@ -33,7 +33,7 @@
 | physics/04 狀態機 SCT_AI_* 訊息（enum/雙通道/EventProcess 規則求值/CT 表載入） | `src/game/stateMachine.ts` | ✅ 真檔 ANU 8 規則 |
 | physics/05–07 碰撞/傷害/連段 | `src/combat/*` | ⬜ 路線 |
 | physics/08–09 Buff/技能樹 | `src/progress/*` | ⬜ 路線 |
-| physics/10 §3 NPC AI（GUNPCAI 主循環） | `src/ai/npc.ts` | ⬜ 路線 |
+| physics/10 §3 NPC AI（GUNPCAI 主循環：INIT_AI/targeting/moving/隨機跳） | `src/ai/npc.ts` | ✅ 真檔 ANU + 端到端 |
 | rendering/01–06 卡通管線（0 pixel shader、19 techniques） | `src/render/*` | ⬜ 路線（最大塊） |
 | rendering/07 背景載入 | `src/core/loadQueue.ts` | ⬜ 路線 |
 | assets/02 KL→Lua（KOM 內 lua 反編譯 → 資料直吃） | `tools/kl_decompile.py`（自動降級梯）+ `src/data/luaTable.ts` | ✅ 真檔 4,498/4,498 + INIT_PHYSIC 覆寫 |

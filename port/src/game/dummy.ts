@@ -44,6 +44,17 @@ export class Dummy {
     this.boxes.addHurtBox(hurt);
   }
 
+  /** 橫移（demo：AI 驅動）— 同步 hurt box 中心（ctor 只設一次） */
+  moveTo(x: number, z: number): void {
+    this.pos.x = x;
+    this.pos.z = z;
+    const hb = this.boxes.hurtBoxes[0];
+    if (hb) {
+      hb.center.x = x;
+      hb.center.z = z;
+    }
+  }
+
   update(dt: number): void {
     if (this.hitFlash > 0) this.hitFlash -= dt;
   }

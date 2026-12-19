@@ -9,7 +9,8 @@ import { FixedTimestepLoop } from './core/loop.js';
 import { TrackingCamera, lookAtLH } from './core/camera.js';
 import { LineMap, LINE_TYPE } from './game/linemap.js';
 import { Player, emptyPlayerInput, ST_ATTACK_Z1, ST_ATTACK_Z2, type PlayerInput } from './game/player.js';
-import { USI } from './game/stateMachine.js';
+import { USI, SCT, runEventProcess, type EventProcessRule } from './game/stateMachine.js';
+import { NpcAI, type AiSelf, type TargetCandidate } from './ai/npc.js';
 import { Dummy } from './game/dummy.js';
 import {
   buildCartoonPipelines, packCartoonUniform, boxMesh,
@@ -161,6 +162,65 @@ const STATE_NAME: Record<number, string> = {
   [ST_ATTACK_Z1]: 'COMBO_Z1', [ST_ATTACK_Z2]: 'COMBO_Z2',
 };
 
+// ── NPC 主 AI producer 端（X2GUNPCAI —— physics/10 §3）──
+let aiNpc: NpcAI | null = null;
+let aiStatus = '-';
+let aiDemoState = 0;
+let aiFaceRight = true;
+let aiWalkSpeed = 500; // ANU_WALK.PASSIVE_SPEED_X 缺檔備援
+let aiMsgName = 'NONE';
+/** SCT 數值 → 名稱（status 列印用） */
+const SCT_NAME: Record<number, string> = (() => {
+  const m: Record<number, string> = {};
+  for (const [k, v] of Object.entries(SCT)) m[v as unknown as number] = k;
+  return m;
+})();
+/** ANU 狀態表 WAIT↔WALK 遷移子集（demo 觀察面；完整表在 ANU_WAIT/ANU_WALK） */
+const AI_DEMO_RULES: Record<number, EventProcessRule[]> = {
+  0: [{ type: SCT.AI_WALK, nextStateID: 1 }],
+  1: [{ type: SCT.AI_WAIT, nextStateID: 0 }],
+};
+
+/**
+ * 每幀（future 階段）：NpcAI producer → AiChannels → runEventProcess（§6.4）
+ * → 消費訊息切 dummy 的 WAIT/WALK 狀態並沿 pathfinder 朝向橫移。
+ */
+function runNpcAI(dt: number): void {
+  if (!aiNpc) return;
+  const land = map.landPosition([dummy.pos.x, dummy.pos.y, dummy.pos.z]);
+  const self: AiSelf = {
+    pos: [dummy.pos.x, dummy.pos.y, dummy.pos.z],
+    lineIndex: land?.lineIndex ?? 0,
+    footOnLine: true,
+    isRight: aiFaceRight,
+    hpRatio: (dummy.hp / dummy.maxHp) * 100,
+  };
+  const candidates: TargetCandidate[] = [
+    { uid: 1, pos: [player.pos.x, player.pos.y, player.pos.z], hp: 100, level: 1 },
+  ];
+  const msg = aiNpc.onFrameMove(dt, self, candidates, map, () => Math.random());
+  aiMsgName = SCT_NAME[msg as unknown as number] ?? String(msg);
+  runEventProcess(AI_DEMO_RULES[aiDemoState] ?? [], aiNpc.channels, {
+    pendingStateChange: () => false,
+    waitCooling: () => false,
+    nowState: aiDemoState,
+    isRight: aiFaceRight,
+    allowDirChange: true,
+    isAnimEnd: () => false,
+    isOnSomething: () => true,
+    nowSpeedY: 0,
+    canDown: () => false,
+    dropDown: () => {},
+    setRight: (v) => { aiFaceRight = v; },
+    stateChange: (n) => { aiDemoState = n; },
+  });
+  // WALK 狀態：沿 pathfinder 朝向（channels.aiIsRight）以步速移動（demo 無動畫狀態機）
+  if (aiDemoState === 1) {
+    const dir = aiNpc.channels.aiIsRight ? 1 : -1;
+    dummy.moveTo(dummy.pos.x + dir * aiWalkSpeed * dt, dummy.pos.z);
+  }
+}
+
 const loop = new FixedTimestepLoop({
   future() {
     const input: PlayerInput = {
@@ -175,6 +235,7 @@ const loop = new FixedTimestepLoop({
     player.update(1 / 60, input);
     const dmg = player.tryHit(dummy);
     dummy.update(1 / 60);
+    runNpcAI(1 / 60); // §3 AI：targeting → moving → EventProcess → 橫移
     if (dummy.hitCount > prevDummyHits) {
       // 打擊火花（§6：CreateSequence @ impactPoint）
       particles.createSequence('DamageImpact', [dummy.pos.x, dummy.pos.y + 50, dummy.pos.z]);
@@ -218,7 +279,8 @@ const loop = new FixedTimestepLoop({
       + `| dummyHP=${dummy.hp.toFixed(0)}/${dummy.maxHp} hits=${dummy.hitCount} lastDmg=${dummy.lastDamage.toFixed(0)} `
       + `foot=${player.bFootOnLine ? 1 : 0} frame=${loop.frameCount} `
       + `| dev L${devMgr.stats().loaded}/P${devMgr.stats().pending} `
-      + `| npc=${npcStatus} lua=${luaStatus}`
+      + `| npc=${npcStatus} lua=${luaStatus} `
+      + `| ai=${aiMsgName}#${aiDemoState} ${aiStatus}`
       + (npc && npc.ksm.ac
         ? ` ${npc.setNames[npc.setIndex]}@${Math.floor(npc.ticks)}`
         : '');
@@ -384,6 +446,22 @@ async function initWebGPU(): Promise<(() => void) | null> {
     }
   } catch {
     luaStatus = 'parse-err';
+  }
+
+  // ── ANU 主 AI producer 端（X2GUNPCAI —— physics/10 §3 demo 觀察面） ──
+  try {
+    const res = await fetch('data/ANU.lua');
+    if (res.ok) {
+      const tbl = parseLuaTables(await res.text());
+      aiNpc = new NpcAI(tbl.INIT_AI as LuaTable);
+      const w = (tbl.ANU_WALK as LuaTable | undefined)?.PASSIVE_SPEED_X;
+      if (typeof w === 'number') aiWalkSpeed = w; // INIT_PHYSIC.PASSIVE_SPEED_X
+      aiStatus = `ok@walk${aiWalkSpeed}`;
+    } else {
+      aiStatus = 'missing';
+    }
+  } catch {
+    aiStatus = 'err';
   }
 
   // 字元 atlas（doc05 §3：預烘焙字型 atlas；cell0=白 → 純色粒子不變）
