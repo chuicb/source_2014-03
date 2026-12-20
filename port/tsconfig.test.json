@@ -10,8 +10,7 @@
     ]
   },
   "include": [
-    "src/core",
-    "src/game",
+    "src",
     "tests"
   ]
 }

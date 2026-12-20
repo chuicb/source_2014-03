@@ -25,7 +25,10 @@ import {
 import { variantFor } from './render/techniques.js';
 import { parseKsm, meshIndices, type KsmFile, type KsmMeshContainer } from './anim/ksm.js';
 import {
-  skinFrame, setDuration, poseToLocals, evaluateWorld, computePalette, skinMesh, buildParents,
+  skinFrame, setDuration, poseToLocals, evaluateWorld, computePalette,
+  skinMesh as ksmSkinMesh, // KSM 玩家蒙皮（≠ render/skinning skinMesh——重名坑：
+  // 雙 import 同名 → esbuild 去重留錯版、tsc 全量才見 TS2300，gates 曾漏）
+  buildParents,
 } from './anim/animEval.js';
 import { parseLuaTables, type LuaTable } from './data/luaTable.js';
 import { applyInitPhysic } from './game/physic.js';
@@ -46,6 +49,7 @@ import { parseXFileBytes } from './render/xfileBin.js';
 import { EffectSetPlayer } from './render/effectSetPlayer.js';
 import { parseEffectSetScript, type EffectSetTemplet } from './render/effectSet.js';
 import { GameEffectSink, XMeshSystem, simpleUnitView } from './render/effectSetSink.js';
+import type { XMeshInstance } from './render/xmeshInstance.js';
 import { DamageEffectSystem, parseDamageEffectScript } from './render/damageEffect.js';
 import {
   PicChar, picCharDamageTemplet, cellRect, ATLAS, FontArticleQueue, setParticleCells,
@@ -427,11 +431,18 @@ async function initWebGPU(): Promise<(() => void) | null> {
   const format = navigator.gpu.getPreferredCanvasFormat();
   ctx.configure({ device, format, alphaMode: 'premultiplied' });
 
-  // 地圖線管線
+  // 地圖線管線（vertex buffers 必須帶 location0 —— 缺 → chromium 拒管線
+  // 「attribute slot 0 not present in VertexState」，實機驗證抓）
   const lineModule = device.createShaderModule({ code: LINE_WGSL });
   const pipeLine = device.createRenderPipeline({
     layout: 'auto',
-    vertex: { module: lineModule, entryPoint: 'vs' },
+    vertex: {
+      module: lineModule, entryPoint: 'vs',
+      buffers: [{
+        arrayStride: 12,
+        attributes: [{ shaderLocation: 0, offset: 0, format: 'float32x3' }],
+      }],
+    },
     fragment: { module: lineModule, entryPoint: 'fs', targets: [{ format }] },
     primitive: { topology: 'line-list' },
     // ⑬=C depth 前置（PostEffect DepthTex；doc06 §4）
@@ -673,11 +684,27 @@ async function initWebGPU(): Promise<(() => void) | null> {
       void createImageBitmap(new Blob([rec.data as BlobPart])).then((bm) => {
         const ctx = atlasCanvas.getContext('2d')!;
         ctx.drawImage(bm, 0, ATLAS.BAND_Y); // 粒子區 → 畫布下半（BAND_Y 起，全寬）
-        device.queue.copyExternalImageToTexture(
-          { source: atlasCanvas }, { texture: atlasTex }, [ATLAS.SIZE, ATLAS.HEIGHT],
-        );
-        atlasStatus += ' +png';
-      }).catch(() => { atlasStatus += ' png-err'; });
+        // CPU 上傳路徑（實機驗證 E：copyExternalImageToTexture 於 swiftshader
+        // headless 報 extraction 失敗/early-return — 見 doc05 留待）→
+        // getImageData（非 premultiplied ✓）→ writeTexture（bytesPerRow=8192 ✓ 對齊）
+        try {
+          const px = ctx.getImageData(0, 0, ATLAS.SIZE, ATLAS.HEIGHT);
+          device.queue.writeTexture(
+            { texture: atlasTex }, px.data,
+            { bytesPerRow: ATLAS.SIZE * 4 }, [ATLAS.SIZE, ATLAS.HEIGHT],
+          );
+          atlasStatus += ' +png';
+        } catch (e) {
+          console.error('atlas png upload failed', String(e),
+            JSON.stringify({ canvas: [atlasCanvas.width, atlasCanvas.height],
+              atlas: [ATLAS.SIZE, ATLAS.HEIGHT],
+              tex: [atlasTex.width, atlasTex.height] }));
+          atlasStatus += ' png-err';
+        }
+      }).catch((e: unknown) => {
+        console.error('atlas png decode failed', String(e));
+        atlasStatus += ' png-err';
+      });
     },
   });
 
@@ -829,9 +856,17 @@ async function initWebGPU(): Promise<(() => void) | null> {
     format: 'rgba8unorm',
     usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST | GPUTextureUsage.RENDER_ATTACHMENT,
   });
-  device.queue.copyExternalImageToTexture(
-    { source: atlasCanvas }, { texture: atlasTex }, [ATLAS.SIZE, ATLAS.HEIGHT],
-  );
+  // glyph 上傳：CPU readback 路徑（同 png — copyExternalImageToTexture 對
+  // 大 2D canvas 於實機環境不穩，doc05 E 驗證抓）
+  {
+    const px = atlasCanvas.getContext('2d')!
+      .getImageData(0, 0, ATLAS.SIZE, ATLAS.HEIGHT);
+    device.queue.writeTexture(
+      { texture: atlasTex }, px.data,
+      { bytesPerRow: ATLAS.SIZE * 4 }, [ATLAS.SIZE, ATLAS.HEIGHT],
+    );
+  }
+  console.log('[atlas] glyph upload ok', ATLAS.SIZE, ATLAS.HEIGHT);
 
   // 粒子管線（§8：blend per sequence；逐幀四邊形 + atlas 採樣，doc05 §3）
   // TEX0UV 套用（cpp:3981-4007 角點+offset；atlas 等價 = cell 內 per-pixel
@@ -848,7 +883,7 @@ struct VOut {
 };
 @group(0) @binding(0) var samp : sampler;
 @group(0) @binding(1) var atlas : texture_2d<f32>;
-@group(0) @binding(2) var cam : Cam;
+@group(0) @binding(2) var<uniform> cam : Cam; // 缺 <uniform> → chromium158 拒（實機驗證抓）
 @vertex fn vs(
   @location(0) p : vec3f, @location(1) c : vec4f, @location(2) t : vec2f,
   @location(3) o : vec2f, @location(4) cl : vec4f,
@@ -1214,9 +1249,27 @@ struct VOut {
           usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST
             | GPUTextureUsage.RENDER_ATTACHMENT,
         });
-        device.queue.copyExternalImageToTexture(
-          { source: img }, { texture: tex }, [img.width, img.height],
-        );
+        // CPU 上傳（實機驗證 E：copyExternalImageToTexture 對 canvas/bitmap
+        // 源在 swiftshader headless 靜默 early-return「fails extracting」→ 白貼圖）
+        const cv = new OffscreenCanvas(img.width, img.height);
+        const cx = cv.getContext('2d')!;
+        cx.drawImage(img, 0, 0);
+        const px = cx.getImageData(0, 0, img.width, img.height);
+        const rowB = img.width * 4;
+        const aligned = (rowB + 255) & ~255; // writeTexture 要求 256 對齊
+        if (aligned === rowB) {
+          device.queue.writeTexture(
+            { texture: tex }, px.data, { bytesPerRow: aligned }, [img.width, img.height],
+          );
+        } else {
+          const padded = new Uint8Array(aligned * img.height);
+          for (let y = 0; y < img.height; y++) {
+            padded.set(px.data.subarray(y * rowB, (y + 1) * rowB), y * aligned);
+          }
+          device.queue.writeTexture(
+            { texture: tex }, padded, { bytesPerRow: aligned }, [img.width, img.height],
+          );
+        }
         return mkXMeshBind(tex.createView());
       })();
       xMeshTexBinds.set(png, pr);
@@ -1399,6 +1452,7 @@ struct VOut {
   const playerParam: RenderParam = { ...defaultRenderParam(), color: [1.0, 0.85, 0.2, 1] };
   const dummyParam: RenderParam = { ...defaultRenderParam(), color: [0.9, 0.3, 0.28, 1] };
 
+  let drawN = 0; // 實機驗證：幀診斷（前3幀 postOn/submit）
   return () => {
     const viewProj = lookAtLH(cam.eye, cam.lookAt);
     // Billboard 用（render/billboard.ts）：lookAtLH 回的即 view（flat col-major）
@@ -1470,7 +1524,7 @@ struct VOut {
       const world = evaluateWorld(locals, playerSkin.parents);
       let base = 0;
       for (const m of playerSkin.meshes) {
-        const sm = skinMesh(m, computePalette(m, world));
+        const sm = ksmSkinMesh(m, computePalette(m, world)); // animEval 版（KSM）
         for (let v = 0; v < sm.numVerts; v++) {
           const d = (base + v) * 6;
           playerSkin.combined[d] = sm.verts[v * 6] + player.pos.x;
@@ -1669,7 +1723,7 @@ struct VOut {
         // 雙軌交叉淡入（§3 ChangeAnim、§8 w=t/TransT）
         const blendOn = inst.aniPrevName !== null
           && inst.aniTransElapsed < inst.aniTransDur;
-        const prevAnims = blendOn
+        const prevAnims = blendOn && inst.aniPrevName !== null
           ? asset.animSets.get(inst.aniPrevName) : undefined;
         const blendW = blendOn && prevAnims !== undefined
           ? Math.min(inst.aniTransElapsed / Math.max(inst.aniTransDur, 1e-9), 1)
@@ -1920,6 +1974,7 @@ struct VOut {
     }
 
     device.queue.submit([enc.finish()]);
+    if (drawN++ < 3) console.log('[draw]', drawN, 'postOn=', postOn);
   };
 }
 
@@ -1932,6 +1987,7 @@ window.addEventListener('resize', resize);
 resize();
 
 initWebGPU().then((draw) => {
+  console.log('[init] resolved, draw=', typeof draw);
   let last = performance.now();
   const frame = (now: number) => {
     loop.tick((now - last) / 1000);

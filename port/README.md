@@ -129,8 +129,18 @@
 - linemap GetLandPosition 等價子集（`linemap.ts:101`）。
 
 ### E. 驗證留待
-- **瀏覽器實機渲染驗證**：`npm test` = 純邏輯離線（node --test + WGSL
-  離線閘）；WebGPU 管線僅 vite 預覽目視（沙箱無瀏覽器自動化）。
+- **瀏覽器實機渲染驗證 ✅（2026-12-18 E 選項）**：headless Chromium 158 +
+  swiftshader WebGPU 載入 demo — STATUS 全綠（pt=OK 9009seq/24f、xm=OK
+  3339t、es=OK 2923t、atlas 956 +png、frame 迴圈跑、`__errs:[]`）。
+  修 5 組真機 bug：雙 import skinMesh（frame 崩）、粒子 WGSL 缺
+  `var<uniform>`、gate 不含 main.ts（tsconfig.test include）、main:1677
+  null 縮窄、LINE 管線缺 vertex buffers。atlas/xMesh 上傳改 CPU 路徑
+  （`getImageData → writeTexture`）：`copyExternalImageToTexture` 於
+  swiftshader headless 對大 2D canvas 靜默 early-return（console
+  「fails extracting valid resource」）。
+  **環境限制（非 app bug）**：headless 快照對 WebGPU canvas 恆為零
+  （純紅 clear 測試亦然）→ 目視需真瀏覽器（Arena 預覽）；GPU 管線本身
+  經 `copyTextureToBuffer + mapAsync` readback 驗證可渲染（紅三角 = [255,0,0,255]）。
 
 ## 開發
 
