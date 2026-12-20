@@ -61,8 +61,10 @@ def xorcrc_decrypt(data: bytes, name: str, csize: int) -> bytes:
         crc = ((crc >> 8) & 0xffffffff) ^ ((ulEnc & 0xFFFFFF00) | ulStored)
     return bytes(out)
 
+# Check[Ssum]：本機 173 KOM 用 `Checksum=`；異版（如 1403 data048=550 筆）用
+# `CheckSum=` — 兩格式實證並存，正則須通吃（A 類缺件補齊 recon 2026-12-20 抓）
 FILE_RE = re.compile(
-    r'<File Name="([^"]+)" Size="(\d+)" CompressedSize="(\d+)" Checksum="([^"]*)" FileTime="([^"]*)" Algorithm="(\d+)"')
+    r'<File Name="([^"]+)" Size="(\d+)" CompressedSize="(\d+)" Check[Ss]um="([^"]*)" FileTime="([^"]*)" Algorithm="(\d+)"')
 
 def parse_kom(path):
     data = open(path, 'rb').read()

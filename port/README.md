@@ -63,12 +63,22 @@
 > 以下為各階段**有意留下**的項目：語意已記錄於模組檔頭/文檔，未做不影響
 > 已交付契約。狀態以本次盤點為準。
 
-### A. 資料缺件（非程式問題）
+### A. 資料缺件（非程式問題；全清單+外部源見 `docs/assets/06-missing-assets.md`）
 - **33 真缺件**：1,311 個 .X 引用 = 1,196 xof + 82 KSM + 33 缺（任何本機
   KOM 都沒有；cpp 同開檔失敗）。Part A 普查（`f9e827c`）。
 - **34 檔 KOM 本機未裝**：不在 extract manifest → 懶載入 skip，語意同
-  cpp 開檔失敗（`main.ts:1136`）。
+  cpp 開檔失敗（`main.ts:1323`）。（recon 2026-12-20 定案：即 XMeshPlayer
+  1,298 引用中缺的 **34 個 .X**，173 KOM 全掃 0 可救 —— 詳 §1.1。）
+- **粒子貼圖缺 50**（956/1,006 命中）：6 異擴展名可救（cpp 亦不解析 →
+  維持 skip）、44 全缺 —— 詳 §1.2。
+- **外部源已定位但沙箱封鎖**：`greenjim69420-byte/TikTakT` Release
+  `Helping` = 異版完整 KOM 集（data001-192 + datai001-027，220 資產；
+  manifest = `pftmclub/erusodo-2026` `game_files.txt`）；release 資產
+  下載 302 → `release-assets.githubusercontent.com` SSL 被掐（白名單外）→
+  取件需非沙箱網路。其他源全排查死路（DMCA/僅 source/無缺件）。
 - **bzip .X 已知損壞 1 檔**：1,173 → 1,172 可解（`xfileBin.ts:10`）。
+- 附帶修正：`tools/kom_extract.py` `Check[Ss]um` 正則（異版 KOM 用
+  `CheckSum=`，不修 parse 直接 assert 炸）。
 
 ### B. 渲染留待
 - ~~damageEffect main-mesh~~ **已補接（2026-12-18）**：`xmeshSystem.templetView`

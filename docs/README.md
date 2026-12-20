@@ -12,6 +12,7 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [assets/03-data-inventory.md](assets/03-data-inventory.md) | 66/173 KOM 庫存、**★角色/NPC 戰鬥模型 KOM 地圖**（data033/136/140…）、NPC 動作覆蓋 714/723 | ✅ 持續 |
 | [assets/04-ksm-motion-format.md](assets/04-ksm-motion-format.md) | `Motion_*.x` = KSM v0x200 + KAC v0x100（frame 樹/FVF 0x112/增量 keyframe、compressed=D3DX blob、sidecar .xET、KSM vs D3DX 分布），`tools/ksm_parse.py` 實測 | ✅ |
 | [assets/05-data-table-pipeline.md](assets/05-data-table-pipeline.md) | ★資料表管線：ScriptData 34 檔 xls{,m,x}/mdb 庫存、xls↔lua 1:1 實證（xlrd vs 反編譯）、轉換工具不在 repo 三證據、AnsiToUTF8 header 注入、ServerResource 75+5 區表、localization SQL 管線 | ✅ |
+| [assets/06-missing-assets.md](assets/06-missing-assets.md) | A 類缺件全清單（34 .X / 50 貼圖含 6 異擴展可救 / bzip 損 1）、cpp literal 開檔等價證據、外部源 greenjim69420-byte/TikTakT release Helping（220 資產異版 KOM 集）+ 沙箱 release-assets SSL 封鎖實測、kom_extract `Check[Ss]um` 修正 | ✅ |
 
 工具（repo 內，可重跑）：`tools/kom_extract.py`、`tools/kl_decompile.py`。
 
