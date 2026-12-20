@@ -47,10 +47,10 @@ test('cellRect：粒子 band（⑫=B atlas.json id≥256）+ 未知 id → 白�
   assert.equal(r.v0, ATLAS.BAND_Y / ATLAS.HEIGHT);
   assert.equal(r.u1, 64 / ATLAS.SIZE);
   assert.equal(r.v1, (ATLAS.BAND_Y + 64) / ATLAS.HEIGHT);
-  // GroundShockWave：y=256 → 768..1024
+  // GroundShockWave：band y=256..512 → 畫布 (BAND_Y+256)..(BAND_Y+512)
   const g = cellRect(259);
   assert.equal(g.v0, (ATLAS.BAND_Y + 256) / ATLAS.HEIGHT);
-  assert.equal(g.v1, 1); // 滿底
+  assert.equal(g.v1, (ATLAS.BAND_Y + 512) / ATLAS.HEIGHT);
   // 未知 band id → 白格（不炸）
   assert.deepEqual(cellRect(300), cellRect(0));
   // 字元格不受 band 注入影響

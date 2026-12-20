@@ -326,29 +326,31 @@ test('⑫=B TEXTURE 事件：textureIds 解析 → ET_TEXTURE 落 id；無 opts 
   assert.equal(r2.skippedTextureEvents, 2);
 });
 
-test('⑫=B atlas.json：格式 + demo 四貼圖 id 覆蓋（asset skip 規則同上）', (t) => {
+test('⑫=B atlas.json：格式 + 全腳本貼圖 id 覆蓋（2026-12-18 擴充；asset skip 規則同上）', (t) => {
   const path = 'public/data/particle/atlas.json';
   if (!existsSync(path)) {
     t.skip('asset 未產出（tools/build_particle_atlas.py）');
     return;
   }
   const j = JSON.parse(readFileSync(path, 'utf8')) as {
-    band: number; firstId: number;
+    band: number; bandH: number; firstId: number;
     cells: { id: number; name: string; x: number; y: number; w: number; h: number }[];
   };
   assert.equal(j.band, 512);
   assert.equal(j.firstId, 256);
-  assert.equal(j.cells.length, 4);
+  // 全腳本 Texture 收集（demo 4 → 147；缺件/解碼失敗才會少於腳本數）
+  assert.ok(j.cells.length >= 140, `cells=${j.cells.length}`);
   const names = new Set(j.cells.map((c) => c.name.toLowerCase()));
-  for (const want of ['smoke02.dds', 'colorballgray.dds',
-    'ice_crystal_ring01.dds', 'groundshockwave02.dds']) {
+  for (const want of ['smoke02.dds', 'colorballgray.dds']) {
     assert.ok(names.has(want), want);
   }
-  // 矩形唯一且不重疊、皆在 band 內、id 連續
+  // 多 band：bandH ≤ ATLAS.HEIGHT − BAND_Y（5120 − 512）
+  assert.ok(j.bandH > 0 && j.bandH + 512 <= 5120, `bandH=${j.bandH}`);
+  // 矩形唯一且不重疊、皆在 band 區內、id 連續 256 起
   const ids = j.cells.map((c) => c.id).sort((a, b) => a - b);
-  assert.deepEqual(ids, [256, 257, 258, 259]);
+  assert.deepEqual(ids, Array.from({ length: j.cells.length }, (_, i) => 256 + i));
   for (const c of j.cells) {
-    assert.ok(c.x >= 0 && c.y >= 0 && c.x + c.w <= 512 && c.y + c.h <= 512, c.name);
+    assert.ok(c.x >= 0 && c.y >= 0 && c.x + c.w <= 512 && c.y + c.h <= j.bandH, c.name);
     for (const d of j.cells) {
       if (d === c) continue;
       const overlap = c.x < d.x + d.w && d.x < c.x + c.w

@@ -35,7 +35,7 @@
 | rendering/03 §10 + X2EffectSet.cpp 播放排程（PlayEffectSet → EffectSetInstance 四相幀迴圈 Create/Delete/Update/CameraShake、ESTT_ANIM/CUSTOM 時間門與 coercion、START_WHEN_TRACE_TARGET_DEAD、LIMIT_DISTANCE、powerRate 決議、位置/縮放/旋轉合成 (GetEffectPosition/Scale/Rotation+offset)、DELETE_SHAKE_COUNT 翻轉計數、lifeTime/存活聚合、shake 9 型派發+距離門(640k/IGNORE)、GetZVector；注入 UnitView/EffectSink/CameraSink） | `src/render/effectSetPlayer.ts` | ✅ 真檔 2,923 set 一幀 17,370 spawn 對拍（排程=⑨） |
 | rendering/03 §10.1 特種事件 + runtime 補完（**16 事件全**：EVENT_TYPE_MAP+值分派 9 特類、SCALE 乘/part-final 捕捉、CRASH 閘+事件窗、BLACKHOLE/RESETCRASH 直設、TEXUV XY、STRETCH；**age 死亡** h:337 不再 eventTimer、dirSpeed/blackHoleSpeed 位移、序列 latency/trace gap/seq-velocity 軸旋轉、UseLand 貼地反彈、emitRadius 洞盒；粒子屬性 useLand214/trace64/blackHolePos/mesh/particleType 落值） | `src/render/particle.ts` + `particleScript.ts` | ✅ 331 tests + 真檔 UseLand 序列模擬不穿地 |
 | rendering/03 §10.x DamageEffect + EffectSet demo 接線（⑪-A：lexDamageLua/parse 3,117 defs 先進先贏＋匿名裸表/嵌套表跳過、DamageEffectSystem 迴圈 spawn/TIME/CAMERA/CREATE/DIE 遞迴 depth≤3、GameEffectSink 路由 particle index+stamp/mesh/damage、XMeshSystem 池、TrackingCamera shake 9 型、main.ts ES_DEMO_LIST 四件套輪播+HUD） | `src/render/damageEffect.ts` + `effectSetSink.ts` + `core/camera.ts` | ✅（⑪-A） |
-| rendering/05 §3 粒子貼圖 atlas（⑫-B：KOM→DDS 解 uncompressed/DXT1/DXT5 → 512 band PNG+atlas.json、cellRect id≥256、TEXTURE 事件名→id、atlas 先於粒子腳本 FIFO 載入） | `tools/build_particle_atlas.py` + `src/render/picchar.ts` + `particleScript.ts` | ✅ 四 demo 貼圖（⑫-B） |
+| rendering/05 §3 粒子貼圖 atlas（⑫-B：KOM→DDS/TGA 解碼 → 512 band PNG+atlas.json、cellRect id≥256、TEXTURE 事件名→id、atlas 先於粒子腳本 FIFO 載入；2026-12-18 擴充全腳本 147 貼圖多 band 512×4096、cap128 降採樣） | `tools/build_particle_atlas.py` + `src/render/picchar.ts` + `particleScript.ts` | ✅ 全腳本貼圖（⑫-B+擴充） |
 | rendering/05 字型+PicChar（字元 atlas/打字機/彈跳序列/FontArticle lite） | `src/render/picchar.ts` | ✅ 跳字 demo |
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |
@@ -83,9 +83,11 @@
   （粒子固定 CTT_NORMAL :4884）、粒子卡通無霧（xMesh 路徑本無）。
 - **per-face 多材質子集繪製**（`xfile.ts:33`；EffectInstance 真檔
   1,264 中 0 使用 → 影響面小）。
-- **TEXTURE atlas 部分接線**：name→id 已接（⑫-B，`opts.textureIds`），
-  但 atlas 僅 4 cells（demo 四貼圖）；其餘名 → `unknownTextureNames`
-  計數（`particleScript.ts:545-552`）。
+- ~~TEXTURE atlas 部分接線~~ **已擴充（2026-12-18）**：tool 改自動收集
+  腳本全量 Texture（147 名，含 TGA/DXT3 解碼、>128² box 降採樣、
+  512×4096 多 band shelf）；`ATLAS.HEIGHT` 1024→5120（band 區 4608）；
+  cells id 256..402；仍未知名 → `unknownTextureNames` 計數
+  （`particleScript.ts:545-552`）。
 - ~~TEX0UV render 未套用~~ **已接（2026-12-18）**：fade 三段式（CAPTURE
   捕/lerp/窗尾，cpp:2185-2200）+ quad 頂點帶 off/cell → fs cell 內
   per-pixel 包裹（off=0 零回歸；真檔 84 筆 TEX0UV 整數捲動）。

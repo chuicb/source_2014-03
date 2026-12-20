@@ -671,7 +671,7 @@ async function initWebGPU(): Promise<(() => void) | null> {
     onReady: (rec) => {
       void createImageBitmap(new Blob([rec.data as BlobPart])).then((bm) => {
         const ctx = atlasCanvas.getContext('2d')!;
-        ctx.drawImage(bm, 0, ATLAS.BAND_Y); // band → 畫布下半（512..1024）
+        ctx.drawImage(bm, 0, ATLAS.BAND_Y); // band → 畫布下半（512..5120，多 band）
         device.queue.copyExternalImageToTexture(
           { source: atlasCanvas }, { texture: atlasTex }, [ATLAS.SIZE, ATLAS.HEIGHT],
         );
