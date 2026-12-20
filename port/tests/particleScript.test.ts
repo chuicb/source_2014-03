@@ -326,31 +326,31 @@ test('⑫=B TEXTURE 事件：textureIds 解析 → ET_TEXTURE 落 id；無 opts 
   assert.equal(r2.skippedTextureEvents, 2);
 });
 
-test('⑫=B atlas.json：格式 + 全腳本貼圖 id 覆蓋（2026-12-18 擴充；asset skip 規則同上）', (t) => {
+test('⑫=B atlas.json：格式 + 全24檔貼圖 id 覆蓋（v3 寬畫布；asset skip 規則同上）', (t) => {
   const path = 'public/data/particle/atlas.json';
   if (!existsSync(path)) {
     t.skip('asset 未產出（tools/build_particle_atlas.py）');
     return;
   }
   const j = JSON.parse(readFileSync(path, 'utf8')) as {
-    band: number; bandH: number; firstId: number;
+    w: number; h: number; firstId: number;
     cells: { id: number; name: string; x: number; y: number; w: number; h: number }[];
   };
-  assert.equal(j.band, 512);
+  // v3（2026-12-18 粒子深化）：寬畫布 2048、粒子區 h ≤ 7168（HEIGHT7680−BAND_Y）
+  assert.equal(j.w, 2048);
   assert.equal(j.firstId, 256);
-  // 全腳本 Texture 收集（demo 4 → 147；缺件/解碼失敗才會少於腳本數）
-  assert.ok(j.cells.length >= 140, `cells=${j.cells.length}`);
+  assert.ok(j.h > 0 && j.h <= 7168, `h=${j.h}`);
+  // 全24檔 Texture 收集（1006 名 → 解出956；50 真缺件 KOM 不在）
+  assert.ok(j.cells.length >= 940, `cells=${j.cells.length}`);
   const names = new Set(j.cells.map((c) => c.name.toLowerCase()));
   for (const want of ['smoke02.dds', 'colorballgray.dds']) {
     assert.ok(names.has(want), want);
   }
-  // 多 band：bandH ≤ ATLAS.HEIGHT − BAND_Y（5120 − 512）
-  assert.ok(j.bandH > 0 && j.bandH + 512 <= 5120, `bandH=${j.bandH}`);
-  // 矩形唯一且不重疊、皆在 band 區內、id 連續 256 起
+  // 矩形唯一且不重疊、皆在粒子區內、id 連續 256 起
   const ids = j.cells.map((c) => c.id).sort((a, b) => a - b);
   assert.deepEqual(ids, Array.from({ length: j.cells.length }, (_, i) => 256 + i));
   for (const c of j.cells) {
-    assert.ok(c.x >= 0 && c.y >= 0 && c.x + c.w <= 512 && c.y + c.h <= j.bandH, c.name);
+    assert.ok(c.x >= 0 && c.y >= 0 && c.x + c.w <= j.w && c.y + c.h <= j.h, c.name);
     for (const d of j.cells) {
       if (d === c) continue;
       const overlap = c.x < d.x + d.w && d.x < c.x + c.w
@@ -361,6 +361,38 @@ test('⑫=B atlas.json：格式 + 全腳本貼圖 id 覆蓋（2026-12-18 擴充�
   // atlas.png 存在且為 PNG 魔數
   const png = readFileSync('public/data/particle/atlas.png');
   assert.deepEqual([...png.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+});
+
+// ---------------------------------------------------------------------------
+// 粒子深化：24 檔全載（cpp X2Game.cpp:1579-1625 順序；tools/extract_particle_scripts.py）
+// ---------------------------------------------------------------------------
+
+test('全24檔粒子腳本：解析總數 + 後檔覆蓋合併（粒子深化）', (t) => {
+  const dir = 'public/data/particle';
+  const files = [
+    'GameMajorParticle.txt',
+    ...Array.from({ length: 22 }, (_, i) => `GameMajorParticle${i + 2}.txt`),
+    'GameMinorParticle.txt',
+  ];
+  const present = files.filter((f) => existsSync(join(dir, f)));
+  if (present.length === 0) {
+    t.skip('asset 未產出（tools/extract_particle_scripts.py）');
+    return;
+  }
+  let sum = 0;
+  const merged = new Map<string, SequenceTemplet>();
+  for (const f of present) {
+    const r = parseParticleScript(readFileSync(join(dir, f), 'utf8'));
+    sum += r.sequences.length;
+    for (const s of r.sequences) merged.set(s.name, s); // addTemplet 後檔覆蓋
+  }
+  if (present.length === files.length) {
+    // 獨立 grep 基準（24 檔）：sum 9009；14 個跨檔重名 → 合併 8995
+    assert.equal(sum, 9009);
+    assert.equal(merged.size, 8995);
+  } else {
+    assert.ok(sum > 0, `partial ${present.length}/24`);
+  }
 });
 
 test('D 類 SPHERICAL_EMIT token 解析（cpp:1372-1376/:1420 度→弧度）', () => {

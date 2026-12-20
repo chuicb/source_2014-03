@@ -24,16 +24,18 @@ const seq = (vals: number[]) => {
 
 test('cellRect：字元碼 → atlas cell UV（doc05 §2.1 字元即索引）', () => {
   const white = cellRect(0); // 白格（無字型粒子）
-  assert.deepEqual(white, { u0: 0, v0: 0, u1: 32 / 512, v1: 32 / ATLAS.HEIGHT });
+  assert.deepEqual(white, { u0: 0, v0: 0, u1: 32 / ATLAS.SIZE, v1: 32 / ATLAS.HEIGHT });
   const A = cellRect(65); // col=1, row=4
-  assert.equal(A.u0, 32 / 512);
-  assert.equal(A.v0, (4 * 32) / ATLAS.HEIGHT); // 512×1024：v 除畫布高
-  assert.equal(A.u1, (2 * 32) / 512);
+  assert.equal(A.u0, 32 / ATLAS.SIZE);
+  assert.equal(A.v0, (4 * 32) / ATLAS.HEIGHT); // v 除畫布全高
+  assert.equal(A.u1, (2 * 32) / ATLAS.SIZE);
   assert.equal(A.v1, (5 * 32) / ATLAS.HEIGHT);
   // 負值夾 0；≥256 走 band（未注入 → 白格 cell0）
   assert.deepEqual(cellRect(-5), cellRect(0));
   assert.deepEqual(cellRect(999), cellRect(0));
-  assert.equal(ATLAS.GRID * ATLAS.CELL, ATLAS.SIZE); // 16×32=512 滿版
+  // 字元區 = 左上 16×32 格（v3 畫布 2048 寬 → 字元只佔左 1/4 條）
+  assert.equal(ATLAS.GRID * ATLAS.CELL, 512);
+  assert.ok(ATLAS.GRID * ATLAS.CELL <= ATLAS.SIZE);
 });
 
 test('cellRect：粒子 band（⑫=B atlas.json id≥256）+ 未知 id → 白格', () => {

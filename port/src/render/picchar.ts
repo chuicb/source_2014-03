@@ -29,10 +29,11 @@
 // §3 字元 atlas — cell 索引 = 字元碼（0..255），cell 0 = 白格（無字型粒子用）
 // ---------------------------------------------------------------------------
 
-// 畫布 512×5120：上半 512 字元格 + 下半粒子 band 4608（全貼圖擴充
-// 2026-12-18：147 貼圖多 band；與 tools/build_particle_atlas.py MAX_BAND_H
-// 同步 —— band 溢出時兩處一起調高）
-export const ATLAS = { SIZE: 512, HEIGHT: 5120, CELL: 32, GRID: 16, BAND_Y: 512 } as const;
+// 畫布 2048×7680（v3 2026-12-18 全24檔）：左上 512×512 字元格（GRID16×
+// CELL32，u 分母=SIZE → 字元只佔左 1/4 條）+ 下半粒子區 2048×7168
+//（BAND_Y=512 起；956 cells cap128）。與 tools/build_particle_atlas.py
+// WIDTH/MAX_REGION_H 同步 —— 溢出時 assert 並兩處一起調高（GPU 上限8192）。
+export const ATLAS = { SIZE: 2048, HEIGHT: 7680, CELL: 32, GRID: 16, BAND_Y: 512 } as const;
 
 /** 粒子貼圖 band cell（⑫=B atlas.json；座標在 band 內，y 向下 → 畫面 BAND_Y+y） */
 export interface ParticleCell {
@@ -71,7 +72,7 @@ export function cellRect(code: number): { u0: number; v0: number; u1: number; v1
   const col = c % ATLAS.GRID;
   const row = (c / ATLAS.GRID) | 0;
   const su = ATLAS.CELL / ATLAS.SIZE;
-  const sv = ATLAS.CELL / ATLAS.HEIGHT; // 畫布 512×5120：字元格只佔上半
+  const sv = ATLAS.CELL / ATLAS.HEIGHT; // 字元格只佔畫布左上（v 分母=全高）
   return { u0: col * su, v0: row * sv, u1: (col + 1) * su, v1: (row + 1) * sv };
 }
 

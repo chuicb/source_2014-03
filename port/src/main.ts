@@ -650,7 +650,8 @@ async function initWebGPU(): Promise<(() => void) | null> {
     },
   });
 
-  // ⑫=B 粒子貼圖 atlas（band512 + 名→id 表；須早於粒子腳本 → 同優先 FIFO）
+  // ⑫=B 粒子貼圖 atlas（v3 寬畫布2048×5936 全24檔956格 + 名→id 表；
+  // 須早於粒子腳本 → 同優先 FIFO）
   loadQueue.open('data/particle/atlas.json', EPriority.PRIORITY_HIGH, {
     onReady: (rec) => {
       try {
@@ -671,7 +672,7 @@ async function initWebGPU(): Promise<(() => void) | null> {
     onReady: (rec) => {
       void createImageBitmap(new Blob([rec.data as BlobPart])).then((bm) => {
         const ctx = atlasCanvas.getContext('2d')!;
-        ctx.drawImage(bm, 0, ATLAS.BAND_Y); // band → 畫布下半（512..5120，多 band）
+        ctx.drawImage(bm, 0, ATLAS.BAND_Y); // 粒子區 → 畫布下半（BAND_Y 起，全寬）
         device.queue.copyExternalImageToTexture(
           { source: atlasCanvas }, { texture: atlasTex }, [ATLAS.SIZE, ATLAS.HEIGHT],
         );
@@ -680,18 +681,33 @@ async function initWebGPU(): Promise<(() => void) | null> {
     },
   });
 
-  // 真粒子腳本（rendering/03 §2 token-stream；data036 → GameMajorParticle.txt）
-  loadQueue.open('data/particle/GameMajorParticle.txt', EPriority.PRIORITY_HIGH, {
-    onReady: (rec) => {
-      try {
-        const parsed = parseParticleScript(decode(rec), { textureIds: particleTexIds });
-        for (const sq of parsed.sequences) particles.addTemplet(sq); // ⑪ 真序列入池
-        ptStatus = `OK ${parsed.sequences.length}seq`;
-      } catch {
-        ptStatus = 'parse-err';
-      }
-    },
-  });
+  // 真粒子腳本（rendering/03 §2 token-stream；data036 → 24 檔全載）：
+  // cpp X2Game.cpp:1579-1625 順序 GameMajorParticle→2..23→GameMinor
+  //（_INT 在 INT_RESOURCE_DEVIDE、UI*.txt 屬 UI 系統 → 不載）；
+  // addTemplet = Map 後檔覆蓋先檔（cpp AddTempletSequence :1230-1241
+  // 刪舊插新同語意）；tools/extract_particle_scripts.py 產出本機檔。
+  const PARTICLE_SCRIPTS = [
+    'GameMajorParticle.txt',
+    ...Array.from({ length: 22 }, (_, i) => `GameMajorParticle${i + 2}.txt`),
+    'GameMinorParticle.txt',
+  ];
+  let ptLoaded = 0;
+  let ptSeqs = 0;
+  for (const file of PARTICLE_SCRIPTS) {
+    loadQueue.open(`data/particle/${file}`, EPriority.PRIORITY_HIGH, {
+      onReady: (rec) => {
+        try {
+          const parsed = parseParticleScript(decode(rec), { textureIds: particleTexIds });
+          for (const sq of parsed.sequences) particles.addTemplet(sq); // 真序列入池
+          ptLoaded += 1;
+          ptSeqs += parsed.sequences.length;
+          ptStatus = `OK ${ptSeqs}seq/${ptLoaded}f`;
+        } catch {
+          ptStatus = `parse-err(${file})`;
+        }
+      },
+    });
+  }
 
   // 真 XMeshPlayer 腳本（rendering/03 §7 姊妹系統；data036 → GameMajorXMeshPlayer.txt）
   loadQueue.open('data/xmesh/GameMajorXMeshPlayer.txt', EPriority.PRIORITY_HIGH, {
@@ -793,7 +809,7 @@ async function initWebGPU(): Promise<(() => void) | null> {
   // 字元 atlas（doc05 §3：預烘焙字型 atlas；cell0=白 → 純色粒子不變）
   const atlasCanvas = document.createElement('canvas');
   atlasCanvas.width = ATLAS.SIZE;
-  atlasCanvas.height = ATLAS.HEIGHT; // 上半字元格 + 下半粒子 band（⑫=B）
+  atlasCanvas.height = ATLAS.HEIGHT; // 左上字元格 + 下半粒子區（v3 2048×7680）
   {
     const ctx = atlasCanvas.getContext('2d')!;
     ctx.fillStyle = '#fff';
@@ -1077,8 +1093,8 @@ struct VOut {
     };
   };
   const xMeshSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
-  /** ⑯ UBO：mvp16+model16+color4+light4+emissive4+specular4+eye4 = 208B */
-  const xMeshUBO = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  /** ⑯ UBO：mvp16+model16+color4+light4+emissive4+specular4+eye4+texOffset8 = 224B */
+  const xMeshUBO = device.createBuffer({ size: 224, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST }); // 208B + texOffset8 → 224
   xMeshCartoonBind = device.createBindGroup({
     layout: xMeshCartoonBGL,
     entries: [
@@ -1553,6 +1569,9 @@ struct VOut {
         blendW = 0,
         /** X_MESH 卡通描邊（xMeshCartoonPlan；null = 標準管線） */
         cartoon: XMeshCartoonDraw | null = null,
+        /** PT_MESH/PT_SKINMESH TEX0UV 位移（粒子 texUV0；0=直通；cpp
+         *  renderParam.texOffsetStage0 → g_TexOffSet01 → fs uv+offset） */
+        texOffset: readonly [number, number] = [0, 0],
       ): void => {
         for (const node of nodes) {
           const anim = node.name && anims ? anims.find((a) => a.frame === node.name) : undefined;
@@ -1572,7 +1591,7 @@ struct VOut {
             const skinned = bones !== null && node.mesh.skins.length > 0
               ? skinMesh(node.mesh, bones, world)
               : null;
-            const u = new Float32Array(52); // 208B
+            const u = new Float32Array(56); // 224B（+texOffset@52）
             if (skinned !== null) {
               u.set(viewProj, 0); // 頂點已含 instance+骨階層
               u.set(IDENT, 16); // model = I（法線已蒙皮）
@@ -1600,6 +1619,7 @@ struct VOut {
               mat?.power ?? 0,
             ], 44);
             u.set([cam.eye[0], cam.eye[1], cam.eye[2], 0], 48);
+            u.set([texOffset[0], texOffset[1]], 52); // TEX0UV（卡通未用→0）
             if (cartoon !== null) {
               u[43] = cartoon.outlineWidth; // emissive.w = 描邊寬（vsOutline）
               u.set(cartoon.outlineColor, 44); // specular.rgb = 描邊色（fsEdgeX）
@@ -1621,7 +1641,7 @@ struct VOut {
             }
           }
           drawTree(asset, node.children, world, anims, tick, color, pipe,
-            bones, prevAnims, prevTick, blendW, cartoon);
+            bones, prevAnims, prevTick, blendW, cartoon, texOffset);
         }
       };
       // XMesh 實例繪製（XMeshSystem 池與 damageEffect main-mesh 共用；
@@ -1737,7 +1757,8 @@ struct VOut {
                 : null;
               drawTree(asset, asset.roots, mi, undefined, 0, pt.color, pipe, bones,
                 undefined, 0, 0,
-                plan !== null ? { ...plan, bind: xMeshCartoonBind! } : null);
+                plan !== null ? { ...plan, bind: xMeshCartoonBind! } : null,
+                pt.texUV0); // PT_MESH TEX0UV（粒子深化；卡通 cel 未取樣→無視）
             }
           }
         }

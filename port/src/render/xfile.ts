@@ -666,7 +666,10 @@ export function quatFromYawPitchRoll(
 
 // ---------------------------------------------------------------- ⑯ shader
 /** XMesh mesh WGSL（⑯：半 Lambert + Blinn-Phong + emissive；法線 null → fullbright。
- *  UBO 208B = mvp16+model16+color4+light4+emissive4+specular4+eye4；見 main.ts pack） */
+ *  UBO 224B = mvp16+model16+color4+light4+emissive4+specular4+eye4+texOffset8；
+ *  見 main.ts pack。texOffset = PT_MESH/PT_SKINMESH TEX0UV（粒子深化：cpp
+ *  OnFrameRenderMesh_Draw renderParam.texOffsetStage0 → KTDGXRenderer
+ *  g_TexOffSet01 → shader uv+offset；cpp:4811/:4900；0 = 直通零回歸） */
 export const X_MESH_WGSL = `
 struct U {
   mvp : mat4x4f,      // 0
@@ -676,6 +679,7 @@ struct U {
   emissive : vec4f,   // 160
   specular : vec4f,   // 176（rgb + w=power）
   eye : vec4f,        // 192
+  texOffset : vec2f,  // 208（TEX0UV 位移；16B 對齊 → struct 224）
 };
 @group(0) @binding(0) var<uniform> u : U;
 @group(0) @binding(1) var tex : texture_2d<f32>;
@@ -695,7 +699,7 @@ struct VOut {
   return o;
 }
 @fragment fn fs(i : VOut) -> @location(0) vec4f {
-  let base = textureSample(tex, smp, i.uv).rgb * u.color.rgb;
+  let base = textureSample(tex, smp, i.uv + u.texOffset).rgb * u.color.rgb;
   let nl = length(i.nor);
   var rgb : vec3f;
   if (nl < 1e-5) {

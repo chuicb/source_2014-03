@@ -59,7 +59,7 @@ test('main.ts WGSL（LINE_WGSL + 批次著色）：語法可解析', () => {
   }
 });
 
-test('X_MESH_CARTOON_WGSL：語法 + entry + U 208B 對位 X_MESH_WGSL', () => {
+test('X_MESH_CARTOON_WGSL：語法 + entry + U 224B 對位 X_MESH_WGSL', () => {
   const r = new WgslReflect(X_MESH_CARTOON_WGSL);
   assert.deepEqual(r.entry.vertex.map((e) => e.name), ['vs', 'vsOutline']);
   assert.deepEqual(r.entry.fragment.map((e) => e.name).sort(), ['fsCartoonX', 'fsEdgeX']);
@@ -67,12 +67,14 @@ test('X_MESH_CARTOON_WGSL：語法 + entry + U 208B 對位 X_MESH_WGSL', () => {
   assert.ok(u, 'struct U 存在');
   const want: Record<string, number> = {
     mvp: 0, model: 64, color: 128, light: 144, emissive: 160, specular: 176, eye: 192,
+    texOffset: 208, // 粒子深化：PT_MESH TEX0UV 對位（卡通未用）
   };
   const got: Record<string, number> = {};
   for (const m of u.members) got[m.name] = m.offset;
   assert.deepEqual(got, want);
   const last = u.members[u.members.length - 1];
-  assert.equal(last.offset + last.size, 208); // xMeshUBO 同尺寸
+  // 末欄 texOffset(208)+vec2(8)=216 → uniform 對齊16 → 224 = xMeshUBO
+  assert.equal(Math.ceil((last.offset + last.size) / 16) * 16, 224);
   // 綁定：0=uniform 1=ramp 2=sampler（cartoon 模式經 xMeshCartoonBind）
   assert.equal(r.uniforms.length, 1);
   assert.equal(r.textures.length, 1);

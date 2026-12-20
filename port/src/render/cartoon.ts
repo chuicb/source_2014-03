@@ -157,6 +157,7 @@ struct U {
   emissive : vec4f,   // 160（rgb 同原義；**w = 描邊寬**）
   specular : vec4f,   // 176（**rgb = 描邊色**；w 未用）
   eye : vec4f,        // 192（未用，保留佈局對位）
+  texOffset : vec2f,  // 208（對位 X_MESH_WGSL；卡通 cel 無材質取樣 → 未用）
 };
 @group(0) @binding(0) var<uniform> u : U;
 @group(0) @binding(1) var rampTex : texture_2d<f32>;

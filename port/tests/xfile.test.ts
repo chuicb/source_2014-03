@@ -251,9 +251,19 @@ test('X_MESH_WGSL 可反射 + 光照/blend 要件（⑯ offline 閘）', () => {
   assert.match(X_MESH_WGSL, /pow\(max\(dot\(n, h\), 0\.0\), max\(u\.specular\.w, 1\.0\)\)/);
   assert.match(X_MESH_WGSL, /u\.emissive\.rgb/);
   assert.match(X_MESH_WGSL, /nl < 1e-5/);
-  // UBO 欄位序 = main.ts pack（mvp/model/color/light/emissive/specular/eye）
+  // UBO 欄位序 = main.ts pack（mvp/model/color/light/emissive/specular/eye/texOffset）
   assert.match(X_MESH_WGSL, /mvp : mat4x4f,/);
   assert.match(X_MESH_WGSL, /model : mat4x4f,/);
+  // 粒子深化：PT_MESH TEX0UV —— fs uv + texOffset（cpp g_TexOffSet01 對位；
+  // 0=直通；struct 末欄208 → 對齊16 = 224 = xMeshUBO）
+  assert.match(X_MESH_WGSL, /texOffset : vec2f,/);
+  assert.match(X_MESH_WGSL, /textureSample\(tex, smp, i\.uv \+ u\.texOffset\)/);
+  const u = r.structs.find((s) => s.name === 'U');
+  assert.ok(u, 'struct U 存在');
+  const last = u.members[u.members.length - 1];
+  assert.equal(last.name, 'texOffset');
+  assert.equal(last.offset, 208);
+  assert.equal(Math.ceil((last.offset + last.size) / 16) * 16, 224);
 });
 
 test('quatFromYawPitchRoll：與 rotYawPitchRoll 同式（M=Ry·Rx·Rz，D 類）', () => {
