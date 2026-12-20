@@ -23,5 +23,11 @@ declare module 'wgsl_reflect/wgsl_reflect.module.js' {
       compute: WgslEntryPoint[];
     };
     structs: WgslStruct[];
+    /** var<uniform>…（本專案僅用 length/name） */
+    uniforms: { name: string }[];
+    /** texture_*… */
+    textures: { name: string }[];
+    /** sampler… */
+    samplers: { name: string }[];
   }
 }

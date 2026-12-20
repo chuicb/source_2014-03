@@ -67,7 +67,7 @@
 - **33 真缺件**：1,311 個 .X 引用 = 1,196 xof + 82 KSM + 33 缺（任何本機
   KOM 都沒有；cpp 同開檔失敗）。Part A 普查（`f9e827c`）。
 - **34 檔 KOM 本機未裝**：不在 extract manifest → 懶載入 skip，語意同
-  cpp 開檔失敗（`main.ts:1040`）。
+  cpp 開檔失敗（`main.ts:1136`）。
 - **bzip .X 已知損壞 1 檔**：1,173 → 1,172 可解（`xfileBin.ts:10`）。
 
 ### B. 渲染留待
@@ -75,8 +75,12 @@
   共用模板 + `damageSystem.setDurationProvider` 同 closure + main
   `drawXMeshInst` 共用繪製（scale = effect × mesh.size；見
   `damageEffect.ts` 檔頭「補接」段與測試）。
-- **RT_CARTOON 描邊粒子**：MeshRenderType RT_* 粒子走標準管線
-  （`main.ts:1549`）。
+- ~~RT_CARTOON 描邊粒子~~ **已接（2026-12-18）**：粒子 `meshRenderType`
+  存值（四型，預設 RT_REAL_COLOR）+ XMesh templet `renderType` 同路 →
+  `xMeshCartoonPlan`（variantFor 決策）→ `X_MESH_CARTOON_WGSL` cel +
+  反面外殼雙 pass（描邊寬 = cpp:4888 距離規則；COLOR_EDGE 彩邊）。
+  **仍未接**：LIGHT_FLOW / ADD_*（資料 0 實例）→ 標準管線、CTT_RED ramp
+  （粒子固定 CTT_NORMAL :4884）、粒子卡通無霧（xMesh 路徑本無）。
 - **per-face 多材質子集繪製**（`xfile.ts:33`；EffectInstance 真檔
   1,264 中 0 使用 → 影響面小）。
 - **TEXTURE atlas 部分接線**：name→id 已接（⑫-B，`opts.textureIds`），

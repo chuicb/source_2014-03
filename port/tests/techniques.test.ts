@@ -88,3 +88,27 @@ describe('techniques：19 technique 變體表', () => {
     assert.throws(() => variantFor(99));
   });
 });
+
+describe('xMeshCartoonPlan 契約（RT_CARTOON* 描邊接線）', () => {
+  it('粒子 MeshRenderType 四值 → shading/outline 映射', () => {
+    // main.xMeshCartoonPlan 的決策核心（shading!=='cartoon' || additive →
+    // 標準管線）——四粒子值在此表的行為釘死
+    const real = variantFor(RT.RT_REAL_COLOR);
+    assert.equal(real.shading, 'real'); // → 標準 xMesh 管線（貼圖路徑）
+    const cart = variantFor(RT.RT_CARTOON);
+    assert.equal(cart.shading, 'cartoon');
+    assert.equal(cart.outlinePass, false); // cel 單 pass（無外框）
+    const black = variantFor(RT.RT_CARTOON_BLACK_EDGE);
+    assert.equal(black.shading, 'cartoon');
+    assert.equal(black.outlinePass, true); // cel + 反面外殼
+    assert.equal(black.edgeOnly, false);
+    const color = variantFor(RT.RT_CARTOON_COLOR_EDGE);
+    assert.equal(color.outlinePass, true);
+    // XMesh templet 額外值：FADE→real（plan null → 標準）、
+    // BLACK_EDGE→edgeOnly 單 pass 外框（plan 支援，cel 跳過）
+    assert.equal(variantFor(RT.RT_CARTOON_FADE).shading, 'real');
+    const edge = variantFor(RT.RT_BLACK_EDGE);
+    assert.equal(edge.edgeOnly, true);
+    assert.equal(edge.pipeline, 'outline');
+  });
+});

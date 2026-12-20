@@ -765,8 +765,16 @@ export function parseParticleScript(
                 || v.value === 'BT_Z' || v.value === 'BT_ALL') {
                 templet.billBoardType = v.value;
               }
+            } else if (t.type === 'SeqMeshRenderTypeProp') {
+              // MeshRenderType：四值存值（ProcessMeshRenderType cpp:6240-6265
+              // 非法 throw；預設 RT_REAL_COLOR = :2727）→ PT_MESH 卡通描邊
+              if (v.value === 'RT_REAL_COLOR' || v.value === 'RT_CARTOON'
+                || v.value === 'RT_CARTOON_BLACK_EDGE'
+                || v.value === 'RT_CARTOON_COLOR_EDGE') {
+                templet.meshRenderType = v.value;
+              }
             }
-            // CullMode/MeshRenderType → 純驗證
+            // CullMode → 純驗證
             break;
           }
         }

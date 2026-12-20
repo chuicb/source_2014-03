@@ -136,6 +136,71 @@ fn applyFog(c : vec4f, f : f32) -> vec4f {
 `;
 
 // ---------------------------------------------------------------------------
+// X_MESH 卡通變體（RT_CARTOON* 粒子 MeshRenderType / XMesh templet
+// RenderType → 描邊；port/README 留待補接）—— UBO 佈局 = X_MESH_WGSL
+// 208B（mvp/model/color/light/emissive/specular/eye），綁定 0=UBO
+// 1=ramp 2=sampler（粒子 mesh cpp 固定 CTT_NORMAL :4884）。
+// **UBO 約定（cartoon 模式）**：mvp=viewProj、model=世界（非蒙皮）/
+// I（蒙皮頂點已世界）→ vs 端 viewProj×model 合成；vsOutline 沿世界法線
+// 膨脹（寬 = emissive.w，cpp :4888-4891 距離規則餵入）；fsEdge 描邊色
+// = specular.rgb（BLACK_EDGE 黑 / COLOR_EDGE = 粒子色）。
+// 未接（資料 0 實例/另案）：LIGHT_FLOW → 標準管線、ADD_* → 標準管線、
+// 霧（xMesh 路徑本無）、mesh 貼圖 × ramp 乘算（粒子色直出，同單位卡通）。
+// ---------------------------------------------------------------------------
+
+export const X_MESH_CARTOON_WGSL = /* wgsl */ `
+struct U {
+  mvp : mat4x4f,      // 0（cartoon 模式 = viewProj）
+  model : mat4x4f,    // 64（世界；蒙皮 = I）
+  color : vec4f,      // 128（instColor × material.diffuse）
+  light : vec4f,      // 144（xyz=光向，w=ambient——ramp 路徑未用）
+  emissive : vec4f,   // 160（rgb 同原義；**w = 描邊寬**）
+  specular : vec4f,   // 176（**rgb = 描邊色**；w 未用）
+  eye : vec4f,        // 192（未用，保留佈局對位）
+};
+@group(0) @binding(0) var<uniform> u : U;
+@group(0) @binding(1) var rampTex : texture_2d<f32>;
+@group(0) @binding(2) var rampSmp : sampler;
+struct VOut {
+  @builtin(position) pos : vec4f,
+  @location(0) nor : vec3f,
+  @location(1) wpos : vec3f,
+};
+@vertex fn vs(@location(0) p : vec3f, @location(1) n : vec3f) -> VOut {
+  var o : VOut;
+  let wp = (u.model * vec4f(p, 1.0)).xyz;
+  o.pos = u.mvp * vec4f(wp, 1.0);
+  o.nor = (u.model * vec4f(n, 0.0)).xyz;
+  o.wpos = wp;
+  return o;
+}
+// p1 外框：沿世界法線膨脹（VertCartoon fx:120；寬 = emissive.w）
+@vertex fn vsOutline(@location(0) p : vec3f, @location(1) n : vec3f) -> VOut {
+  var o : VOut;
+  let wp = (u.model * vec4f(p, 1.0)).xyz;
+  let wn = (u.model * vec4f(n, 0.0)).xyz;
+  let nl = length(wn);
+  var dir = vec3f(0.0, 1.0, 0.0);
+  if (nl > 1e-5) { dir = wn / nl; }
+  let expanded = wp + dir * u.emissive.w;
+  o.pos = u.mvp * vec4f(expanded, 1.0);
+  o.nor = wn;
+  o.wpos = expanded;
+  return o;
+}
+// 卡通：N·L → ramp 查表 × 粒子色（CTT_NORMAL；同 fsCartoon 無霧版）
+@fragment fn fsCartoonX(i : VOut) -> @location(0) vec4f {
+  let nl = clamp(dot(normalize(i.nor), normalize(u.light.xyz)), 0.0, 1.0);
+  let rampC = textureSample(rampTex, rampSmp, vec2f(nl, 0.5));
+  return vec4f(rampC.rgb * u.color.rgb, u.color.a);
+}
+// 外框色：specular.rgb 儲存（BLACK_EDGE 黑 / COLOR_EDGE 粒子色）
+@fragment fn fsEdgeX(i : VOut) -> @location(0) vec4f {
+  return vec4f(u.specular.rgb, u.color.a);
+}
+`;
+
+// ---------------------------------------------------------------------------
 // ramp 貼圖（CartoonNormal.bmp 等價：4 階木刻；10 型程序近似 —— header 偏離點）
 // ---------------------------------------------------------------------------
 

@@ -16,8 +16,12 @@ import { loadSkillTempletsFromLua } from './progress/skillData.js';
 import { Dummy } from './game/dummy.js';
 import {
   buildCartoonPipelines, packCartoonUniform, boxMesh, CARTOON_UNIFORM_SIZE,
+  X_MESH_CARTOON_WGSL, buildCelRampTexture,
 } from './render/cartoon.js';
-import { defaultRenderParam, CTT, RT, TECHNIQUE_NAMES, type RenderParam, type RenderType } from './render/renderTypes.js';
+import {
+  defaultRenderParam, CTT, RT, TECHNIQUE_NAMES, CARTOON_OUTLINE_WIDTH,
+  type RenderParam, type RenderType,
+} from './render/renderTypes.js';
 import { variantFor } from './render/techniques.js';
 import { parseKsm, meshIndices, type KsmFile, type KsmMeshContainer } from './anim/ksm.js';
 import {
@@ -958,9 +962,101 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     }
     return pipe;
   };
+  // ── X_MESH 卡通變體（RT_CARTOON* 描邊；cartoon.ts X_MESH_CARTOON_WGSL）
+  //    UBO 約定：mvp=viewProj、model=世界（見 WGSL 檔頭）；ramp=CTT_NORMAL
+  //    （粒子 cpp:4884 固定；XMesh templet cartoonTexType demo 僅 CTT_NORMAL/
+  //    CTT_RED —— RED 留待，0 實例外的值走 NORMAL）。──
+  const xMeshCartoonModule = device.createShaderModule({ code: X_MESH_CARTOON_WGSL });
+  const xMeshCartoonBGL = device.createBindGroupLayout({
+    entries: [
+      { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+      { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'float' } },
+      { binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: { type: 'filtering' } },
+    ],
+  });
+  const xMeshCartoonPipes = new Map<'cel' | 'outline', GPURenderPipeline>();
+  const xMeshCartoonPipe = (kind: 'cel' | 'outline'): GPURenderPipeline => {
+    let p = xMeshCartoonPipes.get(kind);
+    if (!p) {
+      p = device.createRenderPipeline({
+        layout: device.createPipelineLayout({ bindGroupLayouts: [xMeshCartoonBGL] }),
+        vertex: {
+          module: xMeshCartoonModule,
+          entryPoint: kind === 'cel' ? 'vs' : 'vsOutline',
+          buffers: [{
+            arrayStride: 32, // pos3 + normal3 + uv2（uv 不讀）
+            attributes: [
+              { shaderLocation: 0, offset: 0, format: 'float32x3' },
+              { shaderLocation: 1, offset: 12, format: 'float32x3' },
+            ],
+          }],
+        },
+        fragment: {
+          module: xMeshCartoonModule,
+          entryPoint: kind === 'cel' ? 'fsCartoonX' : 'fsEdgeX',
+          targets: [{
+            format,
+            blend: {
+              color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+              alpha: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+            },
+          }],
+        },
+        primitive: {
+          topology: 'triangle-list',
+          cullMode: kind === 'cel' ? 'none' : 'front', // outline = 反面外殼
+        },
+        depthStencil: { format: 'depth24plus', depthWriteEnabled: true, depthCompare: 'less' },
+      });
+      xMeshCartoonPipes.set(kind, p);
+    }
+    return p;
+  };
+  // 綁定：xMeshUBO + ramp(CTT_NORMAL) + sampler（粒子 mesh 固定 CTT_NORMAL）
+  // —— xMeshUBO 於下方宣告後建立（TDZ）
+  let xMeshCartoonBind: GPUBindGroup | null = null;
+  /** RT 名 → 卡通描邊繪製計畫（null → 標準 xMesh 管線）。
+   *  語意：variantFor（techniques 19 變體表）shading=cartoon 才走本管線；
+   *  REAL/FADE（資料共8+實例）/LIGHT_FLOW/ADD_* → 標準（檔頭未接清單）。
+   *  描邊寬 = cpp :4888-4891（距離>700 → dist/1000，否則預設 1.2）。 */
+  const xMeshCartoonPlan = (
+    rtName: string,
+    color: readonly [number, number, number, number],
+    pos: readonly [number, number, number],
+  ): {
+    cel: GPURenderPipeline; outline: GPURenderPipeline | null;
+    edgeOnly: boolean;
+    outlineColor: [number, number, number, number];
+    outlineWidth: number;
+  } | null => {
+    const rt = (RT as Record<string, number | undefined>)[rtName];
+    if (rt === undefined) return null;
+    const variant = variantFor(rt);
+    // cartoon 染色（cel/雙 pass）或 edgeOnly 單 pass 外框才走本管線；
+    // REAL/FADE/FLOW/ADD_* → 標準（檔頭未接清單）
+    if (variant.additive) return null;
+    if (variant.shading !== 'cartoon' && !variant.edgeOnly) return null;
+    const d = Math.hypot(pos[0] - cam.eye[0], pos[1] - cam.eye[1], pos[2] - cam.eye[2]);
+    return {
+      cel: xMeshCartoonPipe('cel'),
+      outline: variant.outlinePass || variant.edgeOnly ? xMeshCartoonPipe('outline') : null,
+      edgeOnly: variant.edgeOnly,
+      outlineColor: rtName === 'RT_CARTOON_COLOR_EDGE' || rtName === 'RT_COLOR_EDGE'
+        ? [color[0], color[1], color[2], color[3]] : [0, 0, 0, 1],
+      outlineWidth: d > 700 ? d / 1000 : CARTOON_OUTLINE_WIDTH,
+    };
+  };
   const xMeshSampler = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
   /** ⑯ UBO：mvp16+model16+color4+light4+emissive4+specular4+eye4 = 208B */
   const xMeshUBO = device.createBuffer({ size: 208, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  xMeshCartoonBind = device.createBindGroup({
+    layout: xMeshCartoonBGL,
+    entries: [
+      { binding: 0, resource: { buffer: xMeshUBO } },
+      { binding: 1, resource: buildCelRampTexture(device, CTT.CTT_NORMAL).createView() },
+      { binding: 2, resource: device.createSampler({ magFilter: 'linear', minFilter: 'linear' }) },
+    ],
+  });
   // ⑯ 光照：卡通同向 lightPos [0.5,1,-0.3]（renderTypes.ts:115 預設）+ 環境光 0.4
   const _ml = Math.hypot(0.5, 1, -0.3);
   const MESH_LIGHT: [number, number, number, number] = [0.5 / _ml, 1 / _ml, -0.3 / _ml, 0.4];
@@ -1405,6 +1501,15 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
     //    M = instance(T·S) × outer(anim TRS|bind) × inner(FTM)，見 xfile.ts 檔頭）
     //    D 類：drawTree 提升作用域 —— 粒子 PT_MESH 分支（③）亦共用）
     const IDENT = mat4Identity();
+    /** X_MESH 卡通描邊繪製（xMeshCartoonPlan + bind 合成；drawTree 消費） */
+    interface XMeshCartoonDraw {
+      cel: GPURenderPipeline;
+      outline: GPURenderPipeline | null;
+      edgeOnly: boolean;
+      outlineColor: [number, number, number, number];
+      outlineWidth: number;
+      bind: GPUBindGroup;
+    }
     const drawTree = (
         asset: XMeshAsset, nodes: readonly XFrameNode[], parent: Mat4,
         anims: XAnimation[] | undefined, tick: number,
@@ -1416,6 +1521,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         prevAnims: XAnimation[] | undefined = undefined,
         prevTick = 0,
         blendW = 0,
+        /** X_MESH 卡通描邊（xMeshCartoonPlan；null = 標準管線） */
+        cartoon: XMeshCartoonDraw | null = null,
       ): void => {
         for (const node of nodes) {
           const anim = node.name && anims ? anims.find((a) => a.frame === node.name) : undefined;
@@ -1439,6 +1546,11 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
             if (skinned !== null) {
               u.set(viewProj, 0); // 頂點已含 instance+骨階層
               u.set(IDENT, 16); // model = I（法線已蒙皮）
+            } else if (cartoon !== null) {
+              // cartoon 約定（X_MESH_CARTOON_WGSL 檔頭）：mvp=viewProj、
+              // model=世界 → vs 端合成（蒙皮分支已涵蓋頂點世界情形）
+              u.set(viewProj, 0);
+              u.set(world, 16);
             } else {
               u.set(mat4Mul(viewProj, world), 0);
               u.set(world, 16);
@@ -1458,17 +1570,28 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
               mat?.power ?? 0,
             ], 44);
             u.set([cam.eye[0], cam.eye[1], cam.eye[2], 0], 48);
+            if (cartoon !== null) {
+              u[43] = cartoon.outlineWidth; // emissive.w = 描邊寬（vsOutline）
+              u.set(cartoon.outlineColor, 44); // specular.rgb = 描邊色（fsEdgeX）
+            }
             device.queue.writeBuffer(xMeshUBO, 0, u);
-            pass.setPipeline(pipe);
-            pass.setBindGroup(0, asset.bind);
             pass.setVertexBuffer(0, skinned !== null
               ? skinScratch(node.mesh, skinned.positions, skinned.normals)
               : g.vbo);
             pass.setIndexBuffer(g.ibo, 'uint32');
+            pass.setBindGroup(0, cartoon !== null ? cartoon.bind : asset.bind);
+            // edgeOnly（RT_BLACK_EDGE/COLOR_EDGE）→ 單 pass 外框；否則 cel 主 pass
+            pass.setPipeline(cartoon !== null && cartoon.edgeOnly && cartoon.outline !== null
+              ? cartoon.outline : pipe);
             pass.drawIndexed(g.count);
+            // p1 反面外殼（techniques outlinePass；cel 後同綁定重畫）
+            if (cartoon !== null && cartoon.outline !== null && !cartoon.edgeOnly) {
+              pass.setPipeline(cartoon.outline);
+              pass.drawIndexed(g.count);
+            }
           }
           drawTree(asset, node.children, world, anims, tick, color, pipe,
-            bones, prevAnims, prevTick, blendW);
+            bones, prevAnims, prevTick, blendW, cartoon);
         }
       };
       // XMesh 實例繪製（XMeshSystem 池與 damageEffect main-mesh 共用；
@@ -1519,14 +1642,18 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
           td.billBoardType as BillboardType,
           view,
         );
-        const pipe = xMeshPipeFor(td.srcBlend, td.destBlend); // ⑯-C blend 變體
+        // RT_* 卡通描邊（templet RenderType；null → ⑯-C blend 標準變體）
+        const plan = xMeshCartoonPlan(td.renderType, inst.color, inst.pos);
+        const pipe = plan !== null
+          ? plan.cel : xMeshPipeFor(td.srcBlend, td.destBlend);
         // D 類蒙皮：hasSkin 資產收集骨世界表（合成式同 drawTree）
         const bones = asset.hasSkin
           ? collectFrameWorlds(asset.roots, mi, anims, tick,
             undefined, prevAnims, prevTick, blendW)
           : null;
         drawTree(asset, asset.roots, mi, anims, tick, inst.color, pipe, bones,
-          prevAnims, prevTick, blendW);
+          prevAnims, prevTick, blendW,
+          plan !== null ? { ...plan, bind: xMeshCartoonBind! } : null);
       };
       if (xMeshAssets.size > 0) {
         for (const { inst, scale } of xmeshSystem.visible()) {
@@ -1546,7 +1673,8 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       // → OnFrameRenderMesh_Draw cpp:4709+：矩陣 Move(posCrash)→
       // RotateDegree(rotate+rotateLocal)→Scale(size×scaleFactor)、
       // color=part.color；SKINMESH/XSkinMesh 已走蒙皮路徑（skinMesh）、
-      // 粒子無動畫 → bind pose；MeshRenderType RT_*卡通描邊留待 → 標準管線）
+      // 粒子無動畫 → bind pose；MeshRenderType RT_* → 卡通描邊已接
+      //（xMeshCartoonPlan，cel+反面外殼雙 pass））
       if (templet.particleType === 'PT_MESH'
         || templet.particleType === 'PT_SKINMESH') {
         const file = templet.meshName;
@@ -1566,13 +1694,20 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
                 templet.billBoardType as BillboardType,
                 view,
               );
-              const pipe = xMeshPipeFor(templet.sourceBlend, templet.destBlend);
+              // RT_* 卡通描邊（粒子 MeshRenderType；null → 標準 blend 變體）
+              const plan = xMeshCartoonPlan(
+                templet.meshRenderType, pt.color, pt.pos,
+              );
+              const pipe = plan !== null
+                ? plan.cel : xMeshPipeFor(templet.sourceBlend, templet.destBlend);
               // D 類蒙皮：PT_MESH 粒子 mesh 若帶 SkinWeights 同走蒙皮
               //（無動畫 → bind pose 骨世界；.Y 粒子多為剛體 → null 等價）
               const bones = asset.hasSkin
                 ? collectFrameWorlds(asset.roots, mi, undefined, 0)
                 : null;
-              drawTree(asset, asset.roots, mi, undefined, 0, pt.color, pipe, bones);
+              drawTree(asset, asset.roots, mi, undefined, 0, pt.color, pipe, bones,
+                undefined, 0, 0,
+                plan !== null ? { ...plan, bind: xMeshCartoonBind! } : null);
             }
           }
         }

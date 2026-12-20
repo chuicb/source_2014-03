@@ -403,3 +403,32 @@ test('D 類 SOURCEBLENDMODE/DESTBLENDMODE 落值（PT_MESH 管線變體）', () 
   assert.equal(s.particleType, 'PT_MESH');
   assert.equal(s.meshName, 'Head_MarkerR2.y');
 });
+
+test('MeshRenderType 存值四型 + 預設 RT_REAL_COLOR（cpp:6240/:2727）', () => {
+  const mk = (mrt: string): SequenceTemplet => parseParticleScript([
+    'ParticleSystem "t" 1.0 {',
+    '  EventSequence "s" {',
+    '    Lifetime = 1.0',
+    '    EmitRate = 10',
+    '    ParticleType = PT_MESH',
+    '    MESH = "a.y"',
+    `    MeshRenderType = ${mrt}`,
+    '  }',
+    '}',
+  ].join('\n')).sequences[0];
+  assert.equal(mk('RT_CARTOON_BLACK_EDGE').meshRenderType, 'RT_CARTOON_BLACK_EDGE');
+  assert.equal(mk('RT_CARTOON_COLOR_EDGE').meshRenderType, 'RT_CARTOON_COLOR_EDGE');
+  assert.equal(mk('RT_CARTOON').meshRenderType, 'RT_CARTOON');
+  assert.equal(mk('RT_REAL_COLOR').meshRenderType, 'RT_REAL_COLOR');
+  // 無 token → 預設（cpp:2727 m_MeshRenderType = RT_REAL_COLOR）
+  const d = parseParticleScript([
+    'ParticleSystem "t" 1.0 {',
+    '  EventSequence "s" {',
+    '    Lifetime = 1.0',
+    '    EmitRate = 10',
+    '    ParticleType = PT_MESH',
+    '  }',
+    '}',
+  ].join('\n')).sequences[0];
+  assert.equal(d.meshRenderType, 'RT_REAL_COLOR');
+});
