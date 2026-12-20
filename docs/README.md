@@ -43,6 +43,10 @@ Server（結構清晰、SQLite 持久化）。**先完整提取並交叉驗證 P
 | [rendering/07-background-loading.md](rendering/07-background-loading.md) | EPriority 三階佇列（BLOCKING/HIGH/LOW）、背景執行緒 512KB 片預算、ProcessForegroundQueue 每4幀1個、DETAIL_LEVEL 降級與 bAlwaysHigh/DLG_/HQ_ 白名單 | ✅ |
 
 ### 主要待辦
+- **port/ 明示留待清單已盤點收口（2026-12-18）**：WebGPU 移植
+  路線圖全數完成（406 用例綠），剩餘項目分五類（資料缺件/渲染留待/
+  已知近似/骨架未接/驗證留待）集中登錄於 `port/README.md` 文末
+  「明示留待清單」——非未竟承諾。
 - **全書 §-級 TODO 歸零（0 項，2026-12-18）**：physics 01-09、rendering 01-07、assets 01-04 全部
   `- [x]`；細讀證據補在各檔尾章（§5-§10「細讀補完（原待辦）」，全 assert-gated 寫入）。
   本段收尾補完重點：rendering/03 十六事件語義 + EffectSet 2,923 templet 普查、

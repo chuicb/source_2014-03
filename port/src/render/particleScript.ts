@@ -41,8 +41,9 @@
 //     （BT_*，cpp:1510/預設 :2697 → render/billboard.ts）；無欄位者（Z* /
 //     DrawCount / Screw* / LightPos / AddRotateRel 等）純驗證後丟棄。
 //   • 事件 → EventType **16 類全**（⑩：SCALE/DIRSPEED/BLACKHOLETIME/
-//     RESETCRASH/CRASH/TEX0UV/1/2UV/STRETCH 入映射）；TEXTURE（atlas 名→ID
-//     未接線）仍計數跳過。
+//     RESETCRASH/CRASH/TEX0UV/1/2UV/STRETCH 入映射）；TEXTURE → ET_TEXTURE
+//     name→atlas id 已接（⑫-B opts.textureIds；無 atlas/未知名 → 跳過計數
+//     —— atlas 僅 4 cells demo 子集，見 port/README 留待清單 B）。
 //   • ROTATE：D 類 XYZ 三分量全存（LOCAL_ROTATE_EFFECT → rotateLocal，
 //     docs §10.1；particle.rotate 為 rotate+rotateLocal 合一欄）。
 //   • 隨機值：序列屬性 random(a,b) 原生存 MinMax（Emitrate/Lifetime）；事件值

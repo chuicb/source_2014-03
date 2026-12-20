@@ -2,10 +2,11 @@
 
 > 目標：以 `docs/` 的精讀文檔為規格，將 Elsword 2014-03 客戶端核心子系統
 > 重寫為 TypeScript + WebGPU。**路線圖全數完成**：純邏輯核心跑
-> `node --test`（364 用例，含 WGSL 離線解析閘），渲染為完整卡通管線
+> `node --test`（406 用例，含 WGSL 離線解析閘），渲染為完整卡通管線
 > （19 techniques / cel+外框雙 pass / 真檔 KOM·KSM·lua 資料背景載入
 > ＋粒子貼圖 atlas ＋ PostEffect depth/RT demo 接線
-> ＋XMesh mesh 渲染接線）。
+> ＋XMesh mesh 渲染接線 ＋XSkin 蒙皮/播放層 ＋Billboard 效果）。
+> **明示留待清單見文末**（盤點 2026-12-18；非未竟承諾）。
 
 ## docs §6 對應 → 模組路線圖
 
@@ -39,7 +40,10 @@
 | rendering/07 背景載入（EPriority 佇列/512KB 片預算/狀態機/細節度） | `src/core/deviceManager.ts` | ✅ 同步核心 + 單緒 pump |
 | rendering/04 UI 對話框（Dialog 路由/Button 狀態機/三通道事件/TET/ControlList） | `src/render/uiDialog.ts` + `tet.ts` | ✅ RESET HP 鈕 demo |
 | rendering/06 §4 後處理（CKTDGPostEffect 五 technique：透傳/Depth/13-tap 高斯/DOF depth-lerp/Filter01）＋⑬ depth/RT demo 接線（場景 RT=viewport×texScale + depth24plus 前置 → post chain → swapchain；Delete=enable/O=technique 循環；depth 取樣 non-filtering depthSamp） | `src/render/postEffect.ts` + `postEffectShader.ts` + `main.ts` | ✅ 真 fx 權重逐字 + WGSL 閘 + 狀態機 + demo 接線（⑬-C） |
-| rendering/03 §7 XMesh mesh 渲染接線（⑭⑮⑯：`xof 0303txt` 文字 .X 解析 Frame 層級/Mesh/AnimationSet + KOG template 跳過、動畫求值 4800 ticks/s·type0 quat (w,x,y,z)·type1 scale·type2 position、首鍵 TRS≡bind FTM 對拍、pipeXMesh fullbright alpha+cull none+depth 場景逐實例繪 M=instance(T·S)×outer(anim\|bind)×inner(FTM)；⑮=腳本 3,339 templet 之 1,264 .X+6 貼圖全萃取 manifest、實例首用懶載入 fetch/parse、白底 fallback、MeshName 即檔名（cpp:1368）；⑯=MeshNormals 面連通展開→世界法線半 Lambert+環境光、D3DX Material 全欄位（diffuse/power/specular/emissive→Blinn-Phong；EffectInstance 真檔 0 使用）、per-templet blend 變體 xMeshBlendFactor、WGSL 反射閘；⑰=bzip 二進位 .X 全通：decompressBzipX 多 member 字典鏈（後續 member 以先前輸出末32KB 為 preset dictionary）+ parseBinaryX token walker（NAME/STRING/GUID/INT_LIST/FLOAT_LIST/0x0a/0x0b/0x1f、template decl 0x28-0x34/0x0e-0x0f/0x14 跳過）、parseXFileBytes 統一入口 sniff bzip/bin/txt → 1,173 bzip 中 1,172 可解析 + 1 純 bin + 8 文字，輸出同構 XFileData） | `tools/extract_xmesh.py` + `src/render/xfile.ts` + `xfileBin.ts` + `xmeshPlayer.ts` + `effectSetSink.ts` + `main.ts` | ✅ 364 tests + FLAME_GEYSER demo（⑭⑮⑯⑰） |
+| rendering/03 §7 XMesh mesh 渲染接線（⑭⑮⑯：`xof 0303txt` 文字 .X 解析 Frame 層級/Mesh/AnimationSet + KOG template 跳過、動畫求值 4800 ticks/s·type0 quat (w,x,y,z)·type1 scale·type2 position、首鍵 TRS≡bind FTM 對拍、pipeXMesh fullbright alpha+cull none+depth 場景逐實例繪 M=instance(T·S)×outer(anim\|bind)×inner(FTM)；⑮=腳本 3,339 templet 之 1,264 .X+6 貼圖全萃取 manifest、實例首用懶載入 fetch/parse、白底 fallback、MeshName 即檔名（cpp:1368）；⑯=MeshNormals 面連通展開→世界法線半 Lambert+環境光、D3DX Material 全欄位（diffuse/power/specular/emissive→Blinn-Phong；EffectInstance 真檔 0 使用）、per-templet blend 變體 xMeshBlendFactor、WGSL 反射閘；⑰=bzip 二進位 .X 全通：decompressBzipX 多 member 字典鏈（後續 member 以先前輸出末32KB 為 preset dictionary）+ parseBinaryX token walker（NAME/STRING/GUID/INT_LIST/FLOAT_LIST/0x0a/0x0b/0x1f、template decl 0x28-0x34/0x0e-0x0f/0x14 跳過）、parseXFileBytes 統一入口 sniff bzip/bin/txt → 1,173 bzip 中 1,172 可解析 + 1 純 bin + 8 文字，輸出同構 XFileData） | `tools/extract_xmesh.py` + `src/render/xfile.ts` + `xfileBin.ts` + `xmeshPlayer.ts` + `effectSetSink.ts` + `main.ts` | ✅ 406 tests + FLAME_GEYSER demo（⑭⑮⑯⑰） |
+| D 類效果全套（粒子 velocity/position flush、frameMove 終序、ROTATE 三分量、SPHERICAL 發射、PT_MESH=195 路由、quat M=Ry·Rx·Rz） | `src/render/particle.ts` + `particleScript.ts` + `main.ts` | ✅ `b820117` |
+| rendering/02 XSkin 蒙皮+播放層（Part A：combined=worldBone×offset、缺骨 fallback=mesh 節點、權重正規化、skinned draw UBO model=I；Part B：KSM 82 檔→ksmX 橋接、parseXFileBytes 分流 'KSM '；播放層：poseTime/aniTime 雙鐘、ANINAME→ChangeAnim 雙軌 TransT、§4 結束三型（LOOP/ONE/ONE_WAIT）、IsAnimationEnd 同幀緣、初態 XAS_STOP、xFrameLocalBlend affine 交叉淡入、STOP gate、asset.setDurations 經 durationProvider） | `src/render/skinning.ts` + `xmeshInstance.ts` + `xfile.ts` + `anim/ksmX.ts` + `effectSetSink.ts` | ✅ `f9e827c`→`c1e763b`→`e508f7a` |
+| rendering Billboard 效果（BILLBOARD_TYPE：GetMatrix 對位 col=T·bill·R·S；BT_ALL=視圖軸/BT_Y=水平化保Y/BT_NONE；接線 XMesh 實例+PT_MESH 粒子+quad 僅 PT_3D_PLANE；particle billBoardType 預設 BT_ALL） | `src/render/billboard.ts` + `particleScript.ts` + `main.ts` | ✅ `254eea6`（真檔分佈 275/199/23） |
 | assets/01 KOM V0.3 解析/提取（header/XML/algo0+2 XORCRCDecrypt/adler 驗證） | `src/core/kom.ts` | ✅ 真實檔 89/89 + 2/2 |
 | assets/04 KSM/KAC 動作模型（frame 樹/mesh/蒙皮/KAC keyframed unpack） | `src/anim/ksm.ts` | ✅ 真實檔 266 動畫全 unpack |
 | assets/04 §6 蒙皮網格 demo（KAC 採樣→層級→palette→CPU 蒙皮→卡通雙 pass） | `src/anim/animEval.ts` + `main.ts` | ✅ 真檔 147 測（palette≈I/bbox） |
@@ -53,6 +57,58 @@
 | assets/03 173 包 census | `../../docs/assets/03-kom-census.tsv` | ✅ 資料就緒 |
 | ~~assets/04 KSM 動作格式~~ | 已上移至完成列 | ✅ |
 | assets/05 xls→lua 資料表 | 不移植；直接吃反編譯 lua（4,498 檔 100%） | ✅ 決策 |
+
+## 明示留待清單（非未竟承諾；2026-12-18 盤點）
+
+> 以下為各階段**有意留下**的項目：語意已記錄於模組檔頭/文檔，未做不影響
+> 已交付契約。狀態以本次盤點為準。
+
+### A. 資料缺件（非程式問題）
+- **33 真缺件**：1,311 個 .X 引用 = 1,196 xof + 82 KSM + 33 缺（任何本機
+  KOM 都沒有；cpp 同開檔失敗）。Part A 普查（`f9e827c`）。
+- **34 檔 KOM 本機未裝**：不在 extract manifest → 懶載入 skip，語意同
+  cpp 開檔失敗（`main.ts:1032-1034`）。
+- **bzip .X 已知損壞 1 檔**：1,173 → 1,172 可解（`xfileBin.ts:10`）。
+
+### B. 渲染留待
+- **damageEffect main-mesh**：生而不渲染（main 迴圈未接 drawTree）＋
+  durationProvider 未接此路徑（animSetDurations fallback；XMeshSystem
+  路徑已接 `effectSetSink.ts:111-113`）。
+- **RT_CARTOON 描邊粒子**：MeshRenderType RT_* 粒子走標準管線
+  （`main.ts:1530`）。
+- **per-face 多材質子集繪製**（`xfile.ts:33`；EffectInstance 真檔
+  1,264 中 0 使用 → 影響面小）。
+- **TEXTURE atlas 部分接線**：name→id 已接（⑫-B，`opts.textureIds`），
+  但 atlas 僅 4 cells（demo 四貼圖）；其餘名 → `unknownTextureNames`
+  計數（`particleScript.ts:544-551`）。
+- **TEX0/1/2UV 事件值 render 未套用**（事件已解析入袋，`particle.ts:102`）。
+- **粒子腳本僅 GameMajorParticle.txt 1/24 檔**（497/8,645 sequences，
+  demo 子集；`particleScript.ts:34`）。
+- **rotate=GetDirVecToDegree manual 方向未接**（`xmeshInstance.ts:892`）。
+
+### C. 已知近似（照舊）
+- **⑪⑫⑬ 階段近似**：DamageEffect 排程/深度 RT demo 狀態機等，各檔頭註記。
+- **粒子 rotate=rotateLocal 合一欄**（D 類 merge）→ billboard vRotDegree
+  分量拆分不可得：BT_NONE 完全等價、BT_ALL/BT_Y 以合一欄近似。
+- **PT_2D_PLANE（53 序列）**：cpp 為 RHW 螢幕空間（:637/:3405）→ port
+  近似為世界 XY quad（不 billboard）。
+- **COLOR 隨機版 applyFinal → 恆中點**（`particleScript.ts` 檔頭）。
+- **蒙皮缺骨 fallback = mesh 節點 world**；NPC animEval / xmeshSystem
+  render/skinning / 玩家 skinAnim **三套並存**（雙軌契約，勿混）。
+- **Aisha/播放層時序**：契約化同幀緣（`xmeshInstance.test.ts`）。
+
+### D. 骨架未接（roadmap 級）
+- 職業變體（ETK/ELK…）與 ESSI 全表（`player.ts:16`；demo 僅 Z1/Z2）。
+- TrappingRanger 同盟 skip / ProcessVPP hook（`unitToUnit.ts:41`）。
+- loadQueue：§2.1 AppendToDeviceList、Web Worker 解析/上傳、音訊 §7.4
+  （`loadQueue.ts:22-25`）。
+- skillTree 資料驅動載入器（`skillTree.ts:17`）；SkillData SPRT 曲線
+  （`skillData.ts:17`）。
+- linemap GetLandPosition 等價子集（`linemap.ts:101`）。
+
+### E. 驗證留待
+- **瀏覽器實機渲染驗證**：`npm test` = 純邏輯離線（node --test + WGSL
+  離線閘）；WebGPU 管線僅 vite 預覽目視（沙箱無瀏覽器自動化）。
 
 ## 開發
 
