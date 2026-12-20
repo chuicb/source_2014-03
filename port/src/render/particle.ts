@@ -99,10 +99,15 @@ export interface ParticleState {
   resetCrash: number;
   /** h:316 每幀 +dt；Crash 事件消耗（cpp:2547-2550） */
   nowResetCrash: number;
-  /** TEX0/1/2UV 事件值（UV 位移，render 留待） */
+  /** TEX0/1/2UV 事件值（UV 位移；quad render 套用 = TEX0UV → cell 包裹，
+   *  TEX1/2UV 存值（port 單貼圖 quad 無 stage1/2，留待多貼圖管線）） */
   texUV0: [number, number];
   texUV1: [number, number];
   texUV2: [number, number];
+  /** fade part-final（① 窗首捕、② 窗尾設、③ lerp 向它；cpp:2185-2200） */
+  texUV0Final: [number, number];
+  texUV1Final: [number, number];
+  texUV2Final: [number, number];
   /** STRETCH 事件值（h:218 預設 1） */
   stretchScale: number;
   /** part-final 捕捉（特種 fade：① 窗首捕、② 窗尾設、③ lerp 向它） */
@@ -162,9 +167,11 @@ function randFinal3(e: ParticleEvent, rng: Rng): [number, number, number] {
 }
 
 /** 特種 fade：① 捕 part-final（不動 live）的類（cpp Scale:1914 / DirSpeed:2477 /
- *  Stretch:2632；D 類補 Rotate cpp:2377-2408 SetRotateFinal/lerp） */
+ *  Stretch:2632；D 類補 Rotate cpp:2377-2408 SetRotateFinal/lerp；
+ *  TEX0/1/2UV cpp:2185-2200/:2252-2267/:2318-2333 Set*UVFinal+lerp） */
 const CAPTURE_TYPES: ReadonlySet<EventType> = new Set([
   'ET_SCALE', 'ET_DIR_SPEED', 'ET_STRETCH', 'ET_ROTATE',
+  'ET_TEX0UV', 'ET_TEX1UV', 'ET_TEX2UV',
 ]);
 
 /**
@@ -357,6 +364,15 @@ function captureFinal(e: ParticleEvent, part: ParticleState, rng: Rng): void {
     case 'ET_ROTATE':
       part.rotateFinal = randFinal3(e, rng); // D 類（cpp:2383 SetRotateFinal）
       break;
+    case 'ET_TEX0UV':
+      part.texUV0Final = [...(e.final as [number, number])]; // cpp:2185
+      break;
+    case 'ET_TEX1UV':
+      part.texUV1Final = [...(e.final as [number, number])]; // cpp:2252
+      break;
+    case 'ET_TEX2UV':
+      part.texUV2Final = [...(e.final as [number, number])]; // cpp:2318
+      break;
     default:
       break;
   }
@@ -369,6 +385,9 @@ function setFromFinal(e: ParticleEvent, part: ParticleState): void {
     case 'ET_DIR_SPEED': part.dirSpeed = part.dirSpeedFinal; break;
     case 'ET_STRETCH': part.stretchScale = part.stretchScaleFinal; break;
     case 'ET_ROTATE': part.rotate = [...part.rotateFinal]; break;
+    case 'ET_TEX0UV': part.texUV0 = [...part.texUV0Final]; break;
+    case 'ET_TEX1UV': part.texUV1 = [...part.texUV1Final]; break;
+    case 'ET_TEX2UV': part.texUV2 = [...part.texUV2Final]; break;
     default: break;
   }
 }
@@ -394,6 +413,24 @@ function lerpToFinal(e: ParticleEvent, part: ParticleState, ratio: number): void
         part.rotate[0] + (part.rotateFinal[0] - part.rotate[0]) * ratio,
         part.rotate[1] + (part.rotateFinal[1] - part.rotate[1]) * ratio,
         part.rotate[2] + (part.rotateFinal[2] - part.rotate[2]) * ratio,
+      ];
+      break;
+    case 'ET_TEX0UV':
+      part.texUV0 = [
+        part.texUV0[0] + (part.texUV0Final[0] - part.texUV0[0]) * ratio,
+        part.texUV0[1] + (part.texUV0Final[1] - part.texUV0[1]) * ratio,
+      ];
+      break;
+    case 'ET_TEX1UV':
+      part.texUV1 = [
+        part.texUV1[0] + (part.texUV1Final[0] - part.texUV1[0]) * ratio,
+        part.texUV1[1] + (part.texUV1Final[1] - part.texUV1[1]) * ratio,
+      ];
+      break;
+    case 'ET_TEX2UV':
+      part.texUV2 = [
+        part.texUV2[0] + (part.texUV2Final[0] - part.texUV2[0]) * ratio,
+        part.texUV2[1] + (part.texUV2Final[1] - part.texUV2[1]) * ratio,
       ];
       break;
     default:
@@ -559,6 +596,9 @@ export function makeParticle(
     texUV0: [0, 0],
     texUV1: [0, 0],
     texUV2: [0, 0],
+    texUV0Final: [0, 0],
+    texUV1Final: [0, 0],
+    texUV2Final: [0, 0],
     stretchScale: 1, // h:218
     sizeFinal: [0, 0, 1],
     dirSpeedFinal: 0,

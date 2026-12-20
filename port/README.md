@@ -86,7 +86,11 @@
 - **TEXTURE atlas 部分接線**：name→id 已接（⑫-B，`opts.textureIds`），
   但 atlas 僅 4 cells（demo 四貼圖）；其餘名 → `unknownTextureNames`
   計數（`particleScript.ts:545-552`）。
-- **TEX0/1/2UV 事件值 render 未套用**（事件已解析入袋，`particle.ts:102`）。
+- ~~TEX0UV render 未套用~~ **已接（2026-12-18）**：fade 三段式（CAPTURE
+  捕/lerp/窗尾，cpp:2185-2200）+ quad 頂點帶 off/cell → fs cell 內
+  per-pixel 包裹（off=0 零回歸；真檔 84 筆 TEX0UV 整數捲動）。
+  **TEX1UV/TEX2UV（4 筆）仍存值不渲染** —— port quad 單貼圖無 stage1/2
+  （多貼圖管線留待）；mesh 粒子 UV offset 未套（另案）。
 - **粒子腳本僅 GameMajorParticle.txt 1/24 檔**（497/8,645 sequences，
   demo 子集；`particleScript.ts:34`）。
 - **rotate=GetDirVecToDegree manual 方向未接**（`xmeshInstance.ts:892`）。

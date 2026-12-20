@@ -818,17 +818,45 @@ async function initWebGPU(): Promise<(() => void) | null> {
   );
 
   // 粒子管線（§8：blend per sequence；逐幀四邊形 + atlas 採樣，doc05 §3）
+  // TEX0UV 套用（cpp:3981-4007 角點+offset；atlas 等價 = cell 內 per-pixel
+  // 包裹 —— off=0 走原路徑零回歸；真檔值為整數捲動 ±1..±15）
   const partModule = device.createShaderModule({
     code: /* wgsl */ `
 struct Cam { viewProj : mat4x4f };
-struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @location(1) uv : vec2f };
+struct VOut {
+  @builtin(position) pos : vec4f,
+  @location(0) color : vec4f,
+  @location(1) uv : vec2f,
+  @location(2) off : vec2f,
+  @location(3) cell : vec4f,
+};
 @group(0) @binding(0) var samp : sampler;
 @group(0) @binding(1) var atlas : texture_2d<f32>;
 @group(0) @binding(2) var cam : Cam;
-@vertex fn vs(@location(0) p : vec3f, @location(1) c : vec4f, @location(2) t : vec2f) -> VOut {
-  var o : VOut; o.pos = cam.viewProj * vec4f(p, 1.0); o.color = c; o.uv = t; return o;
+@vertex fn vs(
+  @location(0) p : vec3f, @location(1) c : vec4f, @location(2) t : vec2f,
+  @location(3) o : vec2f, @location(4) cl : vec4f,
+) -> VOut {
+  var r : VOut; r.pos = cam.viewProj * vec4f(p, 1.0); r.color = c;
+  r.uv = t; r.off = o; r.cell = cl; return r;
 }
-@fragment fn fs(i : VOut) -> @location(0) vec4f { return textureSample(atlas, samp, i.uv) * i.color; }
+@fragment fn fs(i : VOut) -> @location(0) vec4f {
+  var a : vec2f = i.uv;
+  if (i.off.x != 0.0 || i.off.y != 0.0) {
+    // cell 內單位角點 + 偏移 → fract 包裹（sampler wrap 對位）；
+    // 整數偏移時邊緣角點保持 1.0（= offset0 同圖樣）
+    let mn : vec2f = i.cell.xy;
+    let sz : vec2f = i.cell.zw;
+    let corner : vec2f = (i.uv - mn) / sz;
+    let x : vec2f = corner + i.off;
+    var wx : f32 = x.x - floor(x.x);
+    var wy : f32 = x.y - floor(x.y);
+    if (wx == 0.0 && corner.x >= 1.0) { wx = 1.0; }
+    if (wy == 0.0 && corner.y >= 1.0) { wy = 1.0; }
+    a = mn + vec2f(wx, wy) * sz;
+  }
+  return textureSample(atlas, samp, a) * i.color;
+}
 `,
   });
   // ⑬=C 顯式共用 layout（世界管線帶 depth、UI 管線不帶 —— swapchain pass 無 depth attach）
@@ -844,11 +872,13 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
   const partVertex: GPUVertexState = {
     module: partModule, entryPoint: 'vs',
     buffers: [{
-      arrayStride: 36, // pos3 + color4 + uv2
+      arrayStride: 60, // pos3 + color4 + uv2 + texOff2 + cell4（TEX0UV 包裹）
       attributes: [
         { shaderLocation: 0, offset: 0, format: 'float32x3' },
         { shaderLocation: 1, offset: 12, format: 'float32x4' },
         { shaderLocation: 2, offset: 28, format: 'float32x2' },
+        { shaderLocation: 3, offset: 36, format: 'float32x2' },
+        { shaderLocation: 4, offset: 44, format: 'float32x4' },
       ],
     }],
   };
@@ -881,7 +911,7 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
   });
   const MAX_PART_VERTS = 4096 * 6;
   const partBuf = device.createBuffer({
-    size: MAX_PART_VERTS * 36,
+    size: MAX_PART_VERTS * 60,
     usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
   });
   // 兩個 bind group 同構：世界（viewProj）/ UI（identity → NDC 直通）
@@ -1746,7 +1776,13 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         [bl[0], bl[1], bl[2], u0, v1], [br[0], br[1], br[2], u1, v1], [tr[0], tr[1], tr[2], u1, v0],
         [bl[0], bl[1], bl[2], u0, v1], [tr[0], tr[1], tr[2], u1, v0], [tl[0], tl[1], tl[2], u0, v0],
       ];
-      for (const v of quad) pv.push(v[0], v[1], v[2], r, g, b, a, v[3], v[4]);
+      // +TEX0UV 偏移 + cell 邊界（fs cell 內包裹；off=0 → 原路徑）
+      for (const v of quad) {
+        pv.push(
+          v[0], v[1], v[2], r, g, b, a, v[3], v[4],
+          pt.texUV0[0], pt.texUV0[1], u0, v0, u1 - u0, v1 - v0,
+        );
+      }
     }
     // ④ UI 批次（doc04 §7 保留式合批：Dialog 色塊 + FontArticle 字形 → NDC）
     const ui: number[] = [];
@@ -1766,7 +1802,10 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         [x0n, y0n, u0, v1], [x1n, y0n, u1, v1], [x1n, y1n, u1, v0],
         [x0n, y0n, u0, v1], [x1n, y1n, u1, v0], [x0n, y1n, u0, v0],
       ];
-      for (const v of quad) ui.push(v[0], v[1], 0, r, g, b, a, v[2], v[3]);
+      // UI無 TEX0UV（off=0 → fs 原路徑；cell 為佔位）
+      for (const v of quad) {
+        ui.push(v[0], v[1], 0, r, g, b, a, v[2], v[3], 0, 0, 0, 0, 1, 1);
+      }
     };
     const white = cellRect(0);
     for (const c of uiCmds) {
@@ -1796,19 +1835,19 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
       total.set(uiArr, worldArr.length);
       device.queue.writeBuffer(
         partBuf, 0, total.buffer as ArrayBuffer, total.byteOffset,
-        Math.min(total.byteLength, MAX_PART_VERTS * 36),
+        Math.min(total.byteLength, MAX_PART_VERTS * 60),
       );
       pass.setPipeline(pipePart);
       pass.setVertexBuffer(0, partBuf);
       if (worldArr.length > 0) {
         pass.setBindGroup(0, partBind); // 世界 viewProj
-        pass.draw(worldArr.length / 9, 0);
+        pass.draw(worldArr.length / 15, 0);
       }
       // post 關：UI 直接畫在場景 pass（pipePartUI 無 depth → pass 有 depth attach 允許）
       if (uiArr.length > 0 && !postOn) {
         pass.setPipeline(pipePartUI);
         pass.setBindGroup(0, partBindUI); // identity → screen space
-        pass.draw(uiArr.length / 9, worldArr.length / 9);
+        pass.draw(uiArr.length / 15, worldArr.length / 15);
       }
     }
 
@@ -1853,7 +1892,7 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
         p.setPipeline(pipePartUI);
         p.setVertexBuffer(0, partBuf);
         p.setBindGroup(0, partBindUI);
-        p.draw(uiArr.length / 9, worldArr.length / 9);
+        p.draw(uiArr.length / 15, worldArr.length / 15);
       }
       p.end();
       post.endRender();

@@ -330,6 +330,31 @@ test('⑩ TEX0UV/1UV/2UV：XY 落值（cpp:2172/2239/2305）', () => {
   assert.deepEqual(p.texUV2, [0.25, 0.75]);
 });
 
+test('⑩ TEX0UV fade：①捕final ③lerp ②窗尾設（cpp:2185-2200 三段式）', () => {
+  const e: ParticleEvent = {
+    type: 'ET_TEX0UV', time: { min: 0.2, max: 0.6 }, fade: true, final: [0.5, -2],
+  };
+  const q = makeParticle([0, 0, 0], 2, 0);
+  q.texUV0 = [0, 0];
+  q.eventTimerOld = 0.15;
+  q.eventTimer = 0.25;
+  assert.equal(runEvent(e, q, 0.1, () => 0), true);
+  assert.deepEqual(q.texUV0Final, [0.5, -2]); // ① 捕 final（live 不動）
+  // ③ 同幀：lo=0.2 → ratio=(0.25−0.2)/(0.6−0.2)=0.125
+  assert.ok(Math.abs(q.texUV0[0] - 0.0625) < 1e-9, `u=${q.texUV0[0]}`);
+  assert.ok(Math.abs(q.texUV0[1] - -0.25) < 1e-9, `v=${q.texUV0[1]}`);
+  // ③ 中段：fOld=0.3,fNew=0.4 → ratio=(0.4−0.3)/(0.6−0.3)=1/3
+  q.eventTimerOld = 0.3;
+  q.eventTimer = 0.4;
+  runEvent(e, q, 0.1, () => 0);
+  assert.ok(Math.abs(q.texUV0[0] - (0.0625 + (0.5 - 0.0625) / 3)) < 1e-9);
+  // ② 窗尾定值
+  q.eventTimerOld = 0.55;
+  q.eventTimer = 0.7;
+  runEvent(e, q, 0.1, () => 0);
+  assert.deepEqual(q.texUV0, [0.5, -2]);
+});
+
 test('⑩ age 死亡：eventTimer 重置不續命（h:337 m_fAge ≥ m_fLifetime）', () => {
   const p = makeParticle([0, 0, 0], 0.5, 0);
   const et: ParticleEvent = {
