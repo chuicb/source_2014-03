@@ -27,8 +27,12 @@
  *     C++ SetParticleData 的 owner 骨逐幀搬移留 unit 接線）
  *   - HIT/DIE 粒子與傷害資料（DAMAGE_DATA/REACT/…）留戰鬥接線；
  *     DIE 僅播 DIE_DAMAGE_EFFECT（死亡時）
- *   - main mesh 無 XMeshPlayer 模板 → 首幀即死（C++ :1807 同義，
- *     mesh 渲染另留 §9）；scale 套到粒子序列 scaleFactor（mesh 渲染留後）
+ *   - main mesh 無 XMeshPlayer 模板 → 首幀即死（C++ :1807 同義）
+ *   - **補接（port/README 留待 B，2026-12-18）**：mesh 渲染
+ *     （visibleMeshes → main drawXMeshInst 同路）＋ durationProvider
+ *     （animSetDurations 餵，同 XMeshSystem 路徑 effectSetSink:111-113）；
+ *     scale 仍套粒子 scaleFactor，mesh 渲染 scale = effect scale ×
+ *     mesh.size（SetMainEffectScale :4399 直設 mesh scale 的乘法近似）
  */
 
 import {
@@ -463,6 +467,9 @@ export class DamageEffectSystem {
   private spawnedSeqs = 0;
   private firedTime = 0;
   private firedCreate = 0;
+  /** 補接（留待 B）：meshName → set 時長表；main 與 XMeshSystem 共用
+   *  同一 provider（xMeshAssets.setDurations），frameMove 前餵實例 */
+  private durationProvider?: (meshName: string) => Map<string, number> | undefined;
 
   constructor(opts: {
     parse?: DamageEffectParseResult;
@@ -470,11 +477,20 @@ export class DamageEffectSystem {
     particles: ParticleSystem;
     xmeshTemplets?: ReadonlyMap<string, XMeshTemplet>;
     camera?: CameraSink | null;
+    durationProvider?: (meshName: string) => Map<string, number> | undefined;
   }) {
     this.defs = opts.defs ?? opts.parse?.defs ?? new Map();
     this.particles = opts.particles;
     this.xmeshTemplets = opts.xmeshTemplets ?? new Map();
     this.camera = opts.camera ?? null;
+    this.durationProvider = opts.durationProvider;
+  }
+
+  /** 同 XMeshSystem.setDurationProvider（effectSetSink:53） */
+  setDurationProvider(
+    fn: (meshName: string) => Map<string, number> | undefined,
+  ): void {
+    this.durationProvider = fn;
   }
 
   /** CreateInstance :845：def 缺 → null（BeginTable 失敗 :895-901） */
@@ -509,6 +525,23 @@ export class DamageEffectSystem {
     return inst !== undefined && !inst.killed;
   }
 
+  /** 補接（留待 B）：main mesh 渲染迭代（killed/無 mesh 跳過）。
+   *  scale = effect scale × mesh.size（:4399 SetMainEffectScale 直設 mesh
+   *  scale 的乘法近似；mesh.size 由 SIZE 事件推進） */
+  *visibleMeshes(): Iterable<{ inst: XMeshInstance; scale: [number, number, number] }> {
+    for (const e of this.instances) {
+      if (e.killed || !e.mesh) continue;
+      yield {
+        inst: e.mesh,
+        scale: [
+          e.scale[0] * e.mesh.size[0],
+          e.scale[1] * e.mesh.size[1],
+          e.scale[2] * e.mesh.size[2],
+        ],
+      };
+    }
+  }
+
   /** effectSet UpdateEffect：trace 類 setPosition（定錨搬移） */
   setPosition(handle: number, pos: [number, number, number]): void {
     const inst = this.byHandle.get(handle);
@@ -517,7 +550,8 @@ export class DamageEffectSystem {
     if (inst.mesh) inst.mesh.pos = [...pos];
   }
 
-  /** SetScale（:335 等位）：套到已建/後續粒子序列 scaleFactor；mesh 渲染留後 */
+  /** SetScale（:335 等位）：套到已建/後續粒子序列 scaleFactor；
+   *  mesh 渲染 scale 經 visibleMeshes 的 e.scale 即時生效（補接） */
   setScale(handle: number, scale: [number, number, number]): void {
     const inst = this.byHandle.get(handle);
     if (!inst) return;
@@ -605,6 +639,11 @@ export class DamageEffectSystem {
       if (inst.killed) continue;
       // ① mesh 生死（:1807-1815）
       if (inst.mesh) {
+        // 補接（留待 B）：update 前餵 set 時長表（同 effectSetSink.frameMove）
+        if (this.durationProvider !== undefined) {
+          const d = this.durationProvider(inst.mesh.templetData.meshName);
+          if (d !== undefined) inst.mesh.animSetDurations = d;
+        }
         const r = inst.mesh.update(dt);
         inst.pos = [...inst.mesh.pos]; // :1817-1819 effect 跟 mesh
         if (r.state === 'IS_DIE' as XMeshInstanceState) {

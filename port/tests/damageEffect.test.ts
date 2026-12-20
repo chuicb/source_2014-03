@@ -177,3 +177,50 @@ test('播放：mesh 壽命盡 → DIE_DAMAGE_EFFECT 遞迴 + 回收', () => {
   assert.equal(sys.stats().spawnedSeqs, 1);
   assert.equal(sys.stats().firedCreate, 1);
 });
+
+test('補接（留待 B）：visibleMeshes 迭代 + durationProvider 餵 set 時長', () => {
+  const particles = fxParticle();
+  const xmeshTemplets = new Map([
+    ['dm', {
+      ...makeXMeshTemplet('dm'),
+      meshName: 'dm.x',
+      lifeType: 'LT_TIME' as const,
+      lifeTime: { min: 99, max: 99 },
+    }],
+  ]);
+  const script = ['DA = {', '\tMAIN_EFFECT_NAME = "dm",', '}'].join('\n');
+  const { defs } = parseDamageEffectScript(script);
+  const sys = new DamageEffectSystem({ defs, particles, xmeshTemplets });
+  const h = sys.create({
+    name: 'DA', pos: [1, 2, 3], rotation: [0, 0, 0], scale: [2, 3, 4],
+  })!;
+  assert.notEqual(h, null);
+  // mesh 已建 → visibleMeshes 即 yield（scale = effect × mesh.size(1,1,1)）
+  const vis = [...sys.visibleMeshes()];
+  assert.equal(vis.length, 1);
+  assert.deepEqual(vis[0].scale, [2, 3, 4]);
+  assert.deepEqual(vis[0].inst.pos, [1, 2, 3]);
+  // durationProvider（main 與 XMeshSystem 共用同 closure 的契約）
+  const durs = new Map([['setA', 2.5]]);
+  sys.setDurationProvider((f) => (f === 'dm.x' ? durs : undefined));
+  sys.frameMove(1 / 60);
+  const after = [...sys.visibleMeshes()];
+  assert.equal(after.length, 1);
+  assert.equal(after[0].inst.animSetDurations, durs); // frameMove 前餵（引用同）
+  // 殺死（LT_TIME 0.05 兩幀）→ 不再 yield
+  const short = new Map([
+    ['ds', {
+      ...makeXMeshTemplet('ds'),
+      meshName: 'ds.x',
+      lifeType: 'LT_TIME' as const,
+      lifeTime: { min: 0.05, max: 0.05 },
+    }],
+  ]);
+  const script2 = ['DB = {', '\tMAIN_EFFECT_NAME = "ds",', '}'].join('\n');
+  const { defs: defs2 } = parseDamageEffectScript(script2);
+  const s2 = new DamageEffectSystem({ defs: defs2, particles, xmeshTemplets: short });
+  s2.create({ name: 'DB', pos: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] });
+  s2.frameMove(0.1);
+  s2.frameMove(0.01);
+  assert.equal([...s2.visibleMeshes()].length, 0);
+});

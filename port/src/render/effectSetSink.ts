@@ -64,6 +64,12 @@ export class XMeshSystem {
     for (const t of ts) this.addTemplet(t);
   }
 
+  /** damageEffect main-mesh 補接（port/README 留待 B）：唯讀 view 共用
+   *  同一 Map——DamageEffectSystem.create 查 def.mainEffectName */
+  get templetView(): ReadonlyMap<string, XMeshTemplet> {
+    return this.templets;
+  }
+
   /** CKTDGXMeshPlayer::CreateInstance 對位：模板缺 → null */
   create(name: string, pos: Vec3): number | null {
     const t = this.templets.get(name);

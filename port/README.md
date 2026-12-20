@@ -67,20 +67,21 @@
 - **33 真缺件**：1,311 個 .X 引用 = 1,196 xof + 82 KSM + 33 缺（任何本機
   KOM 都沒有；cpp 同開檔失敗）。Part A 普查（`f9e827c`）。
 - **34 檔 KOM 本機未裝**：不在 extract manifest → 懶載入 skip，語意同
-  cpp 開檔失敗（`main.ts:1032-1034`）。
+  cpp 開檔失敗（`main.ts:1040`）。
 - **bzip .X 已知損壞 1 檔**：1,173 → 1,172 可解（`xfileBin.ts:10`）。
 
 ### B. 渲染留待
-- **damageEffect main-mesh**：生而不渲染（main 迴圈未接 drawTree）＋
-  durationProvider 未接此路徑（animSetDurations fallback；XMeshSystem
-  路徑已接 `effectSetSink.ts:111-113`）。
+- ~~damageEffect main-mesh~~ **已補接（2026-12-18）**：`xmeshSystem.templetView`
+  共用模板 + `damageSystem.setDurationProvider` 同 closure + main
+  `drawXMeshInst` 共用繪製（scale = effect × mesh.size；見
+  `damageEffect.ts` 檔頭「補接」段與測試）。
 - **RT_CARTOON 描邊粒子**：MeshRenderType RT_* 粒子走標準管線
-  （`main.ts:1530`）。
+  （`main.ts:1549`）。
 - **per-face 多材質子集繪製**（`xfile.ts:33`；EffectInstance 真檔
   1,264 中 0 使用 → 影響面小）。
 - **TEXTURE atlas 部分接線**：name→id 已接（⑫-B，`opts.textureIds`），
   但 atlas 僅 4 cells（demo 四貼圖）；其餘名 → `unknownTextureNames`
-  計數（`particleScript.ts:544-551`）。
+  計數（`particleScript.ts:545-552`）。
 - **TEX0/1/2UV 事件值 render 未套用**（事件已解析入袋，`particle.ts:102`）。
 - **粒子腳本僅 GameMajorParticle.txt 1/24 檔**（497/8,645 sequences，
   demo 子集；`particleScript.ts:34`）。

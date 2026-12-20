@@ -158,7 +158,11 @@ const cam = new TrackingCamera([0, 300, -700], [0, 0, 0]);
 // ── ⑪ EffectSet 接線：EffectSink → 真 ParticleSystem/XMesh 池/DamageEffect
 //    + CameraSink（shake 九型 → camera.ts UpdateCameraShake） ──
 const xmeshSystem = new XMeshSystem();
-const damageSystem = new DamageEffectSystem({ particles, camera: cam });
+// 補接（留待 B）：main mesh 模板共用 XMeshSystem 同一 Map（create 查
+// def.mainEffectName；缺模板 → 首幀死同 cpp :1807）
+const damageSystem = new DamageEffectSystem({
+  particles, camera: cam, xmeshTemplets: xmeshSystem.templetView,
+});
 const effectSink = new GameEffectSink({ particles, xmesh: xmeshSystem, damage: damageSystem });
 const effectPlayer = new EffectSetPlayer([], {
   sink: effectSink,
@@ -974,7 +978,10 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
   }
   const xMeshAssets = new Map<string, XMeshAsset>();
   // 播放層（docs02 §3）：實例 frameMove 前取 set 時長表
-  xmeshSystem.setDurationProvider((f) => xMeshAssets.get(f)?.setDurations);
+  const durationProvider = (f: string): Map<string, number> | undefined =>
+    xMeshAssets.get(f)?.setDurations;
+  xmeshSystem.setDurationProvider(durationProvider);
+  damageSystem.setDurationProvider(durationProvider); // 補接（留待 B）同路
   /** XMeshData → interleave VBO(pos3+normal3+uv2) + Uint32 IBO（面 fan 拆三角） */
   const buildXMeshGpu = (mesh: XMeshData, asset: XMeshAsset): void => {
     const nV = mesh.positions.length / 3;
@@ -1464,16 +1471,20 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
             bones, prevAnims, prevTick, blendW);
         }
       };
-      if (xMeshAssets.size > 0) {
-      for (const { inst, scale } of xmeshSystem.visible()) {
+      // XMesh 實例繪製（XMeshSystem 池與 damageEffect main-mesh 共用；
+      // 後者 = 補接 port/README 留待 B）
+      const drawXMeshInst = (
+        inst: XMeshInstance,
+        scale: readonly [number, number, number],
+      ): void => {
         // templet MeshName 即 .X 檔名（KTDGXMeshPlayer.cpp:1368 OpenXMesh(meshName)）
         const file = inst.templetData.meshName;
-        if (!xMeshAssets.has(file)) { triggerXMesh(file); continue; } // ⑮ 懶載入首用
+        if (!xMeshAssets.has(file)) { triggerXMesh(file); return; } // ⑮ 懶載入首用
         const asset = xMeshAssets.get(file)!;
-        if (!asset.bind) continue;
+        if (!asset.bind) return;
         // 播放層（docs02 §7；cpp:849 XAS_STOP → NORENDER）
         if (inst.templetData.meshType === 'X_SKIN_MESH'
-          && inst.aniAnimState === 'XAS_STOP') continue;
+          && inst.aniAnimState === 'XAS_STOP') return;
         let setKey: string | undefined;
         if (inst.aniName && asset.animSets.has(inst.aniName)) setKey = inst.aniName;
         else { const k = asset.animSets.keys().next(); setKey = k.done ? undefined : k.value; }
@@ -1516,8 +1527,16 @@ struct VOut { @builtin(position) pos : vec4f, @location(0) color : vec4f, @locat
           : null;
         drawTree(asset, asset.roots, mi, anims, tick, inst.color, pipe, bones,
           prevAnims, prevTick, blendW);
+      };
+      if (xMeshAssets.size > 0) {
+        for (const { inst, scale } of xmeshSystem.visible()) {
+          drawXMeshInst(inst, scale);
+        }
+        // 補接（留待 B）：damageEffect main-mesh 同路渲染
+        for (const { inst, scale } of damageSystem.visibleMeshes()) {
+          drawXMeshInst(inst, scale);
+        }
       }
-    }
 
     // ③ 粒子（PT_3D_PLANE：bill·R 世界 quad；PT_2D_PLANE：RHW 近似維持
     //    世界 XY；textureID → atlas cell UV，doc05 §2.2）
