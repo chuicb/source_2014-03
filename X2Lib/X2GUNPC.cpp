@@ -5,7 +5,7 @@
 #include ".\X2NPCAI.h"
 
 //#ifdef  SERV_KTDX_OPTIMIZE_UDP_PACKET_PACK
-#define X2GUNPC_RECEIVE_FRAME_COUNT_MAX_GAB     (70*10)
+#define X2GUNPC_RECEIVE_FRAME_COUNT_MAX_GAB     ( X2_NPC_RECEIVE_FRAME_MAX_GAB_FRAMES )   // [X2-FPS-CONFIG] was (70*10)
 //#endif  SERV_KTDX_OPTIMIZE_UDP_PACKET_PACK
 #ifdef  X2OPTIMIZE_NPC_NONHOST_SIMULATION
 #define X2GUNPC_NONHOST_SIM_MINIMUM_DELAY         (0.1f)
@@ -130,9 +130,9 @@ CX2GUNPC::KNonHostReaction::KNonHostReaction()
 , m_eNowSubstateReaction( REACTION_SUBSTATE_NORMAL )
 #endif  X2OPTIMIZE_NPC_NONHOST_SIMULATION_REDUCE_OVERHEAD
 {
-    m_cbufNonHostSimState.set_capacity( 16 );
+    m_cbufNonHostSimState.set_capacity( X2_NONHOST_SIM_STATE_HISTORY_FRAMES );   // [X2-FPS-CONFIG] was 16
     int iFrameRate = (int) ( 1.f / g_pKTDXApp->GetElapsedTime() );
-    iFrameRate = __min( __max( iFrameRate, 70 ), 100 );
+    iFrameRate = __min( __max( iFrameRate, 70 ), X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 100
     m_cbuffPositionHistory.set_capacity( iFrameRate );
 
     Init();

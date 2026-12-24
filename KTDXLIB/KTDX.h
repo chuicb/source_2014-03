@@ -15,6 +15,77 @@
 #define NOTE(msg_) message ( __FILE__ "(" LINE(__LINE__)  "): [NOTE] " msg_ )
 #endif // #ifndef NOTE
 
+//////////////////////////////////////////////////////////////////////////
+// [X2-FPS-CONFIG] Single source of truth for the target frame rate.
+//
+// The engine uses a FIXED timestep: CKTDXApp::SetFrameRate(n) sets
+// m_fConstElapsedTime = 1/n, so "simulation steps per second" == "frames
+// rendered per second" == n.  Raising n therefore raises BOTH the render rate
+// and the simulation granularity.
+//
+// Because of this, every "frame count" constant below is really a *duration*
+// that was written by hand for 70 fps.  If only SetFrameRate() is changed,
+// the packet sync rate and the jitter buffer length drift linearly with n.
+// To keep the original timing, every frame-count constant is derived from
+// X2_TARGET_FPS here.  Do NOT hard-code frame counts anywhere else.
+//
+// This header is visible to every translation unit of KTDXLIB / X2Lib / X2
+// through:  X2Lib/stdafx.h -> X2Main.h -> KTDX.h
+//
+// Baseline design (70 fps):
+//   sync packet        every 7 frames  = 70/7 = 10.0 Hz, jitter buffer 100 ms
+//   NPC robust resend  3*70  frames    = 210 frames  = 3.0 s
+//   stale packet gap   70*10 frames    = 700 frames  = 10.0 s
+//   non-host state     16 frames       = 228.6 ms
+//
+// NOTE on the achieved rate:
+//   OnFrameMove() throttles with  Sleep( (DWORD)( fWaitTime * 1000.0f ) ),
+//   i.e. it truncates to whole milliseconds with a 1 ms timer
+//   (timeBeginPeriod(1), see DXUT.cpp:559 / KSystemTimer.h:36).
+//   The truncation deliberately biases the loop toward "slightly too fast",
+//   which keeps it out of the catch-up branch (that branch runs several
+//   FrameProcess() calls inside one rendered frame and shows up as hitching).
+//   Consequently the measured rate lands NEAR X2_TARGET_FPS, not exactly on
+//   it; the error grows as the frame budget shrinks.  At 70 fps it is under
+//   1%, at 144 fps it is on the order of a few percent.  Check the in-game
+//   FPS readout (CKTDXApp::GetFrameMoveFPS) and lower X2_TARGET_FPS if the
+//   measured value sits consistently above the refresh rate you are aiming at.
+//   This is also why very high targets stop paying off: at 300+ fps the 1 ms
+//   quantisation is a large fraction of the whole frame budget and the real
+//   cost is CPU burn for no additional smoothness.
+//////////////////////////////////////////////////////////////////////////
+
+#define X2_TARGET_FPS                               144
+
+// Network sync frequency in Hz.  Kept at the original 10 Hz so that both the
+// send rate and the jitter-buffer length stay identical to the 70 fps build.
+#define X2_NET_SYNC_HZ                              10
+
+// Send interval AND receive jitter-buffer depth share this single value,
+// exactly as the original code did.  Rounded so 70 fps still yields 7.
+#define X2_FRAME_BUFFER_NUM                         ( ( X2_TARGET_FPS + ( X2_NET_SYNC_HZ / 2 ) ) / X2_NET_SYNC_HZ )
+
+// NPC robust resend interval, derived from 3 seconds.
+#define X2_NPC_ROBUST_PACKET_SEND_SECONDS           3
+#define X2_NPC_ROBUST_PACKET_SEND_FRAMES            ( X2_NPC_ROBUST_PACKET_SEND_SECONDS * X2_TARGET_FPS )
+
+// Stale NPC packet guard, derived from 10 seconds.
+#define X2_NPC_RECEIVE_FRAME_MAX_GAB_SECONDS        10
+#define X2_NPC_RECEIVE_FRAME_MAX_GAB_FRAMES         ( X2_NPC_RECEIVE_FRAME_MAX_GAB_SECONDS * X2_TARGET_FPS )
+
+// Non-host NPC reaction simulation history depth, derived from 16 frames @70fps.
+#define X2_NONHOST_SIM_STATE_HISTORY_FRAMES         ( ( X2_TARGET_FPS / 4 ) + 1 )
+
+// P2P "no packet received" timeout, derived from 1000 frames @70fps (~14.3 s).
+#define X2_P2P_NO_PACKET_TIMEOUT_FRAMES             ( ( X2_TARGET_FPS * 1000 ) / 70 )
+
+// The sync packet stores the pack count in a BYTE field (byNumPacks).
+// At 10 Hz this limit is reached at 2550 fps; guard anyway.
+#if ( X2_FRAME_BUFFER_NUM > 255 )
+#error "[X2-FPS-CONFIG] X2_FRAME_BUFFER_NUM does not fit into the BYTE field byNumPacks."
+#endif
+
+
 
 //////////////////////////////////////////////////////////////////////////
 // 2009-06-01, dmlee, 

@@ -1302,10 +1302,16 @@ m_pMemoryHolder( NULL )
 	m_ServerUDPPort				= 0;
 	m_GameP2PPort				= rand()%1000 + 8000;
 	m_fServerTimeOut		= 5.0f;
+// [X2-FPS-CONFIG] X2_FRAME_BUFFER_NUM is BOTH the packet send interval (in frames)
+// AND the receive jitter-buffer depth (in frames).  It is derived from
+// X2_TARGET_FPS in KTDX.h so that the sync rate stays at ~10 Hz and the jitter
+// buffer at ~100 ms regardless of the frame rate.
+// NOTE: if you ever give individual states their own SetFrameRate() value, this
+// value must be recomputed for that state too, otherwise the sync rate drifts.
 #ifdef OPTIMIZED_P2P
-    m_FrameBufferNum        = 10;
+    m_FrameBufferNum        = X2_FRAME_BUFFER_NUM;   // [X2-FPS-CONFIG] was 10
 #else
-	m_FrameBufferNum		= 7;
+	m_FrameBufferNum		= X2_FRAME_BUFFER_NUM;   // [X2-FPS-CONFIG] was 7
 #endif // OPTIMIZED_P2P
 
 	CX2PacketLog::SetEnable( false );
@@ -5136,7 +5142,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 #ifdef DOWN_FRAME_TEST
 		g_pKTDXApp->SetFrameRate( NUM_TEST_FRAME );
 #else  DOWN_FRAME_TEST
-		g_pKTDXApp->SetFrameRate( 75.f );
+		g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 75.f
 #endif DOWN_FRAME_TEST
 
 		//{{ 허상형 : [2009/7/21] //	나소드 메가폰 창 비활성화
@@ -5241,7 +5247,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 #ifdef DOWN_FRAME_TEST
 					g_pKTDXApp->SetFrameRate( NUM_TEST_FRAME );
 #else  DOWN_FRAME_TEST
-                    g_pKTDXApp->SetFrameRate( 85.f );
+                    g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 85.f
 #endif DOWN_FRAME_TEST
 #endif OPTIMIZED_P2P
 					
@@ -5281,7 +5287,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 
 					//g_pData->GetEventScene()->BlackLayOutMove( false, 1.0f, false, true, 3.0f, 1.0f );
 
-					g_pKTDXApp->SetFrameRate( 40.f );
+					g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 40.f
 					
 #ifdef HEAP_BROKEN_BY_ROOM
 					g_pData->DeleteAllRooms();
@@ -5360,7 +5366,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 #ifdef DOWN_FRAME_TEST
 					g_pKTDXApp->SetFrameRate( NUM_TEST_FRAME );
 #else  DOWN_FRAME_TEST
-					g_pKTDXApp->SetFrameRate( 70.f );
+					g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 70.f
 #endif DOWN_FRAME_TEST
 
 #ifdef HEAP_BROKEN_BY_ROOM
@@ -5381,7 +5387,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 
 			case XS_SQUARE_GAME:
 				{
-					g_pKTDXApp->SetFrameRate( 40.f );
+					g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 40.f
 
 					SAFE_DELETE(g_pTFieldGame);
 					m_pNowState = new CX2StateSquareGame();
@@ -5406,7 +5412,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 				break;				
 			case XS_BATTLE_FIELD:
 				{
-					g_pKTDXApp->SetFrameRate( 72.f );
+					g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 72.f
 					
 #ifdef HEAP_BROKEN_BY_ROOM
 					g_pData->DeleteAllRooms();
@@ -5424,7 +5430,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 #ifdef ADDED_RELATIONSHIP_SYSTEM // 마을 객체를 없애줘야할지..확인필요.
 			case XS_WEDDING_GAME:
 				{
-					g_pKTDXApp->SetFrameRate( 40.f );
+					g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 40.f
 					//SAFE_DELETE(g_pTFieldGame);
 					m_pNowState = new CX2StateWeddingGame();
 

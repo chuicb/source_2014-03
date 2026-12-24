@@ -330,7 +330,7 @@ CKTDXApp::CKTDXApp( HWND hWnd, HINSTANCE hInstance, IDirect3DDevice9* pd3dDevice
 #ifdef DOWN_FRAME_TEST
 	m_fConstElapsedTime	= (1.0f/NUM_TEST_FRAME);
 #else  DOWN_FRAME_TEST
-	m_fConstElapsedTime	= (1.0f/85.0f);
+	m_fConstElapsedTime	= ( 1.0f / (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was (1.0f/85.0f)
 #endif DOWN_FRAME_TEST
 
 	m_dTime				= 0.0f;

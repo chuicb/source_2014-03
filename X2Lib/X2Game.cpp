@@ -32,7 +32,7 @@
 #endif REDUCED_PRECOMPILED_HEADER_TEST
 
  
-#define X2GAME_NPC_ROBUST_PACKET_SEND_INTERVAL  (3*70)
+#define X2GAME_NPC_ROBUST_PACKET_SEND_INTERVAL  ( X2_NPC_ROBUST_PACKET_SEND_FRAMES )   // [X2-FPS-CONFIG] was (3*70)
 
 
 bool CX2Game::m_sbRenderNPCName = true;
@@ -5247,7 +5247,7 @@ void CX2Game::KeyProcess()
 	{
 		if( NULL != g_pData->GetGameUDP() )
 		{
-			const UINT MAGIC_FRAME_COUNT_WITHOUT_P2P_PACKET_RECEIVE = 1000;
+			const UINT MAGIC_FRAME_COUNT_WITHOUT_P2P_PACKET_RECEIVE = X2_P2P_NO_PACKET_TIMEOUT_FRAMES;   // [X2-FPS-CONFIG] was 1000
 			if( g_pData->GetGameUDP()->GetElapsedFrameAfterPacketReceive() > MAGIC_FRAME_COUNT_WITHOUT_P2P_PACKET_RECEIVE )
 			{
 				bEnableKeyProcessMisc = false;
