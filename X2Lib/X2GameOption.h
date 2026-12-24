@@ -245,7 +245,7 @@ class CX2GameOption
 #endif // FIX_INVITE_PVP_PLAYER
 
 #ifdef OPTIMIZED_DEFAULT_RESOLUTION
-				m_bFullScreen			= false;
+				m_bFullScreen			= ( X2_DEFAULT_FULLSCREEN != 0 );   // [X2-FPS-CONFIG] was false
 #else OPTIMIZED_DEFAULT_RESOLUTION
 				m_bFullScreen			= true;
 #endif OPTIMIZED_DEFAULT_RESOLUTION

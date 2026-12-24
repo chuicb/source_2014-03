@@ -1230,6 +1230,10 @@ bool CALLBACK ModifyDeviceSettings( DXUTDeviceSettings* pDeviceSettings, const D
 	pDeviceSettings->pp.SwapEffect = D3DSWAPEFFECT_DISCARD;
 	pDeviceSettings->pp.Flags |= D3DPRESENTFLAG_LOCKABLE_BACKBUFFER; 
 	//}} dmlee 2008.03.25 fullscreen 상태에서 child window를 띄우기 위해
+	// [X2-FPS-CONFIG] Ask for X2_BACK_BUFFER_COUNT back buffers.  DXUT matches
+	// a CLOSEST_TO_INPUT request and clamps the zero-initialised value up to 1,
+	// so without this line the game runs with plain double buffering.
+	pDeviceSettings->pp.BackBufferCount = X2_BACK_BUFFER_COUNT;
 
 
 

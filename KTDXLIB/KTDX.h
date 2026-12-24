@@ -74,10 +74,26 @@
 #define X2_NPC_RECEIVE_FRAME_MAX_GAB_FRAMES         ( X2_NPC_RECEIVE_FRAME_MAX_GAB_SECONDS * X2_TARGET_FPS )
 
 // Non-host NPC reaction simulation history depth, derived from 16 frames @70fps.
-#define X2_NONHOST_SIM_STATE_HISTORY_FRAMES         ( ( X2_TARGET_FPS / 4 ) + 1 )
+#define X2_NONHOST_SIM_STATE_HISTORY_FRAMES         ( ( 16 * X2_TARGET_FPS + 69 ) / 70 )
 
 // P2P "no packet received" timeout, derived from 1000 frames @70fps (~14.3 s).
 #define X2_P2P_NO_PACKET_TIMEOUT_FRAMES             ( ( X2_TARGET_FPS * 1000 ) / 70 )
+
+// Default screen mode used when the option file has no saved FULLSCREEN key.
+// Exclusive fullscreen bypasses the desktop compositor (DWM), which is the
+// single largest latency factor on Windows Vista and later.  1 = fullscreen.
+#define X2_DEFAULT_FULLSCREEN                       1
+
+// Frame-rate cap for the heaviest states (village / square / wedding).
+// Those three were originally throttled to 40 fps, most likely as a guard for
+// crowded towns.  Separate knob so they can be lowered again without touching
+// the gameplay states.
+#define X2_HEAVY_STATE_FPS                          X2_TARGET_FPS
+
+// Back buffer count.  DXUT matches the zero-initialised value up to 1, i.e.
+// plain double buffering.  2 lets the CPU run one frame ahead of the GPU.
+// Set to 1 to restore the original behaviour.
+#define X2_BACK_BUFFER_COUNT                        2
 
 // The sync packet stores the pack count in a BYTE field (byNumPacks).
 // At 10 Hz this limit is reached at 2550 fps; guard anyway.

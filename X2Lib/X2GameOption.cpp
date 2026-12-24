@@ -854,7 +854,7 @@ bool CX2GameOption::OpenScriptFile()
 		//LUA_GET_VALUE( luaManager, "FIELD_FRIEND",					m_OptionList.m_bFriend,				true );
 
 #ifdef OPTIMIZED_DEFAULT_RESOLUTION
-		LUA_GET_VALUE( luaManager, "FULLSCREEN",					m_OptionList.m_bFullScreen,			false );
+		LUA_GET_VALUE( luaManager, "FULLSCREEN",					m_OptionList.m_bFullScreen,			( X2_DEFAULT_FULLSCREEN != 0 ) );   // [X2-FPS-CONFIG] was false
 #else OPTIMIZED_DEFAULT_RESOLUTION
 		LUA_GET_VALUE( luaManager, "FULLSCREEN",					m_OptionList.m_bFullScreen,			true );
 #endif OPTIMIZED_DEFAULT_RESOLUTION

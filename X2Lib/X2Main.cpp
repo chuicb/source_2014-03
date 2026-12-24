@@ -5287,7 +5287,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 
 					//g_pData->GetEventScene()->BlackLayOutMove( false, 1.0f, false, true, 3.0f, 1.0f );
 
-					g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 40.f
+					g_pKTDXApp->SetFrameRate( (float)X2_HEAVY_STATE_FPS );   // [X2-FPS-CONFIG] was 40.f
 					
 #ifdef HEAP_BROKEN_BY_ROOM
 					g_pData->DeleteAllRooms();
@@ -5387,7 +5387,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 
 			case XS_SQUARE_GAME:
 				{
-					g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 40.f
+					g_pKTDXApp->SetFrameRate( (float)X2_HEAVY_STATE_FPS );   // [X2-FPS-CONFIG] was 40.f
 
 					SAFE_DELETE(g_pTFieldGame);
 					m_pNowState = new CX2StateSquareGame();
@@ -5430,7 +5430,7 @@ bool CX2Main::StateChange( int stateID, int iDetailStateID )
 #ifdef ADDED_RELATIONSHIP_SYSTEM // 마을 객체를 없애줘야할지..확인필요.
 			case XS_WEDDING_GAME:
 				{
-					g_pKTDXApp->SetFrameRate( (float)X2_TARGET_FPS );   // [X2-FPS-CONFIG] was 40.f
+					g_pKTDXApp->SetFrameRate( (float)X2_HEAVY_STATE_FPS );   // [X2-FPS-CONFIG] was 40.f
 					//SAFE_DELETE(g_pTFieldGame);
 					m_pNowState = new CX2StateWeddingGame();
 

@@ -2932,7 +2932,9 @@
 // 이 값이 커지면 커질 수록 Lua의 garbage collection 에 의한 버벅거림은 줄어들지만 대신
 // 매 프레임마다의 오버헤드는 커진다.
 
-#define PERFRAME_LUA_GARBAGE_COLLECTION_STEP    10
+#define PERFRAME_LUA_GARBAGE_COLLECTION_STEP    ( ( 10 * 70 + X2_TARGET_FPS - 1 ) / X2_TARGET_FPS )
+// [X2-FPS-CONFIG] Lua GC steps PER FRAME are scaled so that the number of GC
+// steps PER SECOND stays at the original 70 fps value (10 * 70 = 700 steps/s).
 
 //}} robobeg : 2008-10-18
 
