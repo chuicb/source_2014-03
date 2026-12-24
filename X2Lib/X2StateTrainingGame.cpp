@@ -380,7 +380,7 @@ bool CX2StateTrainingGame::Handler_EGS_REMAINING_PLAY_TIME_NOT( HWND hWnd, UINT 
 	float kEvent;
 	DeSerialize( pBuff, &kEvent );
 
-	g_pX2Game->SetAllowFrameCount( (int)(85 * 5.3) );
+	g_pX2Game->SetAllowFrameCount( (int)( X2_TARGET_FPS * 5.3 ) );   // [X2-FPS-CONFIG] was (int)(85 * 5.3)
 
 	if( NULL != g_pX2Game && CX2Game::GT_DUNGEON == g_pX2Game->GetGameType() )
 	{

@@ -416,7 +416,7 @@ m_bSkillSlotJustChanged(true)
 	m_pNPCFunc = new CX2GUNPCFunc();
 
 
-	m_AllowFrameCount		= (int)(85 * 5.3);
+	m_AllowFrameCount		= (int)( X2_TARGET_FPS * 5.3 );   // [X2-FPS-CONFIG] was (int)(85 * 5.3)
 
 
 #ifdef BEE_FLY
@@ -8459,7 +8459,7 @@ bool CX2Game::Handler_EGS_REMAINING_PLAY_TIME_NOT( KEGS_REMAINING_PLAY_TIME_NOT&
 			g_pKTDXApp->SetFindHacking( true );
 		}
 	}
-	SetAllowFrameCount( (int)(85 * 5.3) );
+	SetAllowFrameCount( (int)( X2_TARGET_FPS * 5.3 ) );   // [X2-FPS-CONFIG] was (int)(85 * 5.3)
 
 	return true;
 }
