@@ -177,10 +177,13 @@
 //     state ends".  The single exception is the jump / dash carry described in
 //     (2c) below, which is bounded by X2_COMBO_INPUT_CARRY.
 //
-//     Covered edges: oneZ, oneX, oneDoubleZ, oneDoubleX.  The double-tap
+//     Covered edges: oneZ, oneX, oneDoubleZ, oneDoubleX, oneUp.  The double-tap
 //     variants are included because the Sheath Knight and Ara "XXX loop"
-//     finishers are guarded by oneDoubleX; the direction keys, the skill keys
-//     and pure/pureDouble are level (not edge) inputs and need no memory.
+//     finishers are guarded by oneDoubleX.  oneUp is the aerial movement key -
+//     double jump, wall jump, levitation - and it is an edge input just like
+//     Z/X (the *level* flags are pureUp / pureDoubleUp), so the same one-frame
+//     loss applies to it.  The direction keys, the skill keys and
+//     pure/pureDouble are level inputs and need no memory.
 //
 //     The memory is applied to the InputData *structure*; the caller's own
 //     buffer (CX2Game::m_InputData) is handed back unchanged, because the game

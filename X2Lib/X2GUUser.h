@@ -1691,6 +1691,8 @@ public:
 		{
 			m_fComboInputMemoryDZ	= 0.0f;		// double taps are never carried
 			m_fComboInputMemoryDX	= 0.0f;
+			m_fComboInputMemoryU	= 0.0f;		// jump is never carried either: the
+												// jump states are the ones that read it
 
 			if( X2_COMBO_INPUT_CARRY > 0.0f && true == IsInputCarryState( iNextStateID ) )
 			{
@@ -3538,6 +3540,7 @@ public:
 		float											m_fComboInputMemoryX;
 		float											m_fComboInputMemoryDZ;
 		float											m_fComboInputMemoryDX;
+		float											m_fComboInputMemoryU;
 		float											m_fComboInputLastTime;	/// m_fTime of the previous SetInputData(), see X2_COMBO_INPUT_STALL_RESET
 
 		//optimization

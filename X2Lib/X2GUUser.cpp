@@ -830,6 +830,7 @@ CX2GUUser::CX2GUUser( int unitIndex, int teamNum,
 	m_fComboInputMemoryX		= 0.0f;
 	m_fComboInputMemoryDZ		= 0.0f;
 	m_fComboInputMemoryDX		= 0.0f;
+	m_fComboInputMemoryU		= 0.0f;
 	m_fComboInputLastTime		= 0.0f;
 
 	m_SendSyncDataList.reserve( m_FrameBufferNum * 2 );
@@ -1736,6 +1737,7 @@ void CX2GUUser::ReInit( bool bUseTeamPos, int startPosIndex )
 	m_fComboInputMemoryX		= 0.0f;
 	m_fComboInputMemoryDZ		= 0.0f;
 	m_fComboInputMemoryDX		= 0.0f;
+	m_fComboInputMemoryU		= 0.0f;
 	m_fComboInputLastTime		= 0.0f;
 
 #ifdef  X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE
@@ -28556,19 +28558,27 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 			  m_FrameDataFuture.unitCondition.fStop2Time > 0.0f ||
 			  m_fCanNotAttackTime > 0.0f );
 
-		// [0] = Z, [1] = X, [2] = double-tap Z, [3] = double-tap X.
+		// [0] = Z, [1] = X, [2] = double-tap Z, [3] = double-tap X, [4] = UP.
 		// The double-tap variants matter as well: the Sheath Knight and Ara
 		// "XXX loop" chains are guarded by m_InputData.oneDoubleX, so the same
 		// one-frame loss silently breaks those finishers.
-		bool* pEdge[4] =
+		//
+		// UP is the aerial movement key (double jump, wall jump, levitation), and
+		// it is an edge input like Z/X, not a level one - the level flags are
+		// pureUp / pureDoubleUp.  It is the one entry that is never carried across
+		// a transition (see ClearOrCarryComboInputMemory): the states that read it
+		// are exactly the jump states the carry would deliver it into.
+		bool* pEdge[5] =
 		{
 			&pInputData->oneZ,      &pInputData->oneX,
-			&pInputData->oneDoubleZ, &pInputData->oneDoubleX
+			&pInputData->oneDoubleZ, &pInputData->oneDoubleX,
+			&pInputData->oneUp
 		};
-		float* pMemory[4] =
+		float* pMemory[5] =
 		{
 			&m_fComboInputMemoryZ,   &m_fComboInputMemoryX,
-			&m_fComboInputMemoryDZ,  &m_fComboInputMemoryDX
+			&m_fComboInputMemoryDZ,  &m_fComboInputMemoryDX,
+			&m_fComboInputMemoryU
 		};
 
 		// A hard stall must not leave a press armed.  CX2Game::KeyProcess() returns
@@ -28584,9 +28594,10 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 			m_fComboInputMemoryX	= 0.0f;
 			m_fComboInputMemoryDZ	= 0.0f;
 			m_fComboInputMemoryDX	= 0.0f;
+			m_fComboInputMemoryU	= 0.0f;
 		}
 
-		for( int i = 0; i < 4; ++i )
+		for( int i = 0; i < 5; ++i )
 		{
 			if( true == *pEdge[i] )
 				*pMemory[i] = X2_COMBO_INPUT_MEMORY;
@@ -28792,7 +28803,10 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 	// "cannot attack" filters still get the last word, but the buffer is
 	// CX2Game::m_InputData and the game reads it a few lines later as a plain
 	// one-shot edge (CX2Game::KeyProcess: the PvP observer focus change on Z/X,
-	// the tutorial idle timer).  Keeping the memory's contribution there made a
+	// the tutorial idle timer).  oneUp is in here for a second reason: the
+	// caller's buffer is sampled once per frame by CX2Game::KeyProcess, and if
+	// the shadow left oneUp set there, the next frame would read it back as a
+	// fresh press and the jump memory would re-arm itself forever.  Keeping the memory's contribution there made a
 	// single press look like a held button for up to X2_COMBO_INPUT_MEMORY and
 	// cycled the observed player over and over.
 	//
@@ -28803,6 +28817,7 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 	pInputData->oneX		= pInputData->oneX		&& m_OrgInputData.oneX;
 	pInputData->oneDoubleZ	= pInputData->oneDoubleZ	&& m_OrgInputData.oneDoubleZ;
 	pInputData->oneDoubleX	= pInputData->oneDoubleX	&& m_OrgInputData.oneDoubleX;
+	pInputData->oneUp		= pInputData->oneUp		&& m_OrgInputData.oneUp;
 
 //#ifdef TRANSFORMER_TEST
 //
