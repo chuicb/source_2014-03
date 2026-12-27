@@ -234,17 +234,20 @@
 //     visible behaviour change, and it is why the value itself was not raised.
 #define X2_DOUBLE_INPUT_GAP                         0.4f
 
-// [X2-COMBO-FEEL] compile-time guards, so a bad edit fails loudly instead of
-// silently producing a negative window.
-#if ( X2_COMBO_INPUT_PRE_BUFFER < 0.0f ) || ( X2_COMBO_INPUT_POST_BUFFER < 0.0f )
-#error "[X2-COMBO-FEEL] input window tolerance must not be negative."
-#endif
-#if ( X2_COMBO_INPUT_MEMORY < 0.0f )
-#error "[X2-COMBO-FEEL] X2_COMBO_INPUT_MEMORY must not be negative."
-#endif
-#if ( X2_COMBO_INPUT_STALL_RESET <= 0.0f )
-#error "[X2-COMBO-FEEL] X2_COMBO_INPUT_STALL_RESET must be positive."
-#endif
+// [X2-COMBO-FEEL] Constraints on the values above, for whoever edits them:
+//     X2_COMBO_INPUT_PRE_BUFFER  >= 0.0f
+//     X2_COMBO_INPUT_POST_BUFFER >= 0.0f
+//     X2_COMBO_INPUT_MEMORY      >= 0.0f
+//     X2_COMBO_INPUT_STALL_RESET >  0.0f
+// A negative tolerance simply widens nothing and a zero memory silently
+// disables the feature, so nothing crashes - it just quietly does nothing.
+//
+// There is deliberately NO #if guard here: the preprocessor only evaluates
+// integer constant expressions, and all of these are float literals, so
+//   #if ( X2_COMBO_INPUT_MEMORY < 0.0f )
+// is MSVC C1017 "invalid integer constant expression" and breaks the build of
+// every project that includes this header.  That is exactly how the KTDXLib /
+// X2Lib / X2 build broke once - do not add it back.
 
 
 
