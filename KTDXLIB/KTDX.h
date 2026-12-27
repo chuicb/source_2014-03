@@ -181,8 +181,26 @@
 //     finishers are guarded by oneDoubleX; the direction keys, the skill keys
 //     and pure/pureDouble are level (not edge) inputs and need no memory.
 //
+//     The memory is applied to the InputData *structure*; the caller's own
+//     buffer (CX2Game::m_InputData) is handed back unchanged, because the game
+//     itself reads it later in the same frame as a plain one-shot edge.
+//
 //     0.0f disables the memory and restores the original behaviour exactly.
 #define X2_COMBO_INPUT_MEMORY                       0.08f
+
+// (2b) Hard-stall guard for the memory above.
+//
+//      The timer only advances while SetInputData() is being called, and the
+//      game skips that call entirely in a few situations: CX2Game::KeyProcess()
+//      returns early while the cash shop is open (and before it does anything at
+//      all when the player unit is missing), and a level load or alt-tab simply
+//      stops the frame loop.  Without a guard the press would sit in memory for
+//      minutes and the attack would fire the instant the game resumed, which
+//      reads as a "ghost attack" that nobody asked for.
+//
+//      If more than this many seconds pass between two input samples the whole
+//      memory is dropped.  Measured on m_fTime, the application clock.
+#define X2_COMBO_INPUT_STALL_RESET                  0.5f
 
 // (3) Double-tap (dash) detection gap.  Single source of truth for the value
 //     that used to be copy-pasted as DOUBLE_INPUT_GAP into KTDIDevice.cpp,
@@ -209,6 +227,9 @@
 #endif
 #if ( X2_COMBO_INPUT_MEMORY < 0.0f )
 #error "[X2-COMBO-FEEL] X2_COMBO_INPUT_MEMORY must not be negative."
+#endif
+#if ( X2_COMBO_INPUT_STALL_RESET <= 0.0f )
+#error "[X2-COMBO-FEEL] X2_COMBO_INPUT_STALL_RESET must be positive."
 #endif
 
 

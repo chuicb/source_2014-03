@@ -3481,6 +3481,7 @@ public:
 		float											m_fComboInputMemoryX;
 		float											m_fComboInputMemoryDZ;
 		float											m_fComboInputMemoryDX;
+		float											m_fComboInputLastTime;	/// m_fTime of the previous SetInputData(), see X2_COMBO_INPUT_STALL_RESET
 
 		//optimization
 		vector<SyncData>								m_SendSyncDataList;		/// 전송할 SyncData를 저장

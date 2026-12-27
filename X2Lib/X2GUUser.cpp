@@ -830,6 +830,7 @@ CX2GUUser::CX2GUUser( int unitIndex, int teamNum,
 	m_fComboInputMemoryX		= 0.0f;
 	m_fComboInputMemoryDZ		= 0.0f;
 	m_fComboInputMemoryDX		= 0.0f;
+	m_fComboInputLastTime		= 0.0f;
 
 	m_SendSyncDataList.reserve( m_FrameBufferNum * 2 );
 	m_ReceiveSyncDataList.reserve( m_FrameBufferNum * 2 );
@@ -1735,6 +1736,7 @@ void CX2GUUser::ReInit( bool bUseTeamPos, int startPosIndex )
 	m_fComboInputMemoryX		= 0.0f;
 	m_fComboInputMemoryDZ		= 0.0f;
 	m_fComboInputMemoryDX		= 0.0f;
+	m_fComboInputLastTime		= 0.0f;
 
 #ifdef  X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE
     ClearAnimEventTimerOneshotFuture();
@@ -28567,6 +28569,21 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 			&m_fComboInputMemoryDZ,  &m_fComboInputMemoryDX
 		};
 
+		// A hard stall must not leave a press armed.  CX2Game::KeyProcess() returns
+		// before it ever calls SetInputData() while the cash shop is open, and a
+		// level load / alt-tab does the same, so the timers below would simply stop
+		// for minutes and the queued attack would come out the moment the game
+		// resumes.  m_fTime is the application clock, so it keeps running.
+		const float fInputGap = m_fTime - m_fComboInputLastTime;
+		m_fComboInputLastTime = m_fTime;
+		if( fInputGap < 0.0f || fInputGap > X2_COMBO_INPUT_STALL_RESET )
+		{
+			m_fComboInputMemoryZ	= 0.0f;
+			m_fComboInputMemoryX	= 0.0f;
+			m_fComboInputMemoryDZ	= 0.0f;
+			m_fComboInputMemoryDX	= 0.0f;
+		}
+
 		for( int i = 0; i < 4; ++i )
 		{
 			if( true == *pEdge[i] )
@@ -28767,6 +28784,23 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 		m_InputData.Init();
 	}
 #endif // FIX_SHOOTING_MEGABALL_AT_JUMP_LINE_MAP
+
+	// [X2-COMBO-FEEL] Hand the caller's buffer back exactly as the old code left
+	// it.  The press memory above has to write into that buffer so that the
+	// "cannot attack" filters still get the last word, but the buffer is
+	// CX2Game::m_InputData and the game reads it a few lines later as a plain
+	// one-shot edge (CX2Game::KeyProcess: the PvP observer focus change on Z/X,
+	// the tutorial idle timer).  Keeping the memory's contribution there made a
+	// single press look like a held button for up to X2_COMBO_INPUT_MEMORY and
+	// cycled the observed player over and over.
+	//
+	// "filtered value AND the raw value" is a no-op unless this frame's shadow
+	// actually raised the flag, so this is safe with X2_COMBO_INPUT_MEMORY = 0.0f
+	// as well.
+	pInputData->oneZ		= pInputData->oneZ		&& m_OrgInputData.oneZ;
+	pInputData->oneX		= pInputData->oneX		&& m_OrgInputData.oneX;
+	pInputData->oneDoubleZ	= pInputData->oneDoubleZ	&& m_OrgInputData.oneDoubleZ;
+	pInputData->oneDoubleX	= pInputData->oneDoubleX	&& m_OrgInputData.oneDoubleX;
 
 //#ifdef TRANSFORMER_TEST
 //
