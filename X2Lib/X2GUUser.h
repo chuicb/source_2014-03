@@ -27,9 +27,13 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 
 
 // kimhc // 2010-11-30 // 콤보 중 방향키를 사용하여 캔슬 가능 여부를 판단 (반대 방향으로만 캔슬 가능)
+// [X2-COMBO-FEEL] The held direction is now OR-ed with a remembered flick of the
+// same direction (IsRecentTapRight / IsRecentTapLeft, X2_COMBO_WALK_TAP), exactly
+// as WALK_CANCEL_AFTER / BWALK_CANCEL_AFTER already are.  Both extra terms are
+// false when the knob is 0.0f, so the macro then expands to the old test.
 #define CAN_WALK_CANCEL \
-	( ( true == m_InputData.pureRight &&  false == m_FrameDataFuture.syncData.bIsRight ) || \
-		( true == m_InputData.pureLeft && true == m_FrameDataFuture.syncData.bIsRight ) )
+	( ( ( true == m_InputData.pureRight || true == IsRecentTapRight() ) &&  false == m_FrameDataFuture.syncData.bIsRight ) || \
+		( ( true == m_InputData.pureLeft  || true == IsRecentTapLeft()  ) && true == m_FrameDataFuture.syncData.bIsRight ) )
 
 // kimhc // 2010-11-27 // 콤보 중 대시를 사용하여 캔슬 가능 여부를 판단
 #define CAN_DASH_CANCEL \
