@@ -2,7 +2,8 @@
 #include ".\ktdimanager.h"
 
 #ifdef KEY_MAPPING
-#define DOUBLE_INPUT_GAP 0.4f
+// [X2-COMBO-FEEL] Single source of truth for the double-tap (dash) gap.
+#define DOUBLE_INPUT_GAP X2_DOUBLE_INPUT_GAP
 //#define INPUT_DATA_BUFFER 20
 #define AXIS_THRESHOLD  500
 #endif KEY_MAPPING
@@ -334,8 +335,16 @@ void CKTDIManager::ApplyActionInput( GAME_ACTION Action, float fElapsedTime )
 	if( !m_State[Action] )
 		m_Locks[Action] = false;
 
+	// [X2-COMBO-FEEL] The dash (double-tap) gap is measured from the RELEASE of the
+	// first tap, not from the first press.  Counting it down while the key was
+	// still held meant a slightly slow first tap silently consumed the budget and
+	// the second tap no longer counted - which reads to the player as "my dash
+	// did not come out".  bKeyUp is raised by GetDoubleAction(Pure)State() as soon
+	// as the key has been seen physically up once, so this only delays the
+	// countdown, it never extends the machine's lifetime.
 	if( m_DoubleKeyCheck[Action].bFirstDown == true 
-		&& m_DoubleKeyCheck[Action].bDoubleOK == false )
+		&& m_DoubleKeyCheck[Action].bDoubleOK == false
+		&& m_DoubleKeyCheck[Action].bKeyUp == true )
 	{
 		m_DoubleKeyCheck[Action].fTimeOut -= fElapsedTime;
 		if( m_DoubleKeyCheck[Action].fTimeOut < 0.0f )

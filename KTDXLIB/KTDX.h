@@ -101,6 +101,95 @@
 #error "[X2-FPS-CONFIG] X2_FRAME_BUFFER_NUM does not fit into the BYTE field byNumPacks."
 #endif
 
+//////////////////////////////////////////////////////////////////////////
+// [X2-COMBO-FEEL] Tuning knobs for the combo / command-chaining input path.
+//
+// These are *time* values in seconds, not frame counts, so they do not need
+// to be re-derived if X2_TARGET_FPS changes again.  Every one of them has an
+// exact "original behaviour" value documented next to it.
+//
+// Background, for the reader who has not traced this code before:
+//
+//   A combo state declares an input window in its lua state table
+//   (EVENT_PROCESS_TIME = { keyInputStart, keyInputEnd, stateChange }).
+//   The ELSE_IF_STATE_CHANGE_ON_EX_ family of macros in X2Lib/X2GUUser.h
+//   evaluates it once per simulation frame:
+//
+//       if( pressedZ within [keyInputStart, keyInputEnd) ) flag = true;
+//       if( flag && animTime > stateChange ) -> change state
+//
+//   so a press is *accepted* inside the window and the actual state change
+//   is deferred to 'stateChange'.  Two things went wrong for the player:
+//
+//   (1) A press one frame before the window opened was thrown away, because
+//       of the hard lower bound.  That is the classic "the combo did not come
+//       out" feeling, and it got more likely the more the window was narrowed.
+//   (2) A press during hit-stop (fStopTime / fStop2Time) was thrown away as
+//       well: while the frame is frozen the state machine does not run at
+//       all, so the single-frame 'oneZ' edge simply expires unseen.
+//
+//   The three knobs below address those two cases without touching a single
+//   existing lua timing value, so nothing about which combo is possible at
+//   which animation time changes - only the tolerance around it.
+//////////////////////////////////////////////////////////////////////////
+
+// (1) Input window tolerance, applied inside the
+//     ELSE_IF_STATE_CHANGE_ON_EX_ / IF_STATE_CHANGE_ON_EX_ /
+//     *_STRUCT / ELSE_IF_SET_EVENT_FLAG macros.
+//
+//     PRE  : how far *before* keyInputStart a press still counts.
+//     POST : how far *after*  keyInputEnd   a press still counts.
+//
+//     Note that POST cannot move the state change itself: the change still
+//     happens at 'stateChange', which is normally later than keyInputEnd.
+//     It only stops the press from being dropped while the state is already
+//     in its recovery part.
+//
+//     Set both to 0.0f to get back the exact original evaluation.
+#define X2_COMBO_INPUT_PRE_BUFFER                   0.05f
+#define X2_COMBO_INPUT_POST_BUFFER                  0.05f
+
+// (2) Attack-button press memory (see CX2GUUser::SetInputData).
+//
+//     'oneZ' / 'oneX' are one-frame edges.  When that one frame lands inside
+//     a hit-stop the edge is lost, because the state machine is frozen.  This
+//     is the reason a long combo can feel like it "swallows" an input on the
+//     hit right before the next attack.
+//
+//     The press is now remembered for this long and re-presented to the
+//     state machine, but only until the player's next state change consumes
+//     it, so it can never start a second attack on its own.
+//
+//     0.0f disables the memory and restores the original behaviour exactly.
+#define X2_COMBO_INPUT_MEMORY                       0.08f
+
+// (3) Double-tap (dash) detection gap.  Single source of truth for the value
+//     that used to be copy-pasted as DOUBLE_INPUT_GAP into KTDIDevice.cpp,
+//     KTDIDeviceWinKey.cpp and KTDIManager.cpp.
+//
+//     The value is unchanged; only *when* it starts counting changed.  It used
+//     to count down from the first PRESS, so a first tap that was held a bit
+//     too long (or auto-repeated) had already eaten most of the budget by the
+//     time the player released and tapped again - the dash simply did not come
+//     out.  It now counts down from the RELEASE of the first tap (the DoubleKey
+//     state machine already tracks that in bKeyUp), so the player always gets
+//     the same gap for the second tap no matter how long the first one lasted.
+//
+//     Consequence to be aware of: a long press followed by a quick re-press
+//     also registers as a double tap now.  That is intentional - the window is
+//     a property of the two presses, not of the hold time - but it is the one
+//     visible behaviour change, and it is why the value itself was not raised.
+#define X2_DOUBLE_INPUT_GAP                         0.4f
+
+// [X2-COMBO-FEEL] compile-time guards, so a bad edit fails loudly instead of
+// silently producing a negative window.
+#if ( X2_COMBO_INPUT_PRE_BUFFER < 0.0f ) || ( X2_COMBO_INPUT_POST_BUFFER < 0.0f )
+#error "[X2-COMBO-FEEL] input window tolerance must not be negative."
+#endif
+#if ( X2_COMBO_INPUT_MEMORY < 0.0f )
+#error "[X2-COMBO-FEEL] X2_COMBO_INPUT_MEMORY must not be negative."
+#endif
+
 
 
 //////////////////////////////////////////////////////////////////////////

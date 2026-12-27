@@ -1,7 +1,8 @@
 #include "StdAfx.h"
 #include ".\ktdidevice.h"
 
-#define DOUBLE_INPUT_GAP 0.4f
+// [X2-COMBO-FEEL] Single source of truth for the double-tap (dash) gap.
+#define DOUBLE_INPUT_GAP X2_DOUBLE_INPUT_GAP
 
 CKTDIDevice::CKTDIDevice( HWND hWnd, IDirectInput8* pDI )
 {
@@ -345,8 +346,12 @@ BOOL CKTDIDevice::Read( float fElapsedTime )
 				if( !( m_State[i] & 0x80 ) )
 					m_Locks[i] = FALSE;
 
+				// [X2-COMBO-FEEL] The gap is measured from the RELEASE of the first tap,
+				// not from the first press.  Counting it down while the key is still
+				// held meant that a slow first tap ate the player's second tap.
 				if( m_DoubleKeyCheck[i].bFirstDown == true 
-					&& m_DoubleKeyCheck[i].bDoubleOK == false )
+					&& m_DoubleKeyCheck[i].bDoubleOK == false
+					&& m_DoubleKeyCheck[i].bKeyUp == true )
 				{
 					m_DoubleKeyCheck[i].fTimeOut -= fElapsedTime;
 					if( m_DoubleKeyCheck[i].fTimeOut < 0.0f )

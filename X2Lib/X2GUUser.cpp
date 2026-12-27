@@ -825,6 +825,10 @@ CX2GUUser::CX2GUUser( int unitIndex, int teamNum,
 	m_bPopAgain					= false;
 	m_OrgInputData.Init();
 
+	// [X2-COMBO-FEEL] Drop any remembered attack press across a respawn/re-init.
+	m_fComboInputMemoryZ		= 0.0f;
+	m_fComboInputMemoryX		= 0.0f;
+
 	m_SendSyncDataList.reserve( m_FrameBufferNum * 2 );
 	m_ReceiveSyncDataList.reserve( m_FrameBufferNum * 2 );
 //#ifdef  SERV_KTDX_OPTIMIZE_UDP_PACKET_PACK
@@ -1723,6 +1727,10 @@ void CX2GUUser::ReInit( bool bUseTeamPos, int startPosIndex )
 	
 	m_BeforeInputData.Init();
 	m_InputData.Init();
+
+	// [X2-COMBO-FEEL] Respawn / stage restart must not carry a remembered press.
+	m_fComboInputMemoryZ		= 0.0f;
+	m_fComboInputMemoryX		= 0.0f;
 
 #ifdef  X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE
     ClearAnimEventTimerOneshotFuture();
@@ -7348,6 +7356,12 @@ bool CX2GUUser::StateChange( int state, bool bDirectChange )
 	}
 
 
+	// [X2-COMBO-FEEL] The player is committing to a state change, so any attack
+	// press still held in memory has just been used.  Clearing it here is what
+	// guarantees that a single press can never start two attacks.
+	m_fComboInputMemoryZ		= 0.0f;
+	m_fComboInputMemoryX		= 0.0f;
+
 	m_FrameDataFuture.unitCondition.nextState			= state;
 	m_FrameDataFuture.unitCondition.nextSubState		= -1;
 	m_FrameDataFuture.syncData.bDirectChange			= bDirectChange;
@@ -7481,6 +7495,12 @@ bool CX2GUUser::StateChange( int state, int subState, bool bDirectChange /* = fa
 			return false;
 		}
 	}
+
+	// [X2-COMBO-FEEL] The player is committing to a state change, so any attack
+	// press still held in memory has just been used.  Clearing it here is what
+	// guarantees that a single press can never start two attacks.
+	m_fComboInputMemoryZ		= 0.0f;
+	m_fComboInputMemoryX		= 0.0f;
 
 	m_FrameDataFuture.unitCondition.nextState			= state;
 	m_FrameDataFuture.unitCondition.nextSubState		= subState;
@@ -28479,6 +28499,61 @@ void CX2GUUser::StateChangeDashIfPossible()
 void CX2GUUser::SetInputData( InputData* pInputData )
 {
 	m_OrgInputData		= *pInputData;
+
+	// [X2-COMBO-FEEL] Attack-button press memory.
+	//
+	// 'oneZ' / 'oneX' are one-frame edges taken from the keyboard lock in
+	// CKTDIManager.  Two very common situations throw that single frame away:
+	//
+	//   * the unit is in hit-stop (fStopTime / fStop2Time).  While frozen the
+	//     whole future simulation step is skipped, i.e. no state EventProcess
+	//     runs at all, so the edge expires completely unseen.  Every landed hit
+	//     produces hit-stop, so this eats inputs in the middle of a combo;
+	//   * the press lands on the last frame of a state: the edge belongs to the
+	//     old state, which is already past its input window, and the new state
+	//     starts one or more frames later with a clean 'oneZ = false'.
+	//
+	// The press is therefore remembered for X2_COMBO_INPUT_MEMORY seconds and
+	// re-presented to the state machine until the player actually changes state
+	// (StateChange() clears it) or the memory expires.  Because a successful
+	// state change always clears it, one press can never start two attacks.
+	//
+	// The shadow is applied *before* the "cannot attack" filters below on
+	// purpose: those filters are gameplay rules and must still win.
+	if( X2_COMBO_INPUT_MEMORY > 0.0f )
+	{
+		// While the unit is in hit-stop the future simulation step is skipped
+		// (see CX2GUUser::OnFrameMove), so the state machine cannot react to
+		// anything.  The memory therefore must not tick down during that time -
+		// otherwise a long hit-stop would expire it before the player could ever
+		// be answered.
+		const bool bSimulationFrozen =
+			( m_FrameDataFuture.unitCondition.fStopTime  > 0.0f ||
+			  m_FrameDataFuture.unitCondition.fStop2Time > 0.0f );
+
+		if( true == pInputData->oneZ )
+			m_fComboInputMemoryZ = X2_COMBO_INPUT_MEMORY;
+		else if( false == bSimulationFrozen && m_fComboInputMemoryZ > 0.0f )
+		{
+			m_fComboInputMemoryZ -= m_fElapsedTime;
+			if( m_fComboInputMemoryZ < 0.0f )
+				m_fComboInputMemoryZ = 0.0f;
+		}
+
+		if( true == pInputData->oneX )
+			m_fComboInputMemoryX = X2_COMBO_INPUT_MEMORY;
+		else if( false == bSimulationFrozen && m_fComboInputMemoryX > 0.0f )
+		{
+			m_fComboInputMemoryX -= m_fElapsedTime;
+			if( m_fComboInputMemoryX < 0.0f )
+				m_fComboInputMemoryX = 0.0f;
+		}
+
+		if( m_fComboInputMemoryZ > 0.0f )
+			pInputData->oneZ = true;
+		if( m_fComboInputMemoryX > 0.0f )
+			pInputData->oneX = true;
+	}
 
 	if( m_fCanNotAttackTime > 0.0f )
 	{				

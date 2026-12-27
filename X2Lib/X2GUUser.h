@@ -221,23 +221,32 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 
 
 // 0~지정된 시간사이에 특정 조건을 만족하면 flag = true로 만들고, 지정된 시간이 되었을 때 flag == true이면 지정된 상태로 바뀐다
+// [X2-COMBO-FEEL] This legacy variant has no lower bound (a press from the very
+// first frame of the state was always accepted), so only the post-buffer is
+// applied here - to keep the recovery-side tolerance identical to the _EX_
+// variant.  X2_COMBO_INPUT_POST_BUFFER = 0.0f restores the original code.
 #define ELSE_IF_STATE_CHANGE_ON_( iEventFlagIndex, fInputTiming, fChangeTiming, bCondition, iStateID ) \
 	else if( m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] == true && m_pXSkinAnimFuture->GetNowAnimationTime() > (float)(fChangeTiming) ) \
 	{ StateChange( (iStateID) ); m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = false; } \
-	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(fInputTiming) ) \
+	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(fInputTiming) + (float)X2_COMBO_INPUT_POST_BUFFER ) \
 	{ m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = true; }
 
 #ifdef ELSWORD_SHEATH_KNIGHT
 // 0~지정된 시간사이에 특정 조건을 만족하면 flag = true로 만들고, 지정된 시간이 되었을 때 flag == true이면 지정된 상태로 바뀐다
+// [X2-COMBO-FEEL] The window bounds are widened by X2_COMBO_INPUT_PRE_BUFFER /
+// X2_COMBO_INPUT_POST_BUFFER (see KTDXLIB/KTDX.h).  Only the *acceptance* of the
+// press is widened; the state change itself still happens at fChangeTiming, so no
+// lua-authored combo timing is altered.  Both knobs at 0.0f -> original code.
 #define IF_STATE_CHANGE_ON_EX_( iEventFlagIndex, fInputTimingStart, fInputTiming, fChangeTiming, bCondition, iStateID ) \
 	if( m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] == true && m_pXSkinAnimFuture->GetNowAnimationTime() > (float)(fChangeTiming) ) \
 	{ StateChange( (iStateID) ); m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = false; } \
-	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(fInputTiming) && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(fInputTimingStart) ) \
+	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(fInputTiming) + (float)X2_COMBO_INPUT_POST_BUFFER && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(fInputTimingStart) - (float)X2_COMBO_INPUT_PRE_BUFFER ) \
 	{ m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = true; }
+// [X2-COMBO-FEEL] Same widened window as IF_STATE_CHANGE_ON_EX_ above.
 #define ELSE_IF_STATE_CHANGE_ON_EX_( iEventFlagIndex, fInputTimingStart, fInputTiming, fChangeTiming, bCondition, iStateID ) \
 	else if( m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] == true && m_pXSkinAnimFuture->GetNowAnimationTime() > (float)(fChangeTiming) ) \
 	{ StateChange( (iStateID) ); m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = false; } \
-	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(fInputTiming) && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(fInputTimingStart) ) \
+	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(fInputTiming) + (float)X2_COMBO_INPUT_POST_BUFFER && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(fInputTimingStart) - (float)X2_COMBO_INPUT_PRE_BUFFER ) \
 	{ m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = true; }
 #endif ELSWORD_SHEATH_KNIGHT
 
@@ -245,19 +254,19 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 #define IF_STATE_CHANGE_ON_EX_STRUCT( iEventFlagIndex, iEventTImeIndex, bCondition, iStateID ) \
 	if( m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] == true && m_pXSkinAnimFuture->GetNowAnimationTime() > (float)(m_fEventTime[iEventTImeIndex].stateChange) ) \
 	{ StateChange( (iStateID) ); m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = false; } \
-	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(m_fEventTime[iEventTImeIndex].keyInputEnd) && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(m_fEventTime[iEventTImeIndex].keyInputStart) ) \
+	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(m_fEventTime[iEventTImeIndex].keyInputEnd) + (float)X2_COMBO_INPUT_POST_BUFFER && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(m_fEventTime[iEventTImeIndex].keyInputStart) - (float)X2_COMBO_INPUT_PRE_BUFFER ) \
 	{ m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = true; }
 #define ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( iEventFlagIndex, iEventTImeIndex, bCondition, iStateID ) \
 	else if( m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] == true && m_pXSkinAnimFuture->GetNowAnimationTime() > (float)(m_fEventTime[iEventTImeIndex].stateChange) ) \
 	{ StateChange( (iStateID) ); m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = false; } \
-	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(m_fEventTime[iEventTImeIndex].keyInputEnd) && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(m_fEventTime[iEventTImeIndex].keyInputStart) ) \
+	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(m_fEventTime[iEventTImeIndex].keyInputEnd) + (float)X2_COMBO_INPUT_POST_BUFFER && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(m_fEventTime[iEventTImeIndex].keyInputStart) - (float)X2_COMBO_INPUT_PRE_BUFFER ) \
 	{ m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = true; }
 #endif //NEW_CHARACTER_EL
 
 #ifdef SERV_ARA_CHANGE_CLASS_SECOND // 김태환
 // 0~지정된 시간사이에 특정 조건을 만족하면 flag = true로 만든다
 #define ELSE_IF_SET_EVENT_FLAG( iEventFlagIndex, fInputTimingStart, fInputTiming, bCondition ) \
-	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(fInputTiming) && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(fInputTimingStart) ) \
+	else if( true == (bCondition) && m_pXSkinAnimFuture->GetNowAnimationTime() < (float)(fInputTiming) + (float)X2_COMBO_INPUT_POST_BUFFER && m_pXSkinAnimFuture->GetNowAnimationTime() >= (float)(fInputTimingStart) - (float)X2_COMBO_INPUT_PRE_BUFFER ) \
 	{ m_FrameDataFuture.stateParam.bEventFlagList[(int)(iEventFlagIndex)] = true; }
 #endif // SERV_ARA_CHANGE_CLASS_SECOND
 
@@ -3460,6 +3469,13 @@ public:
 		InputData										m_BeforeInputData;	/// 이것도 pureRight과 pureLeft만 가지고 있으면 됨
 		InputData										m_InputData;		/// 개인적인 생각으로는 이것도 있을 필요가 없을 것 같은데...
 		InputData										m_OrgInputData;		/// 기폭을 위해서 사용하는 듯 한데, pureX와 pureZ만 가지고 잇으면 됨
+
+		// [X2-COMBO-FEEL] Remaining lifetime (seconds) of an attack-button press that
+		// the state machine has not been able to see yet (it was pressed during a
+		// hit-stop, or on the frame before the next state was entered).  See
+		// CX2GUUser::SetInputData() and X2_COMBO_INPUT_MEMORY in KTDXLIB/KTDX.h.
+		float											m_fComboInputMemoryZ;
+		float											m_fComboInputMemoryX;
 
 		//optimization
 		vector<SyncData>								m_SendSyncDataList;		/// 전송할 SyncData를 저장

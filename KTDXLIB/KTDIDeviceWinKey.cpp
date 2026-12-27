@@ -4,7 +4,8 @@
 
 #include ".\ktdideviceWinKey.h"
 
-#define DOUBLE_INPUT_GAP 0.4f
+// [X2-COMBO-FEEL] Single source of truth for the double-tap (dash) gap.
+#define DOUBLE_INPUT_GAP X2_DOUBLE_INPUT_GAP
 
 CKTDIDeviceWinKey::CKTDIDeviceWinKey()
 {
@@ -101,8 +102,10 @@ BOOL CKTDIDeviceWinKey::Read( DWORD dwStepTime_, float fElapsedTime_ )
 		if( !( m_State[i] & 0x80 ) )
 			m_Locks[i] = FALSE;
 
+		// [X2-COMBO-FEEL] Measured from the release of the first tap (see KTDIDevice.cpp).
 		if( m_DoubleKeyCheck[i].bFirstDown == true 
-			&& m_DoubleKeyCheck[i].bDoubleOK == false )
+			&& m_DoubleKeyCheck[i].bDoubleOK == false
+			&& m_DoubleKeyCheck[i].bKeyUp == true )
 		{
 			m_DoubleKeyCheck[i].fTimeOut -= fElapsedTime_;
 			if( m_DoubleKeyCheck[i].fTimeOut < 0.0f )
