@@ -119,18 +119,21 @@
 //       if( flag && animTime > stateChange ) -> change state
 //
 //   so a press is *accepted* inside the window and the actual state change
-//   is deferred to 'stateChange'.  Two things went wrong for the player:
+//   is deferred to 'stateChange'.  Three things go wrong for the player:
 //
-//   (1) A press one frame before the window opened was thrown away, because
-//       of the hard lower bound.  That is the classic "the combo did not come
-//       out" feeling, and it got more likely the more the window was narrowed.
-//   (2) A press during hit-stop (fStopTime / fStop2Time) was thrown away as
+//   (1) A press one frame before the window opened is thrown away, because of
+//       the hard lower bound.  That is the classic "the combo did not come
+//       out" feeling, and it gets more likely the narrower the window is.
+//   (2) A press during hit-stop (fStopTime / fStop2Time) is thrown away as
 //       well: while the frame is frozen the state machine does not run at
 //       all, so the single-frame 'oneZ' edge simply expires unseen.
+//   (3) A press while m_fCanNotAttackTime is running is deleted by the filter
+//       in SetInputData(), and a press from the last frames of a state belongs
+//       to a state that is already past its window.
 //
-//   The three knobs below address those two cases without touching a single
-//   existing lua timing value, so nothing about which combo is possible at
-//   which animation time changes - only the tolerance around it.
+//   The knobs below address those without touching a single existing lua
+//   timing value, so nothing about which combo is possible at which animation
+//   time changes - only the tolerance around it.
 //////////////////////////////////////////////////////////////////////////
 
 // (1) Input window tolerance, applied inside the
@@ -151,14 +154,32 @@
 
 // (2) Attack-button press memory (see CX2GUUser::SetInputData).
 //
-//     'oneZ' / 'oneX' are one-frame edges.  When that one frame lands inside
-//     a hit-stop the edge is lost, because the state machine is frozen.  This
-//     is the reason a long combo can feel like it "swallows" an input on the
-//     hit right before the next attack.
+//     'oneZ' / 'oneX' are one-frame edges, and (2) + (3) above delete exactly
+//     those single frames - in both cases the player did press the button he
+//     meant to press.  m_fCanNotAttackTime is armed by the state script (144
+//     places, 0.1 .. 0.5 s); the most common one is the end of an attack:
 //
-//     The press is now remembered for this long and re-presented to the
-//     state machine, but only until the player's next state change consumes
-//     it, so it can never start a second attack on its own.
+//         if( m_pXSkinAnimFuture->IsAnimationEnd() == true )
+//         {
+//             StateChange( USI_WAIT );
+//             m_fCanNotAttackTime = 0.1f;
+//         }
+//
+//     so pressing Z as the previous attack ends - the normal way to keep a
+//     combo going - was silently dropped.
+//
+//     The press is now remembered for this long and re-presented to the state
+//     machine.  The timer does not run down while the unit is frozen or while
+//     m_fCanNotAttackTime is active - in both cases the state machine is not
+//     allowed to react, so letting the memory expire there would be pointless.
+//     The memory is cleared by every state change, so one press can never
+//     start two attacks, and in practice it is bounded by "until the current
+//     state ends".
+//
+//     Covered edges: oneZ, oneX, oneDoubleZ, oneDoubleX.  The double-tap
+//     variants are included because the Sheath Knight and Ara "XXX loop"
+//     finishers are guarded by oneDoubleX; the direction keys, the skill keys
+//     and pure/pureDouble are level (not edge) inputs and need no memory.
 //
 //     0.0f disables the memory and restores the original behaviour exactly.
 #define X2_COMBO_INPUT_MEMORY                       0.08f

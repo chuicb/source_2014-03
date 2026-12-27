@@ -3472,10 +3472,15 @@ public:
 
 		// [X2-COMBO-FEEL] Remaining lifetime (seconds) of an attack-button press that
 		// the state machine has not been able to see yet (it was pressed during a
-		// hit-stop, or on the frame before the next state was entered).  See
-		// CX2GUUser::SetInputData() and X2_COMBO_INPUT_MEMORY in KTDXLIB/KTDX.h.
+		// hit-stop or an m_fCanNotAttackTime lock, or on the frame before the next
+		// state was entered).  Z / X and their double-tap variants - the Sheath
+		// Knight and Ara "XXX loop" chains test oneDoubleX, so it needs the same
+		// treatment.  See CX2GUUser::SetInputData() and X2_COMBO_INPUT_MEMORY in
+		// KTDXLIB/KTDX.h.
 		float											m_fComboInputMemoryZ;
 		float											m_fComboInputMemoryX;
+		float											m_fComboInputMemoryDZ;
+		float											m_fComboInputMemoryDX;
 
 		//optimization
 		vector<SyncData>								m_SendSyncDataList;		/// 전송할 SyncData를 저장

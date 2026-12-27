@@ -828,6 +828,8 @@ CX2GUUser::CX2GUUser( int unitIndex, int teamNum,
 	// [X2-COMBO-FEEL] Drop any remembered attack press across a respawn/re-init.
 	m_fComboInputMemoryZ		= 0.0f;
 	m_fComboInputMemoryX		= 0.0f;
+	m_fComboInputMemoryDZ		= 0.0f;
+	m_fComboInputMemoryDX		= 0.0f;
 
 	m_SendSyncDataList.reserve( m_FrameBufferNum * 2 );
 	m_ReceiveSyncDataList.reserve( m_FrameBufferNum * 2 );
@@ -1731,6 +1733,8 @@ void CX2GUUser::ReInit( bool bUseTeamPos, int startPosIndex )
 	// [X2-COMBO-FEEL] Respawn / stage restart must not carry a remembered press.
 	m_fComboInputMemoryZ		= 0.0f;
 	m_fComboInputMemoryX		= 0.0f;
+	m_fComboInputMemoryDZ		= 0.0f;
+	m_fComboInputMemoryDX		= 0.0f;
 
 #ifdef  X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE
     ClearAnimEventTimerOneshotFuture();
@@ -7361,6 +7365,8 @@ bool CX2GUUser::StateChange( int state, bool bDirectChange )
 	// guarantees that a single press can never start two attacks.
 	m_fComboInputMemoryZ		= 0.0f;
 	m_fComboInputMemoryX		= 0.0f;
+	m_fComboInputMemoryDZ		= 0.0f;
+	m_fComboInputMemoryDX		= 0.0f;
 
 	m_FrameDataFuture.unitCondition.nextState			= state;
 	m_FrameDataFuture.unitCondition.nextSubState		= -1;
@@ -7501,6 +7507,8 @@ bool CX2GUUser::StateChange( int state, int subState, bool bDirectChange /* = fa
 	// guarantees that a single press can never start two attacks.
 	m_fComboInputMemoryZ		= 0.0f;
 	m_fComboInputMemoryX		= 0.0f;
+	m_fComboInputMemoryDZ		= 0.0f;
+	m_fComboInputMemoryDX		= 0.0f;
 
 	m_FrameDataFuture.unitCondition.nextState			= state;
 	m_FrameDataFuture.unitCondition.nextSubState		= subState;
@@ -28502,13 +28510,18 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 
 	// [X2-COMBO-FEEL] Attack-button press memory.
 	//
-	// 'oneZ' / 'oneX' are one-frame edges taken from the keyboard lock in
-	// CKTDIManager.  Two very common situations throw that single frame away:
+	// 'oneZ' / 'oneX' (and the double-tap variants oneDoubleZ / oneDoubleX) are
+	// one-frame edges taken from the keyboard lock in CKTDIManager.  Three very
+	// common situations throw that single frame away:
 	//
 	//   * the unit is in hit-stop (fStopTime / fStop2Time).  While frozen the
 	//     whole future simulation step is skipped, i.e. no state EventProcess
 	//     runs at all, so the edge expires completely unseen.  Every landed hit
 	//     produces hit-stop, so this eats inputs in the middle of a combo;
+	//   * m_fCanNotAttackTime is running.  The state script arms it on purpose
+	//     (0.1 .. 0.5 s, most often right when a combo returns to WAIT), and
+	//     the filter below zeroes oneZ/oneX for its whole duration, so an
+	//     attack pressed just as the previous one ended is simply dropped;
 	//   * the press lands on the last frame of a state: the edge belongs to the
 	//     old state, which is already past its input window, and the new state
 	//     starts one or more frames later with a clean 'oneZ = false'.
@@ -28522,37 +28535,52 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 	// purpose: those filters are gameplay rules and must still win.
 	if( X2_COMBO_INPUT_MEMORY > 0.0f )
 	{
-		// While the unit is in hit-stop the future simulation step is skipped
-		// (see CX2GUUser::OnFrameMove), so the state machine cannot react to
-		// anything.  The memory therefore must not tick down during that time -
-		// otherwise a long hit-stop would expire it before the player could ever
-		// be answered.
-		const bool bSimulationFrozen =
+		// The memory must not tick down while the unit simply *cannot* act,
+		// otherwise it expires exactly in the window the player is waiting for.
+		// Two such situations exist:
+		//
+		//   * hit-stop - the whole future simulation step is skipped (see
+		//     CX2GUUser::OnFrameMove), so no state EventProcess runs at all;
+		//   * m_fCanNotAttackTime - the state deliberately forbids attacking for
+		//     a while (0.1 .. 0.5 s, the length comes from the state script).
+		//     The filter further down zeroes oneZ/oneX for its whole duration,
+		//     so a press inside it is normally thrown away and the player has to
+		//     press a second time.  Keeping the press alive instead lets the
+		//     attack come out on the first frame the state allows it again.
+		const bool bActionBlocked =
 			( m_FrameDataFuture.unitCondition.fStopTime  > 0.0f ||
-			  m_FrameDataFuture.unitCondition.fStop2Time > 0.0f );
+			  m_FrameDataFuture.unitCondition.fStop2Time > 0.0f ||
+			  m_fCanNotAttackTime > 0.0f );
 
-		if( true == pInputData->oneZ )
-			m_fComboInputMemoryZ = X2_COMBO_INPUT_MEMORY;
-		else if( false == bSimulationFrozen && m_fComboInputMemoryZ > 0.0f )
+		// [0] = Z, [1] = X, [2] = double-tap Z, [3] = double-tap X.
+		// The double-tap variants matter as well: the Sheath Knight and Ara
+		// "XXX loop" chains are guarded by m_InputData.oneDoubleX, so the same
+		// one-frame loss silently breaks those finishers.
+		bool* pEdge[4] =
 		{
-			m_fComboInputMemoryZ -= m_fElapsedTime;
-			if( m_fComboInputMemoryZ < 0.0f )
-				m_fComboInputMemoryZ = 0.0f;
-		}
-
-		if( true == pInputData->oneX )
-			m_fComboInputMemoryX = X2_COMBO_INPUT_MEMORY;
-		else if( false == bSimulationFrozen && m_fComboInputMemoryX > 0.0f )
+			&pInputData->oneZ,      &pInputData->oneX,
+			&pInputData->oneDoubleZ, &pInputData->oneDoubleX
+		};
+		float* pMemory[4] =
 		{
-			m_fComboInputMemoryX -= m_fElapsedTime;
-			if( m_fComboInputMemoryX < 0.0f )
-				m_fComboInputMemoryX = 0.0f;
-		}
+			&m_fComboInputMemoryZ,   &m_fComboInputMemoryX,
+			&m_fComboInputMemoryDZ,  &m_fComboInputMemoryDX
+		};
 
-		if( m_fComboInputMemoryZ > 0.0f )
-			pInputData->oneZ = true;
-		if( m_fComboInputMemoryX > 0.0f )
-			pInputData->oneX = true;
+		for( int i = 0; i < 4; ++i )
+		{
+			if( true == *pEdge[i] )
+				*pMemory[i] = X2_COMBO_INPUT_MEMORY;
+			else if( false == bActionBlocked && *pMemory[i] > 0.0f )
+			{
+				*pMemory[i] -= m_fElapsedTime;
+				if( *pMemory[i] < 0.0f )
+					*pMemory[i] = 0.0f;
+			}
+
+			if( *pMemory[i] > 0.0f )
+				*pEdge[i] = true;
+		}
 	}
 
 	if( m_fCanNotAttackTime > 0.0f )
