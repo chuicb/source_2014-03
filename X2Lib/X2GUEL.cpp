@@ -5528,7 +5528,7 @@ void CX2GUEL::ComboXXEventProcess()
 		StateChange( USI_WAIT );
 	}
 #ifdef SERV_ELESIS_SECOND_CLASS_CHANGE	  // 김종훈, 엘리시스 1-2 그랜드 마스터, 2-2 블레이징 하트
-	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 2, 2, m_InputData.pureDown == true && m_InputData.oneX == true && 
+	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 2, 2, ( m_InputData.pureDown == true || true == IsRecentTapDown() ) && m_InputData.oneX == true && 
 		CX2Unit::UC_ELESIS_GRAND_MASTER == GetUnitClass(), ESI_COMBO_SGM_XX_DOWN_X_START )
 #endif // SERV_ELESIS_SECOND_CLASS_CHANGE // 김종훈, 엘리시스 1-2 그랜드 마스터, 2-2 블레이징 하트	
 	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 0, 0, m_InputData.oneX == true, ESI_COMBO_XXX )

@@ -9526,7 +9526,7 @@ void CX2GUEve::ENSI_COMBO_ZZZ_EventProcess()
 		StateChange( USI_JUMP_DOWN );
 		m_FrameDataFuture.syncData.position.y -= LINE_RADIUS * 1.5f;
 	}
-	ELSE_IF_STATE_CHANGE_ON_EX_( 2, m_fEventTime[2].keyInputStart, m_fEventTime[2].keyInputEnd, m_fEventTime[2].stateChange, (m_InputData.oneZ == true && m_InputData.pureDown == true), ENSI_COMBO_ZZZdownZ )
+	ELSE_IF_STATE_CHANGE_ON_EX_( 2, m_fEventTime[2].keyInputStart, m_fEventTime[2].keyInputEnd, m_fEventTime[2].stateChange, (m_InputData.oneZ == true && ( m_InputData.pureDown == true || true == IsRecentTapDown() )), ENSI_COMBO_ZZZdownZ )
 #ifdef SERV_EVE_BATTLE_SERAPH
 		ELSE_IF_STATE_CHANGE_ON_EX_( 3, m_fEventTime[3].keyInputStart, m_fEventTime[3].keyInputEnd, m_fEventTime[3].stateChange, m_InputData.oneZ == true && 
 		( GetUnit()->GetClass() == CX2Unit::UC_EVE_ELECTRA || GetUnit()->GetClass() == CX2Unit::UC_EVE_BATTLE_SERAPH ) &&
@@ -10119,7 +10119,7 @@ void CX2GUEve::ENSI_COMBO_ZZZdownZ_EventProcess()
 		StateChange( ENSI_COMBO_ZZZdownZZ );
 		m_FrameDataFuture.stateParam.bEventFlagList[0] = false;
 	}
-	else if( m_InputData.oneZ == true && m_InputData.pureDown == true &&
+	else if( m_InputData.oneZ == true && ( m_InputData.pureDown == true || true == IsRecentTapDown() ) &&
 		m_pXSkinAnimFuture->GetNowAnimationTime() < 0.53f )
 	{
 		switch( GetUnit()->GetClass() )
@@ -10575,8 +10575,8 @@ void CX2GUEve::ENSI_COMBO_XX_EventProcess()
 	{
 		m_FrameDataFuture.stateParam.bEventFlagList[5] = true;
 	}
-	ELSE_IF_STATE_CHANGE_ON_EX_( 4, m_fEventTime[4].keyInputStart, m_fEventTime[4].keyInputEnd, m_fEventTime[4].stateChange, m_InputData.oneX == true && m_InputData.pureDown == true && GetUnit()->GetClass() == CX2Unit::UC_EVE_CODE_EMPRESS, ENSI_EP_COMBO_XXdownX )
-		ELSE_IF_STATE_CHANGE_ON_EX_( 2, m_fEventTime[2].keyInputStart, m_fEventTime[2].keyInputEnd, m_fEventTime[2].stateChange, m_InputData.oneX == true && m_InputData.pureDown == true, ENSI_COMBO_XXdownX )
+	ELSE_IF_STATE_CHANGE_ON_EX_( 4, m_fEventTime[4].keyInputStart, m_fEventTime[4].keyInputEnd, m_fEventTime[4].stateChange, m_InputData.oneX == true && ( m_InputData.pureDown == true || true == IsRecentTapDown() ) && GetUnit()->GetClass() == CX2Unit::UC_EVE_CODE_EMPRESS, ENSI_EP_COMBO_XXdownX )
+		ELSE_IF_STATE_CHANGE_ON_EX_( 2, m_fEventTime[2].keyInputStart, m_fEventTime[2].keyInputEnd, m_fEventTime[2].stateChange, m_InputData.oneX == true && ( m_InputData.pureDown == true || true == IsRecentTapDown() ), ENSI_COMBO_XXdownX )
 		ELSE_IF_STATE_CHANGE_ON_EX_( 1, m_fEventTime[1].keyInputStart, m_fEventTime[1].keyInputEnd, m_fEventTime[1].stateChange, m_InputData.oneX == true &&
 		( ( m_InputData.pureRight == true && m_FrameDataFuture.syncData.bIsRight == true ) || 
 		( m_InputData.pureLeft == true && m_FrameDataFuture.syncData.bIsRight == false ) ), ENSI_COMBO_XXfrontX )

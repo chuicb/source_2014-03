@@ -831,8 +831,10 @@ CX2GUUser::CX2GUUser( int unitIndex, int teamNum,
 	m_fComboInputMemoryDZ		= 0.0f;
 	m_fComboInputMemoryDX		= 0.0f;
 	m_fComboInputMemoryU		= 0.0f;
+	m_fComboInputMemoryDown		= 0.0f;
 	m_fComboInputTapRight		= 0.0f;
 	m_fComboInputTapLeft		= 0.0f;
+	m_fComboInputTapDown		= 0.0f;
 	m_fComboInputLastTime		= 0.0f;
 
 	m_SendSyncDataList.reserve( m_FrameBufferNum * 2 );
@@ -1740,8 +1742,10 @@ void CX2GUUser::ReInit( bool bUseTeamPos, int startPosIndex )
 	m_fComboInputMemoryDZ		= 0.0f;
 	m_fComboInputMemoryDX		= 0.0f;
 	m_fComboInputMemoryU		= 0.0f;
+	m_fComboInputMemoryDown		= 0.0f;
 	m_fComboInputTapRight		= 0.0f;
 	m_fComboInputTapLeft		= 0.0f;
+	m_fComboInputTapDown		= 0.0f;
 	m_fComboInputLastTime		= 0.0f;
 
 #ifdef  X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE
@@ -28557,12 +28561,17 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 		//     so a press inside it is normally thrown away and the player has to
 		//     press a second time.  Keeping the press alive instead lets the
 		//     attack come out on the first frame the state allows it again.
+		//   * m_fCanNotJumpTime - the same rule for the jump key (armed by the end
+		//     of an aerial attack, 0.2 s in every character).  Only in effect while
+		//     X2_COMBO_INPUT_HOLD_JUMP is on; see KTDXLIB/KTDX.h (2f).
 		const bool bActionBlocked =
 			( m_FrameDataFuture.unitCondition.fStopTime  > 0.0f ||
 			  m_FrameDataFuture.unitCondition.fStop2Time > 0.0f ||
-			  m_fCanNotAttackTime > 0.0f );
+			  m_fCanNotAttackTime > 0.0f ||
+			  ( X2_COMBO_INPUT_HOLD_JUMP > 0.0f && m_fCanNotJumpTime > 0.0f ) );
 
-		// [0] = Z, [1] = X, [2] = double-tap Z, [3] = double-tap X, [4] = UP.
+		// [0] = Z, [1] = X, [2] = double-tap Z, [3] = double-tap X, [4] = UP,
+		// [5] = DOWN.
 		// The double-tap variants matter as well: the Sheath Knight and Ara
 		// "XXX loop" chains are guarded by m_InputData.oneDoubleX, so the same
 		// one-frame loss silently breaks those finishers.
@@ -28572,17 +28581,17 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 		// pureUp / pureDoubleUp.  It is the one entry that is never carried across
 		// a transition (see ClearOrCarryComboInputMemory): the states that read it
 		// are exactly the jump states the carry would deliver it into.
-		bool* pEdge[5] =
+		bool* pEdge[6] =
 		{
 			&pInputData->oneZ,      &pInputData->oneX,
 			&pInputData->oneDoubleZ, &pInputData->oneDoubleX,
-			&pInputData->oneUp
+			&pInputData->oneUp,     &pInputData->oneDown
 		};
-		float* pMemory[5] =
+		float* pMemory[6] =
 		{
 			&m_fComboInputMemoryZ,   &m_fComboInputMemoryX,
 			&m_fComboInputMemoryDZ,  &m_fComboInputMemoryDX,
-			&m_fComboInputMemoryU
+			&m_fComboInputMemoryU,   &m_fComboInputMemoryDown
 		};
 
 		// A hard stall must not leave a press armed.  CX2Game::KeyProcess() returns
@@ -28599,9 +28608,10 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 			m_fComboInputMemoryDZ	= 0.0f;
 			m_fComboInputMemoryDX	= 0.0f;
 			m_fComboInputMemoryU	= 0.0f;
+			m_fComboInputMemoryDown	= 0.0f;
 		}
 
-		for( int i = 0; i < 5; ++i )
+		for( int i = 0; i < 6; ++i )
 		{
 			if( true == *pEdge[i] )
 				*pMemory[i] = X2_COMBO_INPUT_MEMORY;
@@ -28809,6 +28819,20 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 		}
 	}
 
+	// [X2-COMBO-FEEL] Down flick memory, see X2_COMBO_DOWN_TAP.  It only feeds
+	// the down-variant chord tests; pureDown itself is left alone.
+	if( X2_COMBO_DOWN_TAP > 0.0f )
+	{
+		if( true == pInputData->oneDown )
+			m_fComboInputTapDown = X2_COMBO_DOWN_TAP;
+		else if( m_fComboInputTapDown > 0.0f )
+		{
+			m_fComboInputTapDown -= m_fElapsedTime;
+			if( m_fComboInputTapDown < 0.0f )
+				m_fComboInputTapDown = 0.0f;
+		}
+	}
+
 	m_BeforeInputData	= m_InputData;
 	m_InputData			= *pInputData;	// kimhc // m_InputData는 GUUser의 InputData, pInputData가 가리키는 m_InputData는 X2Game의 InputData 이다.
 
@@ -28846,6 +28870,7 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 	pInputData->oneDoubleZ	= pInputData->oneDoubleZ	&& m_OrgInputData.oneDoubleZ;
 	pInputData->oneDoubleX	= pInputData->oneDoubleX	&& m_OrgInputData.oneDoubleX;
 	pInputData->oneUp		= pInputData->oneUp		&& m_OrgInputData.oneUp;
+	pInputData->oneDown		= pInputData->oneDown		&& m_OrgInputData.oneDown;
 
 //#ifdef TRANSFORMER_TEST
 //

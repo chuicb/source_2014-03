@@ -9897,7 +9897,7 @@ void CX2GULire_ElvenRanger::ComboX3EventProcess()
 	{
 		StateChange( USI_WAIT );
 	}
-	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 2, 2, m_InputData.pureDown && m_InputData.oneX == true, LESI_COMBO_X4DOWN )
+	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 2, 2, ( m_InputData.pureDown || true == IsRecentTapDown() ) && m_InputData.oneX == true, LESI_COMBO_X4DOWN )
 	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 1, 1, m_InputData.pureUp && m_InputData.oneX == true, LESI_COMBO_X4UP )
 	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 0, 0, m_InputData.oneX == true, LESI_COMBO_X4 )
 	SKILL_CANCEL_AFTER( m_fSkillCancelAfter )
@@ -9945,10 +9945,10 @@ void CX2GULire_ElvenRanger::ComboX3EventProcess()
 		m_FrameDataFuture.stateParam.bEventFlagList[2] = false;
 	}
 #ifdef BALANCE_PATCH_20120329
-	else if( m_InputData.oneX == true && m_InputData.pureDown && 
+	else if( m_InputData.oneX == true && ( m_InputData.pureDown || true == IsRecentTapDown() ) && 
 		m_pXSkinAnimFuture->GetNowAnimationTime() >= 0.4666f && m_pXSkinAnimFuture->GetNowAnimationTime() < fChangeTime )
 #else
-	else if( m_InputData.oneX == true && m_InputData.pureDown && m_pXSkinAnimFuture->GetNowAnimationTime() <= fChangeTime )
+	else if( m_InputData.oneX == true && ( m_InputData.pureDown || true == IsRecentTapDown() ) && m_pXSkinAnimFuture->GetNowAnimationTime() <= fChangeTime )
 #endif
 	{
 		m_FrameDataFuture.stateParam.bEventFlagList[0] = false;
@@ -11073,7 +11073,7 @@ void CX2GULire_ElvenRanger::LESI_SNIPING_RANGER_DASH_COMBO_X2_EventProcess()
 		StateChange( LESI_SNIPING_RANGER_DASH_COMBO_X3 );
 		m_FrameDataFuture.stateParam.bEventFlagList[2] = false;
 	}
-	else if( m_InputData.oneX == true && m_InputData.pureDown && m_pXSkinAnimFuture->GetNowAnimationTime() <= fChangeTime )
+	else if( m_InputData.oneX == true && ( m_InputData.pureDown || true == IsRecentTapDown() ) && m_pXSkinAnimFuture->GetNowAnimationTime() <= fChangeTime )
 	{
 		m_FrameDataFuture.stateParam.bEventFlagList[0] = false;
 		m_FrameDataFuture.stateParam.bEventFlagList[1] = false;
@@ -20396,7 +20396,7 @@ void CX2GULire_ElvenRanger::SnipingRangerComboX3EventProcess()
 		StateChange( USI_WAIT );
 	}	
 	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 1, 1, m_InputData.oneX == true && m_InputData.pureUp, LESI_COMBO_X4UP )
-	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 2, 2, m_InputData.oneX == true && m_InputData.pureDown, LESI_COMBO_X4DOWN )
+	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 2, 2, m_InputData.oneX == true && ( m_InputData.pureDown || true == IsRecentTapDown() ), LESI_COMBO_X4DOWN )
 	ELSE_IF_STATE_CHANGE_ON_EX_STRUCT( 0, 0, m_InputData.oneX == true, LESI_COMBO_X4 )
 	WALK_CANCEL_AFTER( m_fWalkCancelAfter )
 	DASH_CANCEL_AFTER( m_fDashCancelAfter )
@@ -20439,7 +20439,7 @@ void CX2GULire_ElvenRanger::SnipingRangerComboX3EventProcess()
 		StateChange( LESI_COMBO_X4DOWN );
 		m_FrameDataFuture.stateParam.bEventFlagList[2] = false;
 	}
-	else if( m_InputData.oneX == true && m_InputData.pureDown && 
+	else if( m_InputData.oneX == true && ( m_InputData.pureDown || true == IsRecentTapDown() ) && 
 		m_pXSkinAnimFuture->GetNowAnimationTime() >= 0.6f && m_pXSkinAnimFuture->GetNowAnimationTime() < fChangeTime )
 	{
 		m_FrameDataFuture.stateParam.bEventFlagList[0] = false;

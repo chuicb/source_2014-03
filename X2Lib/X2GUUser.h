@@ -1691,6 +1691,11 @@ public:
 		// that a flick of the stick cancels the attack the same way holding it
 		// does.  Both return false when the knob is 0.0f, which makes the macros
 		// evaluate exactly as they did before.
+		// [X2-COMBO-FEEL] Down flick, see X2_COMBO_DOWN_TAP in KTDXLIB/KTDX.h.
+		// Used by the down-variant chord tests only (X4DOWN, dash combo X3 down,
+		// Eve's ZZZdownZ/XXdownX, EL's XX down X).  False when the knob is 0.0f.
+		bool						IsRecentTapDown() const		{ return ( X2_COMBO_DOWN_TAP > 0.0f && m_fComboInputTapDown > 0.0f ); }
+
 		bool						IsRecentTapRight() const	{ return ( X2_COMBO_WALK_TAP > 0.0f && m_fComboInputTapRight > 0.0f ); }
 		bool						IsRecentTapLeft() const		{ return ( X2_COMBO_WALK_TAP > 0.0f && m_fComboInputTapLeft  > 0.0f ); }
 
@@ -1705,6 +1710,8 @@ public:
 			m_fComboInputMemoryDX	= 0.0f;
 			m_fComboInputMemoryU	= 0.0f;		// jump is never carried either: the
 												// jump states are the ones that read it
+			m_fComboInputMemoryDown	= 0.0f;		// down is not carried: it drives the
+												// descend / drop-through states
 
 			if( X2_COMBO_INPUT_CARRY > 0.0f && true == IsInputCarryState( iNextStateID ) )
 			{
@@ -3553,8 +3560,10 @@ public:
 		float											m_fComboInputMemoryDZ;
 		float											m_fComboInputMemoryDX;
 		float											m_fComboInputMemoryU;
+		float											m_fComboInputMemoryDown;
 		float											m_fComboInputTapRight;
 		float											m_fComboInputTapLeft;
+		float											m_fComboInputTapDown;
 		float											m_fComboInputLastTime;	/// m_fTime of the previous SetInputData(), see X2_COMBO_INPUT_STALL_RESET
 
 		//optimization

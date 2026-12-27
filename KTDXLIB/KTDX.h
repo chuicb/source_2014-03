@@ -177,7 +177,7 @@
 //     state ends".  The single exception is the jump / dash carry described in
 //     (2c) below, which is bounded by X2_COMBO_INPUT_CARRY.
 //
-//     Covered edges: oneZ, oneX, oneDoubleZ, oneDoubleX, oneUp.  The double-tap
+//     Covered edges: oneZ, oneX, oneDoubleZ, oneDoubleX, oneUp, oneDown.  The double-tap
 //     variants are included because the Sheath Knight and Ara "XXX loop"
 //     finishers are guarded by oneDoubleX.  oneUp is the aerial movement key -
 //     double jump, wall jump, levitation - and it is an edge input just like
@@ -262,6 +262,41 @@
 //      0.0f disables it, and the macros then evaluate exactly as before.
 #define X2_COMBO_WALK_TAP                          0.06f
 
+// (2e) Down flick, for the down-variants of the attack chains.
+//
+//      The down variant of a chain (X4DOWN, the dash combo X3 down, Eve's
+//      ZZZdownZ / XXdownX, EL's XX down X) is selected by "down is held while
+//      the attack key is pressed".  Pressing down first and then the attack key
+//      is covered by the press memory above; the other order - flick down and
+//      then hit the attack key - is not, because by then pureDown is already
+//      false again.  That is exactly the order a player uses when chaining the
+//      move repeatedly down a staircase or a slope ("plowing"), and when the
+//      flick misses, the plain variant comes out instead of the down one.
+//
+//      The flick is remembered for this long and accepted by those chord tests
+//      (CX2GUUser::IsRecentTapDown).  Nothing else reads it: pureDown itself,
+//      the physics that uses it, and every other input are untouched.
+//
+//      0.0f disables it and every chord test then evaluates as before.
+#define X2_COMBO_DOWN_TAP                          0.06f
+
+// (2f) Let the press memory survive the "no jump" lock.
+//
+//      m_fCanNotJumpTime (0.2 s, armed by the end of an aerial attack in every
+//      character) zeroes oneUp exactly the way m_fCanNotAttackTime zeroes
+//      oneZ/oneX - but only the attack one pauses the memory, so a jump pressed
+//      inside that 0.2 s window is dropped after X2_COMBO_INPUT_MEMORY (0.08 s)
+//      and the player has to press again.
+//
+//      With this on, the memory does not run down while the jump lock is up, so
+//      the jump comes out on the first frame the lock allows it - the same rule
+//      that already applies to attacking.
+//
+//      0.0f restores the old behaviour.  This is a gameplay-level change: it
+//      makes "jump again as soon as the aerial attack is over" much easier, so
+//      turn it off if that is not wanted.
+#define X2_COMBO_INPUT_HOLD_JUMP                    1.0f
+
 // (3) Double-tap (dash) detection gap.  Single source of truth for the value
 //     that used to be copy-pasted as DOUBLE_INPUT_GAP into KTDIDevice.cpp,
 //     KTDIDeviceWinKey.cpp and KTDIManager.cpp.
@@ -287,6 +322,8 @@
 //     X2_COMBO_INPUT_STALL_RESET >  0.0f
 //     X2_COMBO_INPUT_CARRY       >= 0.0f
 //     X2_COMBO_WALK_TAP          >= 0.0f
+//     X2_COMBO_DOWN_TAP          >= 0.0f
+//     X2_COMBO_INPUT_HOLD_JUMP   >= 0.0f  (any value > 0 enables it)
 // A negative tolerance simply widens nothing and a zero memory silently
 // disables the feature, so nothing crashes - it just quietly does nothing.
 //
