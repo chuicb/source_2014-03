@@ -185,6 +185,20 @@
 //     buffer (CX2Game::m_InputData) is handed back unchanged, because the game
 //     itself reads it later in the same frame as a plain one-shot edge.
 //
+//     Because one press may now be presented on more than one frame, anything
+//     that COUNTS a press (or that must run once per press) has to ask for the
+//     first frame of the burst instead of the raw flag:
+//
+//         CX2GUUser::IsAttackEdgeZ() / IsAttackEdgeX()
+//         CX2GUUser::IsAttackEdgeDoubleZ() / IsAttackEdgeDoubleX()
+//
+//     These degrade to the raw flag when X2_COMBO_INPUT_MEMORY is 0.0f.  Code
+//     that was converted: X2GURaven's m_iSuccessiveHit_OneZ ("press Z twice"
+//     branch), X2GURaven's m_iRWTMaxComboLoopCount, the training room key
+//     sequence display and the riding pet skill picker.  Everything else either
+//     latches a boolean flag (idempotent) or calls StateChange, which clears
+//     the memory.
+//
 //     0.0f disables the memory and restores the original behaviour exactly.
 #define X2_COMBO_INPUT_MEMORY                       0.08f
 

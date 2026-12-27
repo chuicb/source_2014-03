@@ -10950,7 +10950,7 @@ void CX2GURaven::RSI_SOUL_TAKER_COMBO_XXZ_EventProcess()
 		m_iSuccessiveHit_OneZ = 0;
 		StateChange( RSI_SOUL_TAKER_COMBO_XXZZ8 );
 	}
-	else if( m_InputData.oneZ == true && m_pXSkinAnimFuture->GetNowAnimationTime() < 0.87f )
+	else if( true == IsAttackEdgeZ() && m_pXSkinAnimFuture->GetNowAnimationTime() < 0.87f )
 	{
 		m_iSuccessiveHit_OneZ++;
 	}
@@ -11002,7 +11002,7 @@ void CX2GURaven::RSI_SOUL_TAKER_COMBO_XXZZ8_EventProcess()
 	{
 		m_iSuccessiveHit_OneZ = 0;
 	}		
-	else if( m_InputData.oneZ == true && m_pXSkinAnimFuture->GetNowAnimationTime() < 0.33f )
+	else if( true == IsAttackEdgeZ() && m_pXSkinAnimFuture->GetNowAnimationTime() < 0.33f )
 	{
 		m_iSuccessiveHit_OneZ++;
 	}
@@ -17051,7 +17051,7 @@ void CX2GURaven::RSI_WEAPON_TAKER_COMBO_XXX_EventProcess()
 		else
 		{
 			// 키 입력시에도 미리 오버히트 검사를 해 둡니다.
-			if( true == m_InputData.oneX )
+			if( true == IsAttackEdgeX() )
 			{
 				if( m_iRWTMaxComboLoopCount < _CONST_RAVEN_::MAX_COMBO_XXX_LOOP_COUNT && _CanOverheat() )
 					++m_iRWTMaxComboLoopCount;

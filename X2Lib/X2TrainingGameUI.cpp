@@ -206,14 +206,15 @@ void CX2TrainingGameUI::OnFrameMove( double fTime, float fElapsedTime )
 
 		
 		// key sequence
-		if( true == g_pX2Game->GetMyUnit()->GetInputData().oneZ ||
-			true == g_pX2Game->GetMyUnit()->GetInputData().oneDoubleZ )
+		// [X2-COMBO-FEEL] one press = one entry, see CX2GUUser::IsAttackEdgeZ()
+		if( true == g_pX2Game->GetMyUnit()->IsAttackEdgeZ() ||
+			true == g_pX2Game->GetMyUnit()->IsAttackEdgeDoubleZ() )
 		{
 			AddKeySequence( DIK_Z );
 		}
 
-		if( true == g_pX2Game->GetMyUnit()->GetInputData().oneX ||
-			true == g_pX2Game->GetMyUnit()->GetInputData().oneDoubleX )
+		if( true == g_pX2Game->GetMyUnit()->IsAttackEdgeX() ||
+			true == g_pX2Game->GetMyUnit()->IsAttackEdgeDoubleX() )
 		{
 			AddKeySequence( DIK_X );
 		}

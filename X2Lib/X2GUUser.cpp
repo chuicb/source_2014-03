@@ -35902,12 +35902,15 @@ bool CX2GUUser::RidingPetSpecialAttackEventProcess( CX2SkillTree::ACTIVE_SKILL_U
 	float fMPConsume = 0.f;
 	float fCoolTime = 0.f;
 
-	if( true == m_InputData.oneZ )
+	// [X2-COMBO-FEEL] A press may be presented for a few frames (see
+	// IsAttackEdgeZ); pick the skill once and not once per frame, otherwise a
+	// refused skill (cooldown / not enough MP) pops its message every frame.
+	if( true == IsAttackEdgeZ() )
 	{
 		iSkillNum = 0;
 		fMPConsume = pRidingPetTemplet->m_vecAttackSkill.at(0).m_fConsumeMana;
 	}
-	else if( true == m_InputData.oneX && CX2SkillTree::ASUT_GROUND == eActiveSkillUseCondition )	/// X 공격은 무조건 땅에서만 동작한다.
+	else if( true == IsAttackEdgeX() && CX2SkillTree::ASUT_GROUND == eActiveSkillUseCondition )	/// X 공격은 무조건 땅에서만 동작한다.
 	{
 		iSkillNum = 1;
 		fMPConsume = pRidingPetTemplet->m_vecAttackSkill.at(1).m_fConsumeMana;

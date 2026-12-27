@@ -1646,6 +1646,24 @@ public:
 
 		const InputData&			GetInputData() { return (const InputData&)m_InputData; }
 		void						SetInputData( InputData* pInputData );
+
+		// [X2-COMBO-FEEL] One press, one edge.
+		//
+		// m_InputData.oneZ / oneX (and the double-tap variants) may stay set for a
+		// few frames: X2_COMBO_INPUT_MEMORY re-presents a press that the state
+		// machine could not use yet, so that a press during hit-stop, during
+		// m_fCanNotAttackTime or one frame before a chained state starts is not
+		// thrown away (see CX2GUUser::SetInputData).
+		//
+		// That is fine for the *_STATE_CHANGE_ON_EX_ windows, which only latch a
+		// flag, but code that COUNTS presses (m_iSuccessiveHit_OneZ,
+		// m_iRWTMaxComboLoopCount) or that logs one key per press must ask for the
+		// first frame of the burst instead.  These helpers do exactly that, and
+		// they degenerate to the raw flag while the memory is disabled.
+		bool						IsAttackEdgeZ() const		{ return m_InputData.oneZ		&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneZ		); }
+		bool						IsAttackEdgeX() const		{ return m_InputData.oneX		&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneX		); }
+		bool						IsAttackEdgeDoubleZ() const	{ return m_InputData.oneDoubleZ	&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneDoubleZ	); }
+		bool						IsAttackEdgeDoubleX() const	{ return m_InputData.oneDoubleX	&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneDoubleX	); }
 #ifdef GUUSER_UNIT_POINTER_CRASH_FIX
 		void						SetUnit( CX2Unit* pUnit){ m_pUnit = pUnit; }
 #endif GUUSER_UNIT_POINTER_CRASH_FIX
