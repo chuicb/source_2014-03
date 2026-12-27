@@ -831,6 +831,8 @@ CX2GUUser::CX2GUUser( int unitIndex, int teamNum,
 	m_fComboInputMemoryDZ		= 0.0f;
 	m_fComboInputMemoryDX		= 0.0f;
 	m_fComboInputMemoryU		= 0.0f;
+	m_fComboInputTapRight		= 0.0f;
+	m_fComboInputTapLeft		= 0.0f;
 	m_fComboInputLastTime		= 0.0f;
 
 	m_SendSyncDataList.reserve( m_FrameBufferNum * 2 );
@@ -1738,6 +1740,8 @@ void CX2GUUser::ReInit( bool bUseTeamPos, int startPosIndex )
 	m_fComboInputMemoryDZ		= 0.0f;
 	m_fComboInputMemoryDX		= 0.0f;
 	m_fComboInputMemoryU		= 0.0f;
+	m_fComboInputTapRight		= 0.0f;
+	m_fComboInputTapLeft		= 0.0f;
 	m_fComboInputLastTime		= 0.0f;
 
 #ifdef  X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE
@@ -28780,6 +28784,30 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 	}
 #endif	CASH_SKILL_FOR_CHUNG_2011_04				
 	//}} 2011-04 에 패치될 청 캐시 스킬
+
+	// [X2-COMBO-FEEL] Direction flick memory, see X2_COMBO_WALK_TAP.
+	// Kept next to the buffer assignment so that it uses the same (possibly
+	// mirrored) left/right values the macros will see in m_InputData.
+	if( X2_COMBO_WALK_TAP > 0.0f )
+	{
+		if( true == pInputData->oneRight )
+			m_fComboInputTapRight = X2_COMBO_WALK_TAP;
+		else if( m_fComboInputTapRight > 0.0f )
+		{
+			m_fComboInputTapRight -= m_fElapsedTime;
+			if( m_fComboInputTapRight < 0.0f )
+				m_fComboInputTapRight = 0.0f;
+		}
+
+		if( true == pInputData->oneLeft )
+			m_fComboInputTapLeft = X2_COMBO_WALK_TAP;
+		else if( m_fComboInputTapLeft > 0.0f )
+		{
+			m_fComboInputTapLeft -= m_fElapsedTime;
+			if( m_fComboInputTapLeft < 0.0f )
+				m_fComboInputTapLeft = 0.0f;
+		}
+	}
 
 	m_BeforeInputData	= m_InputData;
 	m_InputData			= *pInputData;	// kimhc // m_InputData는 GUUser의 InputData, pInputData가 가리키는 m_InputData는 X2Game의 InputData 이다.

@@ -246,6 +246,22 @@
 //      0.0f disables the carry and restores the old behaviour exactly.
 #define X2_COMBO_INPUT_CARRY                        0.05f
 
+// (2d) Walk / back-walk cancel from a direction FLICK.
+//
+//      WALK_CANCEL_AFTER and BWALK_CANCEL_AFTER test pureRight / pureLeft, i.e.
+//      "the direction is held on this frame".  That is fine for a player who
+//      holds the stick through the attack, but a flick - tap the direction and
+//      let go, which is how a step / walk cancel is normally done in a hurry -
+//      is gone by the time the cancel time opens, and the cancel is eaten.
+//
+//      A direction tap is now remembered for this long and accepted by those two
+//      macros as well (see CX2GUUser::IsRecentTapRight / IsRecentTapLeft).  Only
+//      the two cancel macros use it: the direction *state* (pureRight/pureLeft,
+//      walking, dashing) is not touched anywhere.
+//
+//      0.0f disables it, and the macros then evaluate exactly as before.
+#define X2_COMBO_WALK_TAP                          0.06f
+
 // (3) Double-tap (dash) detection gap.  Single source of truth for the value
 //     that used to be copy-pasted as DOUBLE_INPUT_GAP into KTDIDevice.cpp,
 //     KTDIDeviceWinKey.cpp and KTDIManager.cpp.
@@ -270,6 +286,7 @@
 //     X2_COMBO_INPUT_MEMORY      >= 0.0f
 //     X2_COMBO_INPUT_STALL_RESET >  0.0f
 //     X2_COMBO_INPUT_CARRY       >= 0.0f
+//     X2_COMBO_WALK_TAP          >= 0.0f
 // A negative tolerance simply widens nothing and a zero memory silently
 // disables the feature, so nothing crashes - it just quietly does nothing.
 //

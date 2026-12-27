@@ -73,20 +73,24 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 //}}오현빈 // 2012-04-30 // 스킬슬롯 체인지 없이 확장 스킬 사용 할 수 있도록 수정
 
 #ifdef ELSWORD_SHEATH_KNIGHT
+// [X2-COMBO-FEEL] The held direction is now OR-ed with a remembered flick of
+// the same direction (IsRecentTapRight / IsRecentTapLeft, X2_COMBO_WALK_TAP).
+// Holding still works exactly as before; the extra terms are false whenever the
+// knob is 0.0f.  Only the direction is affected - not walking or dashing.
 #define BWALK_CANCEL_AFTER( time ) \
 	else if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
-	( ( m_InputData.pureLeft == true && m_FrameDataFuture.syncData.bIsRight == true) || \
-	( m_InputData.pureRight == true && m_FrameDataFuture.syncData.bIsRight == false) ) ) \
+	( ( ( true == m_InputData.pureLeft  || true == IsRecentTapLeft()  ) && m_FrameDataFuture.syncData.bIsRight == true) || \
+	( ( true == m_InputData.pureRight || true == IsRecentTapRight() ) && m_FrameDataFuture.syncData.bIsRight == false) ) ) \
 	{ StateChange( USI_WAIT ); }
 
 #define WALK_CANCEL_AFTER( time ) \
 	else if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
-	( true == m_InputData.pureRight || true == m_InputData.pureLeft ) ) \
+	( true == m_InputData.pureRight || true == m_InputData.pureLeft || true == IsRecentTapRight() || true == IsRecentTapLeft() ) ) \
 	{ StateChange( USI_WAIT ); }
 
 #define WALK_CANCEL_AFTER_CANNOT_ATTACKTIME( time, cannotattacktime ) \
 	else if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
-	( true == m_InputData.pureRight || true == m_InputData.pureLeft ) ) \
+	( true == m_InputData.pureRight || true == m_InputData.pureLeft || true == IsRecentTapRight() || true == IsRecentTapLeft() ) ) \
 	{ StateChange( USI_WAIT ); m_fCanNotAttackTime = cannotattacktime; }
 
 #define DASH_CANCEL_AFTER( time ) \
@@ -1682,6 +1686,14 @@ public:
 		// of USER_STATE_ID that contains only USI_JUMP_* and USI_DASH_*, and every
 		// per-character state enum starts at USI_END + 1, so a character state can
 		// never fall inside it by accident.
+		// [X2-COMBO-FEEL] Direction flick memory, see X2_COMBO_WALK_TAP in
+		// KTDXLIB/KTDX.h.  Used by WALK_CANCEL_AFTER / BWALK_CANCEL_AFTER only, so
+		// that a flick of the stick cancels the attack the same way holding it
+		// does.  Both return false when the knob is 0.0f, which makes the macros
+		// evaluate exactly as they did before.
+		bool						IsRecentTapRight() const	{ return ( X2_COMBO_WALK_TAP > 0.0f && m_fComboInputTapRight > 0.0f ); }
+		bool						IsRecentTapLeft() const		{ return ( X2_COMBO_WALK_TAP > 0.0f && m_fComboInputTapLeft  > 0.0f ); }
+
 		bool						IsInputCarryState( int iStateID ) const
 		{
 			return ( iStateID >= (int)USI_JUMP_READY && iStateID <= (int)USI_DASH_JUMP_LANDING );
@@ -3541,6 +3553,8 @@ public:
 		float											m_fComboInputMemoryDZ;
 		float											m_fComboInputMemoryDX;
 		float											m_fComboInputMemoryU;
+		float											m_fComboInputTapRight;
+		float											m_fComboInputTapLeft;
 		float											m_fComboInputLastTime;	/// m_fTime of the previous SetInputData(), see X2_COMBO_INPUT_STALL_RESET
 
 		//optimization
