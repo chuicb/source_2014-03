@@ -1672,6 +1672,37 @@ public:
 		bool						IsAttackEdgeX() const		{ return m_InputData.oneX		&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneX		); }
 		bool						IsAttackEdgeDoubleZ() const	{ return m_InputData.oneDoubleZ	&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneDoubleZ	); }
 		bool						IsAttackEdgeDoubleX() const	{ return m_InputData.oneDoubleX	&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneDoubleX	); }
+
+		// [X2-COMBO-FEEL] Input carry across a state transition, see
+		// X2_COMBO_INPUT_CARRY in KTDXLIB/KTDX.h.
+		//
+		// A press that no state consumed survives a transition into a movement
+		// state, so "press Z while the jump is still coming out" produces the
+		// aerial attack instead of nothing.  The test below is a contiguous block
+		// of USER_STATE_ID that contains only USI_JUMP_* and USI_DASH_*, and every
+		// per-character state enum starts at USI_END + 1, so a character state can
+		// never fall inside it by accident.
+		bool						IsInputCarryState( int iStateID ) const
+		{
+			return ( iStateID >= (int)USI_JUMP_READY && iStateID <= (int)USI_DASH_JUMP_LANDING );
+		}
+
+		void						ClearOrCarryComboInputMemory( int iNextStateID )
+		{
+			m_fComboInputMemoryDZ	= 0.0f;		// double taps are never carried
+			m_fComboInputMemoryDX	= 0.0f;
+
+			if( X2_COMBO_INPUT_CARRY > 0.0f && true == IsInputCarryState( iNextStateID ) )
+			{
+				if( m_fComboInputMemoryZ > X2_COMBO_INPUT_CARRY )	 m_fComboInputMemoryZ	= X2_COMBO_INPUT_CARRY;
+				if( m_fComboInputMemoryX > X2_COMBO_INPUT_CARRY )	 m_fComboInputMemoryX	= X2_COMBO_INPUT_CARRY;
+			}
+			else
+			{
+				m_fComboInputMemoryZ	= 0.0f;
+				m_fComboInputMemoryX	= 0.0f;
+			}
+		}
 #ifdef GUUSER_UNIT_POINTER_CRASH_FIX
 		void						SetUnit( CX2Unit* pUnit){ m_pUnit = pUnit; }
 #endif GUUSER_UNIT_POINTER_CRASH_FIX

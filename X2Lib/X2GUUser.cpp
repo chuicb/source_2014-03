@@ -7363,12 +7363,13 @@ bool CX2GUUser::StateChange( int state, bool bDirectChange )
 
 
 	// [X2-COMBO-FEEL] The player is committing to a state change, so any attack
-	// press still held in memory has just been used.  Clearing it here is what
-	// guarantees that a single press can never start two attacks.
-	m_fComboInputMemoryZ		= 0.0f;
-	m_fComboInputMemoryX		= 0.0f;
-	m_fComboInputMemoryDZ		= 0.0f;
-	m_fComboInputMemoryDX		= 0.0f;
+	// press still held in memory has just been used - unless the new state is a
+	// jump / dash, where a press that landed just before the transition is
+	// exactly what an advanced player intends (>>^Z, dash attack).  Clearing
+	// here is what guarantees that one press can never start two attacks; the
+	// carry keeps only presses that no state consumed.  See
+	// ClearOrCarryComboInputMemory() and X2_COMBO_INPUT_CARRY.
+	ClearOrCarryComboInputMemory( state );
 
 	m_FrameDataFuture.unitCondition.nextState			= state;
 	m_FrameDataFuture.unitCondition.nextSubState		= -1;
@@ -7505,12 +7506,13 @@ bool CX2GUUser::StateChange( int state, int subState, bool bDirectChange /* = fa
 	}
 
 	// [X2-COMBO-FEEL] The player is committing to a state change, so any attack
-	// press still held in memory has just been used.  Clearing it here is what
-	// guarantees that a single press can never start two attacks.
-	m_fComboInputMemoryZ		= 0.0f;
-	m_fComboInputMemoryX		= 0.0f;
-	m_fComboInputMemoryDZ		= 0.0f;
-	m_fComboInputMemoryDX		= 0.0f;
+	// press still held in memory has just been used - unless the new state is a
+	// jump / dash, where a press that landed just before the transition is
+	// exactly what an advanced player intends (>>^Z, dash attack).  Clearing
+	// here is what guarantees that one press can never start two attacks; the
+	// carry keeps only presses that no state consumed.  See
+	// ClearOrCarryComboInputMemory() and X2_COMBO_INPUT_CARRY.
+	ClearOrCarryComboInputMemory( state );
 
 	m_FrameDataFuture.unitCondition.nextState			= state;
 	m_FrameDataFuture.unitCondition.nextSubState		= subState;

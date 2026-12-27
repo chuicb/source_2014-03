@@ -174,7 +174,8 @@
 //     allowed to react, so letting the memory expire there would be pointless.
 //     The memory is cleared by every state change, so one press can never
 //     start two attacks, and in practice it is bounded by "until the current
-//     state ends".
+//     state ends".  The single exception is the jump / dash carry described in
+//     (2c) below, which is bounded by X2_COMBO_INPUT_CARRY.
 //
 //     Covered edges: oneZ, oneX, oneDoubleZ, oneDoubleX.  The double-tap
 //     variants are included because the Sheath Knight and Ara "XXX loop"
@@ -192,12 +193,13 @@
 //         CX2GUUser::IsAttackEdgeZ() / IsAttackEdgeX()
 //         CX2GUUser::IsAttackEdgeDoubleZ() / IsAttackEdgeDoubleX()
 //
-//     These degrade to the raw flag when X2_COMBO_INPUT_MEMORY is 0.0f.  Code
-//     that was converted: X2GURaven's m_iSuccessiveHit_OneZ ("press Z twice"
-//     branch), X2GURaven's m_iRWTMaxComboLoopCount, the training room key
-//     sequence display and the riding pet skill picker.  Everything else either
-//     latches a boolean flag (idempotent) or calls StateChange, which clears
-//     the memory.
+//     These degrade to the raw flag when X2_COMBO_INPUT_MEMORY is 0.0f.  The
+//     full list of converted sites is in X2Lib/X2GUUser.h next to the helpers
+//     (Raven's and Eve's m_iSuccessiveHit_OneZ, Raven's
+//     m_iRWTMaxComboLoopCount, EL's m_iComboXXdownXMaxLoopCount, the training
+//     room key sequence display and the riding pet skill picker).  Everything
+//     else either latches a boolean flag (idempotent) or calls StateChange,
+//     which clears - or, for jump / dash, carries - the memory.
 //
 //     0.0f disables the memory and restores the original behaviour exactly.
 #define X2_COMBO_INPUT_MEMORY                       0.08f
@@ -215,6 +217,31 @@
 //      If more than this many seconds pass between two input samples the whole
 //      memory is dropped.  Measured on m_fTime, the application clock.
 #define X2_COMBO_INPUT_STALL_RESET                  0.5f
+
+// (2c) Carry a press across a transition into a movement state.
+//
+//      Clearing the memory on every state change is what guarantees "one press,
+//      one attack", but it also throws away the one press that an advanced
+//      player makes on purpose: the attack key is pressed one to four frames
+//      BEFORE the jump or the dash comes out, so that it is already down when
+//      the aerial / dash attack window opens.  That is what ">>^Z" and the dash
+//      attack are, and without the carry the press dies in the transition frame
+//      and the move does not come out - the old, slower "press it again" feel.
+//
+//      A press that no state consumed now survives the transition for at most
+//      this long, and only when the new state is one of the jump / dash states
+//      (USER_STATE_ID USI_JUMP_READY .. USI_DASH_JUMP_LANDING, a contiguous
+//      block - see CX2GUUser::IsInputCarryState).  USI_WAIT, USI_WALK and every
+//      attack state are deliberately excluded: an attack that has just ended
+//      must never be followed by a queued one, and a press that DID start an
+//      attack is cleared by that transition exactly as before, because that
+//      transition is what consumed it.
+//
+//      Only Z and X are carried.  The double-tap flags are always cleared -
+//      carrying them could re-trigger a dash out of the new state.
+//
+//      0.0f disables the carry and restores the old behaviour exactly.
+#define X2_COMBO_INPUT_CARRY                        0.05f
 
 // (3) Double-tap (dash) detection gap.  Single source of truth for the value
 //     that used to be copy-pasted as DOUBLE_INPUT_GAP into KTDIDevice.cpp,
@@ -239,6 +266,7 @@
 //     X2_COMBO_INPUT_POST_BUFFER >= 0.0f
 //     X2_COMBO_INPUT_MEMORY      >= 0.0f
 //     X2_COMBO_INPUT_STALL_RESET >  0.0f
+//     X2_COMBO_INPUT_CARRY       >= 0.0f
 // A negative tolerance simply widens nothing and a zero memory silently
 // disables the feature, so nothing crashes - it just quietly does nothing.
 //
