@@ -37,10 +37,12 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 
 //{{오현빈 // 2012-04-30 // 스킬슬롯 체인지 없이 확장 스킬 사용 할 수 있도록 수정
 // 특정 애니메이션 시간이 지난 후에 방향키, ZXASDCQWER를 눌렀을 때 (QWER추가)
+// [X2-COMBO-FEEL] The pureZ/pureX term also accepts a Z/X flick, see
+// X2_COMBO_SKIP_TAP: a tap that is already over by the skip time used to be eaten.
 #define ELSE_IF_ARROW_ZXASDC_PRESSED_AFTER( time ) \
 	else if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
 	( m_InputData.pureUp == true || m_InputData.pureDown == true || m_InputData.pureRight == true || m_InputData.pureLeft == true \
-	|| m_InputData.pureZ == true || m_InputData.pureX == true \
+	|| m_InputData.pureZ == true || m_InputData.pureX == true || true == IsRecentTapZX() \
 	|| m_InputData.pureA == true || m_InputData.pureS == true || m_InputData.pureD == true || m_InputData.pureC == true \
 	|| m_InputData.pureQ == true || m_InputData.pureW == true || m_InputData.pureE == true || m_InputData.pureR == true) )
 
@@ -66,9 +68,10 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 
 
 // 특정 애니메이션 시간이 지난 후에 ZX를 눌렀을 때
+// [X2-COMBO-FEEL] Same Z/X flick tolerance (X2_COMBO_SKIP_TAP).
 #define ELSE_IF_ZX_PRESSED_AFTER( time ) \
 	else if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
-	(m_InputData.pureZ == true || m_InputData.pureX == true) )
+	(m_InputData.pureZ == true || m_InputData.pureX == true || true == IsRecentTapZX()) )
 
 //}}오현빈 // 2012-04-30 // 스킬슬롯 체인지 없이 확장 스킬 사용 할 수 있도록 수정
 
@@ -198,9 +201,11 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 
 
 // 스킵 포인트에 ZX 필살기 (QWER추가)
+// [X2-COMBO-FEEL] The pureZ/pureX term also accepts a Z/X flick (X2_COMBO_SKIP_TAP).
+// The same term appears in the _ZXCAS macro below.
 #define ELSE_IF_KEY_PRESSED_AT_SKIP_POINT_ZXC \
 	else if( m_InputData.pureUp == true || m_InputData.pureDown == true || m_InputData.pureRight == true || m_InputData.pureLeft == true \
-	|| m_InputData.pureZ == true || m_InputData.pureX == true \
+	|| m_InputData.pureZ == true || m_InputData.pureX == true || true == IsRecentTapZX() \
 	|| m_InputData.pureA == true || m_InputData.pureS == true || m_InputData.pureD == true || m_InputData.pureC == true \
 	|| m_InputData.pureQ == true || m_InputData.pureW == true || m_InputData.pureE == true || m_InputData.pureR == true )
 
@@ -209,7 +214,7 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 // 스킵 포인트에 ZX 필살기, 각성, 즉, 아무키나 다 (QWER추가)
 #define ELSE_IF_KEY_PRESSED_AT_SKIP_POINT_ZXCAS \
 	else if( m_InputData.pureUp == true || m_InputData.pureDown == true || m_InputData.pureRight == true || m_InputData.pureLeft == true \
-	|| m_InputData.pureZ == true || m_InputData.pureX == true \
+	|| m_InputData.pureZ == true || m_InputData.pureX == true || true == IsRecentTapZX() \
 	|| m_InputData.pureA == true || m_InputData.pureS == true || m_InputData.pureD == true || m_InputData.pureC == true \
 	|| m_InputData.pureQ == true || m_InputData.pureW == true || m_InputData.pureE == true || m_InputData.pureR == true \
 	|| m_InputData.pureLCtr == true )
@@ -1698,6 +1703,11 @@ public:
 
 		bool						IsRecentTapRight() const	{ return ( X2_COMBO_WALK_TAP > 0.0f && m_fComboInputTapRight > 0.0f ); }
 		bool						IsRecentTapLeft() const		{ return ( X2_COMBO_WALK_TAP > 0.0f && m_fComboInputTapLeft  > 0.0f ); }
+		// [X2-COMBO-FEEL] Z/X flick at a skip point, see X2_COMBO_SKIP_TAP in
+		// KTDXLIB/KTDX.h.  Read only by the four macros that cut an animation
+		// short on pureZ/pureX; the attack keys themselves are untouched.
+		// False when the knob is 0.0f.
+		bool						IsRecentTapZX() const		{ return ( X2_COMBO_SKIP_TAP > 0.0f && m_fComboInputTapZX > 0.0f ); }
 
 		bool						IsInputCarryState( int iStateID ) const
 		{
@@ -1712,6 +1722,8 @@ public:
 												// jump states are the ones that read it
 			m_fComboInputMemoryDown	= 0.0f;		// down is not carried: it drives the
 												// descend / drop-through states
+			m_fComboInputTapZX		= 0.0f;		// and a Z/X flick only counts inside
+											// the state that saw it
 
 			if( X2_COMBO_INPUT_CARRY > 0.0f && true == IsInputCarryState( iNextStateID ) )
 			{
@@ -3564,6 +3576,7 @@ public:
 		float											m_fComboInputTapRight;
 		float											m_fComboInputTapLeft;
 		float											m_fComboInputTapDown;
+		float											m_fComboInputTapZX;				/// see X2_COMBO_SKIP_TAP
 		float											m_fComboInputLastTime;	/// m_fTime of the previous SetInputData(), see X2_COMBO_INPUT_STALL_RESET
 
 		//optimization

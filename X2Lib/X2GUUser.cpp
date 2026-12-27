@@ -835,6 +835,7 @@ CX2GUUser::CX2GUUser( int unitIndex, int teamNum,
 	m_fComboInputTapRight		= 0.0f;
 	m_fComboInputTapLeft		= 0.0f;
 	m_fComboInputTapDown		= 0.0f;
+	m_fComboInputTapZX			= 0.0f;
 	m_fComboInputLastTime		= 0.0f;
 
 	m_SendSyncDataList.reserve( m_FrameBufferNum * 2 );
@@ -1746,6 +1747,7 @@ void CX2GUUser::ReInit( bool bUseTeamPos, int startPosIndex )
 	m_fComboInputTapRight		= 0.0f;
 	m_fComboInputTapLeft		= 0.0f;
 	m_fComboInputTapDown		= 0.0f;
+	m_fComboInputTapZX			= 0.0f;
 	m_fComboInputLastTime		= 0.0f;
 
 #ifdef  X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE
@@ -28830,6 +28832,21 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 			m_fComboInputTapDown -= m_fElapsedTime;
 			if( m_fComboInputTapDown < 0.0f )
 				m_fComboInputTapDown = 0.0f;
+		}
+	}
+
+	// [X2-COMBO-FEEL] Z/X flick memory for the skip point, see X2_COMBO_SKIP_TAP.
+	// It is cleared on every state change (see ClearOrCarryComboInputMemory), so
+	// the press that started the current animation can never skip it.
+	if( X2_COMBO_SKIP_TAP > 0.0f )
+	{
+		if( true == pInputData->oneZ || true == pInputData->oneX )
+			m_fComboInputTapZX = X2_COMBO_SKIP_TAP;
+		else if( m_fComboInputTapZX > 0.0f )
+		{
+			m_fComboInputTapZX -= m_fElapsedTime;
+			if( m_fComboInputTapZX < 0.0f )
+				m_fComboInputTapZX = 0.0f;
 		}
 	}
 

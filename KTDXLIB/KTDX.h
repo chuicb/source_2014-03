@@ -297,6 +297,34 @@
 //      turn it off if that is not wanted.
 #define X2_COMBO_INPUT_HOLD_JUMP                    1.0f
 
+// (2g) A flick of Z/X counts at the skip point.
+//
+//      The "skip point" macros (ELSE_IF_KEY_PRESSED_AT_SKIP_POINT_*) are how
+//      every attack, skill and landing animation is cut short into USI_WAIT:
+//      hold any listed key and, once the animation passes fSkipTime, the state
+//      ends.  They test pure* - "the key is down on this frame" - so a tap that
+//      is already over by fSkipTime is silently eaten and the whole recovery
+//      plays out.  Experienced players work around it by holding the next key
+//      early; that workaround is what this knob hands to everyone.
+//
+//      A tap of Z or X is remembered for this long (CX2GUUser::IsRecentTapZX)
+//      and accepted by the four macros that test pureZ/pureX:
+//
+//          ELSE_IF_ARROW_ZXASDC_PRESSED_AFTER        41 call sites
+//          ELSE_IF_ZX_PRESSED_AFTER                   7 call sites
+//          ELSE_IF_KEY_PRESSED_AT_SKIP_POINT_ZXC     96 call sites
+//          ELSE_IF_KEY_PRESSED_AT_SKIP_POINT_ZXCAS   24 call sites
+//
+//      Strictly weaker than the hold it replaces: the key is only remembered for
+//      0.06 s, so nothing a held key would not already have done can happen, and
+//      every call site still gates its state change on its own time value (the
+//      smallest one found is 0.200 s; the two Lua defaults that are reachable
+//      are 9999.f).  The timer is also cleared on every state change, so the
+//      press that started the current animation cannot skip it.
+//
+//      0.0f disables it, and all four macros then evaluate exactly as before.
+#define X2_COMBO_SKIP_TAP                          0.06f
+
 // (3) Double-tap (dash) detection gap.  Single source of truth for the value
 //     that used to be copy-pasted as DOUBLE_INPUT_GAP into KTDIDevice.cpp,
 //     KTDIDeviceWinKey.cpp and KTDIManager.cpp.
@@ -323,6 +351,7 @@
 //     X2_COMBO_INPUT_CARRY       >= 0.0f
 //     X2_COMBO_WALK_TAP          >= 0.0f
 //     X2_COMBO_DOWN_TAP          >= 0.0f
+//     X2_COMBO_SKIP_TAP          >= 0.0f
 //     X2_COMBO_INPUT_HOLD_JUMP   >= 0.0f  (any value > 0 enables it)
 // A negative tolerance simply widens nothing and a zero memory silently
 // disables the feature, so nothing crashes - it just quietly does nothing.
