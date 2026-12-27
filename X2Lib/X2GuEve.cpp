@@ -20892,7 +20892,7 @@ void CX2GUEve::ENSI_NS_COMBO_XXZ_EventProcess()
 		m_iSuccessiveHit_OneZ = 0;
 		StateChange( ENSI_NS_COMBO_XXZZ8 );
 	}
-	else if ( m_InputData.oneZ == true && m_pXSkinAnimFuture->GetNowAnimationTime() < 0.53f )
+	else if ( true == IsAttackEdgeZ() && m_pXSkinAnimFuture->GetNowAnimationTime() < 0.53f )
 	{
 		m_iSuccessiveHit_OneZ++;
 	}
@@ -20990,7 +20990,7 @@ void CX2GUEve::ENSI_NS_COMBO_XXZZ8_FrameMove()
 
 void CX2GUEve::ENSI_NS_COMBO_XXZZ8_EventProcess()
 {
-	if ( m_InputData.oneZ == true )
+	if ( true == IsAttackEdgeZ() )
 	{
 		m_iSuccessiveHit_OneZ++;
 	}

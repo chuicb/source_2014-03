@@ -7550,7 +7550,7 @@ void CX2GUEL::ESI_COMBO_SGM_XX_DOWN_X_START_StateStart()
 
 void CX2GUEL::ESI_COMBO_SGM_XX_DOWN_X_START_EventProcess()
 {
-	if ( m_InputData.oneX == true )
+	if ( true == IsAttackEdgeX() )
 	{
 		++m_iComboXXdownXMaxLoopCount;
 		if ( m_iComboXXdownXMaxLoopCount >= _CONST_EL_::MAX_XX_DOWN_X_LOOP_COUNT )

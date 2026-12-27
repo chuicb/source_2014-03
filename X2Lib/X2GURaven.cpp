@@ -17318,7 +17318,7 @@ void CX2GURaven::RSI_WEAPON_TAKER_COMBO_XXX_LOOP_FrameMove()
 void CX2GURaven::RSI_WEAPON_TAKER_COMBO_XXX_LOOP_EventProcess()
 {
 	// 키 입력시에도 미리 오버히트 검사를 해 둡니다.
-	if( m_InputData.oneX == true && _CanOverheat() )
+	if( true == IsAttackEdgeX() && _CanOverheat() )
 	{
 		if( m_iRWTMaxComboLoopCount < _CONST_RAVEN_::MAX_COMBO_XXX_LOOP_COUNT )
 			++m_iRWTMaxComboLoopCount;

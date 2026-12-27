@@ -1656,10 +1656,18 @@ public:
 		// thrown away (see CX2GUUser::SetInputData).
 		//
 		// That is fine for the *_STATE_CHANGE_ON_EX_ windows, which only latch a
-		// flag, but code that COUNTS presses (m_iSuccessiveHit_OneZ,
-		// m_iRWTMaxComboLoopCount) or that logs one key per press must ask for the
-		// first frame of the burst instead.  These helpers do exactly that, and
-		// they degenerate to the raw flag while the memory is disabled.
+		// flag, but code that COUNTS presses or that logs one key per press must
+		// ask for the first frame of the burst instead.  These helpers do exactly
+		// that, and they degenerate to the raw flag while the memory is disabled.
+		//
+		// Everyone who counts presses, per character:
+		//   CX2GURaven  RSI_SOUL_TAKER_COMBO_XXZ / XXZZ8   m_iSuccessiveHit_OneZ
+		//   CX2GURaven  RSI_WEAPON_TAKER_COMBO_XXX[_LOOP]  m_iRWTMaxComboLoopCount
+		//   CX2GUEve    ENSI_NS_COMBO_XXZ / XXZZ8         m_iSuccessiveHit_OneZ
+		//   CX2GUEL     ESI_COMBO_SGM_XX_DOWN_X_START     m_iComboXXdownXMaxLoopCount
+		//   CX2GUUser   riding-pet skill pick, CX2TrainingGameUI key log
+		// Every other per-character reader of oneZ/oneX only latches an event
+		// flag or starts a state change, both of which are idempotent.
 		bool						IsAttackEdgeZ() const		{ return m_InputData.oneZ		&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneZ		); }
 		bool						IsAttackEdgeX() const		{ return m_InputData.oneX		&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneX		); }
 		bool						IsAttackEdgeDoubleZ() const	{ return m_InputData.oneDoubleZ	&& ( X2_COMBO_INPUT_MEMORY <= 0.0f || false == m_BeforeInputData.oneDoubleZ	); }
