@@ -325,6 +325,29 @@
 //      0.0f disables it, and all four macros then evaluate exactly as before.
 #define X2_COMBO_SKIP_TAP                          0.06f
 
+// (2h) A skill pressed a few frames early still cancels.
+//
+//      The skill-cancel macros (SKILL_CANCEL_AFTER and friends) are
+//      "now > time && SpecialAttackEventProcess()", and SpecialAttackEventProcess
+//      only looks at the skill key's *edge* on the current frame.  Held keys do
+//      not help - oneA..oneR are one frame wide - so a skill key pressed a
+//      couple of frames before the cancel time is simply lost, and the player
+//      has to press again.  Ordinary (ASUT_ANYTIME) skills are not affected by
+//      that timing because the walk/jump path offers them every frame; it is the
+//      ground/air-conditioned skills, which are only offered at the cancel
+//      points, that have to be pressed on the exact frame.
+//
+//      The press is remembered for this long and offered again, but *only* while
+//      a skill-cancel site is asking (CX2GUUser::SpecialAttackEventProcessAtCancelSite
+//      sets the flag for the duration of its own call), never from the ordinary
+//      skill-use path.  The remembered press is spent the moment a skill is
+//      actually used and is cleared on every state change, so one press can
+//      never activate two skills and it cannot fire in a state the player has
+//      already left.
+//
+//      0.0f disables it and both the remembering and the offer disappear.
+#define X2_COMBO_SKILL_PRE                          0.06f
+
 // (3) Double-tap (dash) detection gap.  Single source of truth for the value
 //     that used to be copy-pasted as DOUBLE_INPUT_GAP into KTDIDevice.cpp,
 //     KTDIDeviceWinKey.cpp and KTDIManager.cpp.
@@ -352,6 +375,7 @@
 //     X2_COMBO_WALK_TAP          >= 0.0f
 //     X2_COMBO_DOWN_TAP          >= 0.0f
 //     X2_COMBO_SKIP_TAP          >= 0.0f
+//     X2_COMBO_SKILL_PRE         >= 0.0f
 //     X2_COMBO_INPUT_HOLD_JUMP   >= 0.0f  (any value > 0 enables it)
 // A negative tolerance simply widens nothing and a zero memory silently
 // disables the feature, so nothing crashes - it just quietly does nothing.

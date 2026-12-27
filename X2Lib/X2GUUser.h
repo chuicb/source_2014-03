@@ -103,10 +103,13 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 	
 #ifdef SKILL_CANCEL_BY_HYPER_MODE // 김태환
 
+	// [X2-COMBO-FEEL] The skill is offered through
+	// SpecialAttackEventProcessAtCancelSite(), which lets a press made a few
+	// frames earlier count here and nowhere else.  See X2_COMBO_SKILL_PRE.
 	/// 스킬 캔슬 메크로에 각성 캔슬도 추가
 	#define SKILL_CANCEL_AFTER( time ) \
 	else if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
-	SpecialAttackEventProcess() == true ) \
+	SpecialAttackEventProcessAtCancelSite() == true ) \
 	{ } \
 	else if( false == IsThereEffectiveBlackHoleDamageEffect() && \
 	m_InputData.oneLCtr == true && m_FrameDataFuture.syncData.m_HyperModeCount > 0 && \
@@ -117,7 +120,7 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 	/// if로 시작하는 스킬 캔슬 메크로가 필요하여 추가 ( 위의 스킬 캔슬 메크로와 완전 동일 )
 	#define IF_SKILL_CANCEL_AFTER( time ) \
 	if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
-	SpecialAttackEventProcess() == true ) \
+	SpecialAttackEventProcessAtCancelSite() == true ) \
 	{ } \
 	else if( false == IsThereEffectiveBlackHoleDamageEffect() && \
 	m_InputData.oneLCtr == true && m_FrameDataFuture.syncData.m_HyperModeCount > 0 && \
@@ -129,7 +132,7 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 
 	#define SKILL_CANCEL_AFTER( time ) \
 	else if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
-	SpecialAttackEventProcess() == true ) \
+	SpecialAttackEventProcessAtCancelSite() == true ) \
 	{ }
 #endif //SKILL_CANCEL_BY_HYPER_MODE
 
@@ -150,7 +153,7 @@ typedef srutil::delegate1<void, CKTDGLineMap*> DelegatePhysicProcessPortalByGame
 
 #define SKILL_CANCEL_AFTER_FLY( time ) \
 	else if( (time) >= 0.f && m_pXSkinAnimFuture->GetNowAnimationTime() > (time) && \
-	SpecialAttackEventProcess( CX2SkillTree::ASUT_AIR ) == true ) \
+	SpecialAttackEventProcessAtCancelSite( CX2SkillTree::ASUT_AIR ) == true ) \
 
 #endif SERV_RAVEN_VETERAN_COMMANDER
 
@@ -1724,6 +1727,8 @@ public:
 												// descend / drop-through states
 			m_fComboInputTapZX		= 0.0f;		// and a Z/X flick only counts inside
 											// the state that saw it
+			m_fComboInputSkillTime	= 0.0f;		// a skill press does not survive
+			m_iComboInputSkillKey	= -1;			// the state it was made in either
 
 			if( X2_COMBO_INPUT_CARRY > 0.0f && true == IsInputCarryState( iNextStateID ) )
 			{
@@ -3062,6 +3067,25 @@ public:
 
 		bool CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUserSkillTree_, OUT const CX2UserSkillTree::SkillSlotData* & pSkillSlotDataPressed_, OUT int& iSkillSlotIndexPressed_ );
 
+		// [X2-COMBO-FEEL] Skill cancel site, see X2_COMBO_SKILL_PRE in KTDXLIB/KTDX.h.
+		//
+		// Every skill-cancel macro goes through here instead of calling
+		// SpecialAttackEventProcess() directly.  The flag is only up for the
+		// duration of this call, which is what limits the remembered skill press
+		// to the cancel sites.  The press itself is spent inside
+		// CommonSpecialAttackEventProcess the first time it is offered, so one press
+		// can never produce two skill attempts.
+		bool SpecialAttackEventProcessAtCancelSite( CX2SkillTree::ACTIVE_SKILL_USE_CONDITION eActiveSkillUseCondition_ = CX2SkillTree::ASUT_GROUND )
+		{
+			m_bComboSkillCancelSite = true;
+
+			const bool bUsed = SpecialAttackEventProcess( eActiveSkillUseCondition_ );
+
+			m_bComboSkillCancelSite = false;
+
+			return bUsed;
+		}
+
 		virtual bool				SpecialAttackEventProcess( CX2SkillTree::ACTIVE_SKILL_USE_CONDITION eActiveSkillUseCondition = CX2SkillTree::ASUT_GROUND ) = NULL;
 
 		virtual void				NoStateChangeActionFrameMove() = NULL;		
@@ -3577,6 +3601,9 @@ public:
 		float											m_fComboInputTapLeft;
 		float											m_fComboInputTapDown;
 		float											m_fComboInputTapZX;				/// see X2_COMBO_SKIP_TAP
+		float											m_fComboInputSkillTime;		/// see X2_COMBO_SKILL_PRE
+		int										m_iComboInputSkillKey;		/// A,S,D,C,Q,W,E,R = 0..7
+		bool									m_bComboSkillCancelSite;	/// true only inside SpecialAttackEventProcessAtCancelSite()
 		float											m_fComboInputLastTime;	/// m_fTime of the previous SetInputData(), see X2_COMBO_INPUT_STALL_RESET
 
 		//optimization

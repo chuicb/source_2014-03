@@ -836,6 +836,9 @@ CX2GUUser::CX2GUUser( int unitIndex, int teamNum,
 	m_fComboInputTapLeft		= 0.0f;
 	m_fComboInputTapDown		= 0.0f;
 	m_fComboInputTapZX			= 0.0f;
+	m_fComboInputSkillTime		= 0.0f;
+	m_iComboInputSkillKey		= -1;
+	m_bComboSkillCancelSite		= false;
 	m_fComboInputLastTime		= 0.0f;
 
 	m_SendSyncDataList.reserve( m_FrameBufferNum * 2 );
@@ -1748,6 +1751,9 @@ void CX2GUUser::ReInit( bool bUseTeamPos, int startPosIndex )
 	m_fComboInputTapLeft		= 0.0f;
 	m_fComboInputTapDown		= 0.0f;
 	m_fComboInputTapZX			= 0.0f;
+	m_fComboInputSkillTime		= 0.0f;
+	m_iComboInputSkillKey		= -1;
+	m_bComboSkillCancelSite		= false;
 	m_fComboInputLastTime		= 0.0f;
 
 #ifdef  X2OPTIMIZE_NPC_ADAPTIVE_FRAME_MOVE
@@ -20965,7 +20971,33 @@ bool CX2GUUser::CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUse
 
 	const bool bSkillSlotB = false;
 
-	if( true == m_InputData.oneA )
+	// [X2-COMBO-FEEL] A skill key pressed a few frames ago is offered again here,
+	// but only while a skill-cancel site is asking for a skill (see
+	// SpecialAttackEventProcessAtCancelSite and X2_COMBO_SKILL_PRE).  A key that is
+	// down on this frame always wins, so the ordinary path is untouched.
+	const bool bBufferedSkillKey =
+		( X2_COMBO_SKILL_PRE > 0.0f &&
+		  true == m_bComboSkillCancelSite &&
+		  m_fComboInputSkillTime > 0.0f &&
+		  m_iComboInputSkillKey >= 0 &&
+		  false == m_InputData.oneA && false == m_InputData.oneS &&
+		  false == m_InputData.oneD && false == m_InputData.oneC &&
+		  false == m_InputData.oneQ && false == m_InputData.oneW &&
+		  false == m_InputData.oneE && false == m_InputData.oneR );
+
+	// -1 when there is nothing to offer, otherwise the A,S,D,C,Q,W,E,R index.
+	const int iBufferedSkillKey = ( true == bBufferedSkillKey ) ? m_iComboInputSkillKey : -1;
+
+	if( true == bBufferedSkillKey )
+	{
+		// One press, one attempt - exactly as if the key had been pressed on this
+		// frame, so a failed attempt (no MP, wrong condition, empty slot) behaves
+		// the same way it always has instead of being retried every frame.
+		m_fComboInputSkillTime	= 0.0f;
+		m_iComboInputSkillKey	= -1;
+	}
+
+	if( true == m_InputData.oneA || 0 == iBufferedSkillKey )
 	{
 		pSkillSlotDataPressed_ = cUserSkillTree_.GetSkillSlot( 0, bSkillSlotB );
 		if( NULL != pSkillSlotDataPressed_ && 
@@ -20975,7 +21007,7 @@ bool CX2GUUser::CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUse
 		}
 		return true;
 	}
-	if( true == m_InputData.oneS )
+	if( true == m_InputData.oneS || 1 == iBufferedSkillKey )
 	{
 		pSkillSlotDataPressed_ = cUserSkillTree_.GetSkillSlot( 1, bSkillSlotB );
 		if( NULL != pSkillSlotDataPressed_ && 
@@ -20985,7 +21017,7 @@ bool CX2GUUser::CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUse
 		}
 		return true;
 	}
-	if( true == m_InputData.oneD )
+	if( true == m_InputData.oneD || 2 == iBufferedSkillKey )
 	{
 		pSkillSlotDataPressed_ = cUserSkillTree_.GetSkillSlot( 2, bSkillSlotB );
 		if( NULL != pSkillSlotDataPressed_ && 
@@ -20995,7 +21027,7 @@ bool CX2GUUser::CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUse
 		}
 		return true;
 	}
-	if( true == m_InputData.oneC )
+	if( true == m_InputData.oneC || 3 == iBufferedSkillKey )
 	{
 		pSkillSlotDataPressed_ = cUserSkillTree_.GetSkillSlot( 3, bSkillSlotB );
 		if( NULL != pSkillSlotDataPressed_ && 
@@ -21011,7 +21043,7 @@ bool CX2GUUser::CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUse
 	    false == g_pData->GetUIManager()->GetUISkillTree()->IsExpandSkillSlot() )
 		return true;
 
-	if( true == m_InputData.oneQ )
+	if( true == m_InputData.oneQ || 4 == iBufferedSkillKey )
 	{
 		pSkillSlotDataPressed_ = cUserSkillTree_.GetSkillSlot( 0, !bSkillSlotB );
 		if( NULL != pSkillSlotDataPressed_ && 
@@ -21021,7 +21053,7 @@ bool CX2GUUser::CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUse
 		}
 		return true;
 	}
-	if( true == m_InputData.oneW )
+	if( true == m_InputData.oneW || 5 == iBufferedSkillKey )
 	{
 		pSkillSlotDataPressed_ = cUserSkillTree_.GetSkillSlot( 1, !bSkillSlotB );
 		if( NULL != pSkillSlotDataPressed_ && 
@@ -21031,7 +21063,7 @@ bool CX2GUUser::CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUse
 		}
 		return true;
 	}
-	if( true == m_InputData.oneE )
+	if( true == m_InputData.oneE || 6 == iBufferedSkillKey )
 	{
 		pSkillSlotDataPressed_ = cUserSkillTree_.GetSkillSlot( 2, !bSkillSlotB );
 		if( NULL != pSkillSlotDataPressed_ && 
@@ -21041,7 +21073,7 @@ bool CX2GUUser::CommonSpecialAttackEventProcess( IN const CX2UserSkillTree& cUse
 		}
 		return true;
 	}
-	if( true == m_InputData.oneR )
+	if( true == m_InputData.oneR || 7 == iBufferedSkillKey )
 	{
 		pSkillSlotDataPressed_ = cUserSkillTree_.GetSkillSlot( 3, !bSkillSlotB );
 		if( NULL != pSkillSlotDataPressed_ && 
@@ -28847,6 +28879,39 @@ void CX2GUUser::SetInputData( InputData* pInputData )
 			m_fComboInputTapZX -= m_fElapsedTime;
 			if( m_fComboInputTapZX < 0.0f )
 				m_fComboInputTapZX = 0.0f;
+		}
+	}
+
+	// [X2-COMBO-FEEL] Skill cancel pre-input, see X2_COMBO_SKILL_PRE.  The press is
+	// only remembered here; it is offered again solely at a skill-cancel site (see
+	// SpecialAttackEventProcessAtCancelSite) and it dies on every state change.
+	if( X2_COMBO_SKILL_PRE > 0.0f )
+	{
+		int iSkillKeyPressed = -1;
+
+		if( true == pInputData->oneA )			iSkillKeyPressed = 0;
+		else if( true == pInputData->oneS )	iSkillKeyPressed = 1;
+		else if( true == pInputData->oneD )	iSkillKeyPressed = 2;
+		else if( true == pInputData->oneC )	iSkillKeyPressed = 3;
+		else if( true == pInputData->oneQ )	iSkillKeyPressed = 4;
+		else if( true == pInputData->oneW )	iSkillKeyPressed = 5;
+		else if( true == pInputData->oneE )	iSkillKeyPressed = 6;
+		else if( true == pInputData->oneR )	iSkillKeyPressed = 7;
+
+		if( iSkillKeyPressed >= 0 )
+		{
+			m_iComboInputSkillKey	= iSkillKeyPressed;
+			m_fComboInputSkillTime	= X2_COMBO_SKILL_PRE;
+		}
+		else if( m_fComboInputSkillTime > 0.0f )
+		{
+			m_fComboInputSkillTime -= m_fElapsedTime;
+
+			if( m_fComboInputSkillTime < 0.0f )
+			{
+				m_fComboInputSkillTime	= 0.0f;
+				m_iComboInputSkillKey	= -1;
+			}
 		}
 	}
 
